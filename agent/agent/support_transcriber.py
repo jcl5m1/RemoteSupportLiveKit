@@ -11,7 +11,9 @@ from __future__ import annotations
 import asyncio
 
 from livekit import rtc
-from livekit.agents import inference, llm, stt
+from livekit.agents import llm, stt
+
+from .models import make_stt
 
 
 class SupportTranscriber:
@@ -21,7 +23,7 @@ class SupportTranscriber:
         self._state = state
         self._sink = sink
         # A separate STT instance -- sharing one across two streams is not safe.
-        self._stt = inference.STT(model=settings.effective_support_stt_model)
+        self._stt = make_stt(settings.effective_support_stt_model, settings, streaming=True)
         self._task: asyncio.Task | None = None
 
     async def watch(self, room: rtc.Room) -> None:

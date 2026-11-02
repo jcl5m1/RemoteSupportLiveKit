@@ -1,0 +1,9 @@
+torch
+qwen-asr
+faster-whisper==1.2.1
+kokoro>=0.9.4
+misaki[en,zh]
+fastapi
+uvicorn
+python-multipart
+numpy

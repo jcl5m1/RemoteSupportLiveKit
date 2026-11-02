@@ -29,6 +29,7 @@ import sys
 from livekit import agents, rtc
 from livekit.agents import Agent, AgentSession, llm, room_io
 
+from . import models
 from .config import get_agent_settings
 from .control import ControlPlane
 from .dummy_tts import ToneTTS
@@ -95,17 +96,25 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     # ``no audio frames were pushed`` for every model/voice tried.  Use a local
     # sine-wave TTS shim by default so the speech scheduler keeps moving and
     # text replies still flow to the transcript sink.
-    tts = ToneTTS() if settings.use_dummy_tts else settings.tts_model
+    tts = ToneTTS() if settings.use_dummy_tts else models.make_tts(settings.tts_model, settings)
+
+    # LiveKit Inference IDs, or ``local:`` self-hosted models (agent/models.py).
+    # Local STT is utterance-at-a-time, so the session needs a VAD to cut speech.
+    extra: dict = {}
+    if models.is_local(settings.stt_model):
+        extra["vad"] = models.vad()
+    turn_kwargs: dict = {}
+    if settings.turn_detector_version != "auto":
+        turn_kwargs["version"] = settings.turn_detector_version
 
     session = AgentSession(
-        # Bare identifier strings -> resolved by LiveKit Cloud Inference,
-        # authenticated with LIVEKIT_API_KEY. No per-provider keys.
-        stt=settings.stt_model,
-        llm=settings.llm_model,
+        stt=models.make_stt(settings.stt_model, settings),
+        llm=models.make_llm(settings.llm_model, settings),
         tts=tts,
         turn_handling=agents.TurnHandlingOptions(
-            turn_detection=agents.inference.TurnDetector(),
+            turn_detection=agents.inference.TurnDetector(**turn_kwargs),
         ),
+        **extra,
         userdata=state,
     )
 

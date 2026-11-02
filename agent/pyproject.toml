@@ -16,6 +16,9 @@ dependencies = [
     # These two are local/LiveKit-native, not vendor gateways, so they stay:
     "livekit-plugins-silero",              # VAD, runs locally
     "livekit-plugins-noise-cancellation",  # LiveKit BVC
+    # Only for self-hosted ``local:`` models (agent/models.py): speaks the
+    # OpenAI-compatible protocol of our own vLLM / speech servers. No vendor key.
+    "livekit-plugins-openai==1.6.10",
     "pydantic-settings>=2.6",
     "python-ulid>=3.0",
     "httpx>=0.27",

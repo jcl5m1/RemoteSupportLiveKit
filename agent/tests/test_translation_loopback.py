@@ -44,6 +44,8 @@ logger = logging.getLogger(__name__)
 pytestmark = pytest.mark.slow
 
 WHISPER_MODEL = os.environ.get("TRANSLATION_TEST_WHISPER_MODEL", "small")
+# "auto" picks CUDA when a GPU is visible, which needs the CUDA 12 libraries.
+WHISPER_DEVICE = os.environ.get("TRANSLATION_TEST_WHISPER_DEVICE", "auto")
 EDGE_VOICE = os.environ.get("TRANSLATION_TEST_EDGE_VOICE")  # override all voices
 SIMILARITY_THRESHOLD = float(os.environ.get("TRANSLATION_TEST_SIMILARITY", "0.6"))
 CACHE_DIR = Path(tempfile.gettempdir()) / "rs-translation-test-cache"
@@ -132,7 +134,7 @@ class Harness:
             from faster_whisper import WhisperModel
 
             logger.info("loading faster-whisper model %s (one-time download)", WHISPER_MODEL)
-            self._model = WhisperModel(WHISPER_MODEL, device="auto", compute_type="int8")
+            self._model = WhisperModel(WHISPER_MODEL, device=WHISPER_DEVICE, compute_type="int8")
         return self._model
 
     async def speak(self, text: str, language: str) -> bytes:
@@ -350,7 +352,13 @@ async def test_livekit_llm_translation_accuracy(monkeypatch):
 
     Skipped when credentials are missing or the endpoint is unreachable —
     the phrase-table tests above still verify the pipeline exactly.
+
+    Spends LiveKit Inference credit (the Build plan's hard monthly cap, shared
+    with the production agent), so it only runs with APPROVED_LIVEKIT_USAGE=1,
+    set after the project owner approved the run.
     """
+    if os.environ.get("APPROVED_LIVEKIT_USAGE") != "1":
+        pytest.skip("uses LiveKit Inference quota; set APPROVED_LIVEKIT_USAGE=1 only with approval")
     # Credentials come from agent/.env via pydantic settings. Other test
     # modules put dummy LIVEKIT_* values in os.environ, and pydantic-settings
     # prefers os.environ over the .env file — remove them first so the real

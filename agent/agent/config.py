@@ -48,6 +48,19 @@ class AgentSettings(BaseSettings):
     # instance -- sharing one instance across two streams is not safe.
     support_stt_model: str | None = None
 
+    # Self-hosted STT (local_speech/server.py), used when an STT model ID is
+    # ``local:<model>[:<language>]`` -- e.g. ``local:whisper-large-v3-turbo:tl``.
+    local_stt_url: str = "http://100.87.240.10:8400"
+    local_stt_api_key: str | None = None
+    # ``local:<model>`` LLM -> any OpenAI-compatible server (vLLM); ``local:``
+    # TTS -> the local speech server. See agent/models.py.
+    local_llm_url: str = "http://127.0.0.1:8401/v1"
+    local_llm_api_key: str | None = None
+    local_tts_url: str = "http://100.87.240.10:8400"
+    # End-of-turn detector: "auto" (LiveKit Inference v1, falling back to the
+    # on-device model) or "v1-mini" (always on-device, needs no LiveKit Cloud).
+    turn_detector_version: str = "auto"
+
     @property
     def effective_support_stt_model(self) -> str:
         return self.support_stt_model or self.stt_model

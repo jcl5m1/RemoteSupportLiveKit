@@ -20,8 +20,9 @@ import asyncio
 import logging
 import subprocess
 import tempfile
+from collections.abc import Callable
 
-from livekit.agents import inference
+from livekit.agents import inference, tts
 
 logger = logging.getLogger("translation.synthesizer")
 
@@ -48,17 +49,25 @@ class LiveKitTTSSynthesizer:
     missing language falls back to the default voice identifier.
     """
 
-    def __init__(self, voices: dict[str, str], default_voice: str, sample_rate: int = 24000) -> None:
+    def __init__(
+        self,
+        voices: dict[str, str],
+        default_voice: str,
+        sample_rate: int = 24000,
+        tts_factory: Callable[[str], tts.TTS] | None = None,
+    ) -> None:
         self._voices = voices
         self._default = default_voice
         self._sample_rate = sample_rate
-        self._cache: dict[str, inference.TTS] = {}
+        # tts_factory: model ID -> TTS (e.g. agent/models.make_tts for local voices).
+        self._factory = tts_factory or (lambda model: inference.TTS(model=model))
+        self._cache: dict[str, tts.TTS] = {}
 
-    def _tts_for(self, language: str) -> inference.TTS:
+    def _tts_for(self, language: str) -> tts.TTS:
         model = self._voices.get(language, self._default)
         t = self._cache.get(model)
         if t is None:
-            t = inference.TTS(model=model)
+            t = self._factory(model)
             self._cache[model] = t
         return t
 

@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 
 from livekit import rtc
 from livekit.agents import inference, stt
@@ -94,8 +95,12 @@ class TranslationBridge:
         synthesizer_sample_rate: int = 24000,
         sink=None,
         detect_language: bool = True,
+        stt_factory: Callable[[str, dict | None], stt.STT] | None = None,
     ) -> None:
         self._room = room
+        # stt_factory: (model, provider extra kwargs) -> STT with .stream();
+        # defaults to LiveKit Inference. See agent/models.make_stt.
+        self._stt_factory = stt_factory
         self._core = core
         self._stt_model = stt_model
         self._sink = sink
@@ -182,7 +187,10 @@ class TranslationBridge:
                 extra = {"detect_language": True}
             elif self._stt_model.startswith("assemblyai/"):
                 extra = {"language_detection": True}
-        stt_instance = inference.STT(model=self._stt_model, extra_kwargs=extra)
+        if self._stt_factory is not None:
+            stt_instance = self._stt_factory(self._stt_model, extra)
+        else:
+            stt_instance = inference.STT(model=self._stt_model, extra_kwargs=extra)
         stream = stt_instance.stream()
         audio_stream = rtc.AudioStream(track)
 

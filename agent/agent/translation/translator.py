@@ -34,8 +34,10 @@ class LiveKitTranslator:
         *,
         api_key: str | None = None,
         api_secret: str | None = None,
+        llm_instance: llm.LLM | None = None,
     ) -> None:
-        self._llm = inference.LLM(model=model, api_key=api_key, api_secret=api_secret)
+        # llm_instance: a ready LLM (e.g. a self-hosted one from agent/models.py).
+        self._llm = llm_instance or inference.LLM(model=model, api_key=api_key, api_secret=api_secret)
 
     async def _complete(self, system: str, user: str) -> str:
         chat_ctx = llm.ChatContext()

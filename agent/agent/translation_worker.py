@@ -23,6 +23,7 @@ import sys
 
 from livekit import agents
 
+from . import models
 from .config import get_agent_settings
 from .state import SessionState, StateLoadError
 from .transcript_sink import TranscriptSink
@@ -49,6 +50,7 @@ def _build_synthesizer(settings) -> LiveKitTTSSynthesizer | EdgeTTSSynthesizer:
     return LiveKitTTSSynthesizer(
         voices=settings.translation_voice_map,
         default_voice=settings.tts_model,
+        tts_factory=lambda model: models.make_tts(model, settings),
     )
 
 
@@ -65,7 +67,9 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     synthesizer = _build_synthesizer(settings)
     core = TranslationCore(
         registry=registry,
-        translator=LiveKitTranslator(model=settings.llm_model),
+        translator=LiveKitTranslator(
+            model=settings.llm_model, llm_instance=models.make_llm(settings.llm_model, settings)
+        ),
         synthesizer=synthesizer,
         fallback_language=settings.translation_fallback_language,
     )
@@ -94,6 +98,9 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         room=ctx.room,
         core=core,
         stt_model=settings.translation_stt_model,
+        stt_factory=lambda model, extra: models.make_stt(
+            model, settings, streaming=True, extra_kwargs=extra
+        ),
         synthesizer_sample_rate=synthesizer.sample_rate,
         sink=sink,
     )
