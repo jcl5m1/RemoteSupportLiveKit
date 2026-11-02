@@ -116,7 +116,11 @@ first words:
 ![Batch vs streaming, phone line](asr_batch_vs_stream_phone.png)
 ![Batch vs streaming, clean](asr_batch_vs_stream_clean.png)
 
-First round (clean synthetic only, Qwen on CPU, before the harder benchmark):
+First round (clean synthetic only, Qwen on CPU, before the harder benchmark).
+Re-scored on 2026-10-31 with the same Mandarin rule as above (Simplified, CER);
+it had counted Traditional-vs-Simplified characters and spacing as errors, which
+inflated some Mandarin CERs ~10x (Paraformer on Taiwan Mandarin 38.1% -> 1.5%,
+Whisper Turbo 31.6% -> 3.7%, Whisper Medium on mainland 30.7% -> 1.8%):
 ![First round](asr_benchmark_by_language.png)
 
 ## Caveats

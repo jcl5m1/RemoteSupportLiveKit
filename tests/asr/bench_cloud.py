@@ -128,7 +128,8 @@ async def main() -> None:
 
     models = [m.strip() for m in args.model.split(",") if m.strip()]
     plan = [(m, _todo(args, m)) for m in models]
-    minutes = sum(float(r["audio_s"]) + TAIL_S for _, todo in plan for r in todo) / 60
+    by_model = {m: sum(float(r["audio_s"]) + TAIL_S for r in todo) / 60 for m, todo in plan}
+    minutes = sum(by_model.values())
     for m, todo in plan:
         print(f"{m}: {len(todo)} clips to run", flush=True)
     if minutes == 0:
@@ -137,7 +138,7 @@ async def main() -> None:
         print(f"Planned {minutes:.1f} audio-minutes exceeds --max-minutes {args.max_minutes:g}; "
               "lower --limit or raise --max-minutes deliberately.")
         return
-    if not require_approval(f"bench_cloud.py ({', '.join(models)})", minutes, args.approved_livekit_usage):
+    if not require_approval("bench_cloud.py", by_model, args.approved_livekit_usage):
         return
     for m, todo in plan:
         if not await _run_model(args, m, todo):

@@ -145,11 +145,28 @@ def process_language(args):
     return results
 
 
+CJK = {"zh", "zh-tw"}
+_t2s = None
+
+
+def clean_cjk(text):
+    """Mandarin: Simplified characters only (OpenCC t2s), no spaces or
+    punctuation, so Traditional/Simplified output and spacing aren't errors --
+    the same scoring as analyze_v2.py."""
+    global _t2s
+    if _t2s is None:
+        from opencc import OpenCC
+
+        _t2s = OpenCC("t2s")
+    return re.sub(r"[\W_]+", "", _t2s.convert(text).lower())
+
+
 def compute_metrics(transcriptions):
     groups = defaultdict(list)
     for t in transcriptions:
+        clean = clean_cjk if t["language"] in CJK else clean_text
         groups[(t["language"], t["model"])].append(
-            (clean_text(t["reference"]), clean_text(t["hypothesis"]))
+            (clean(t["reference"]), clean(t["hypothesis"]))
         )
 
     results = []
