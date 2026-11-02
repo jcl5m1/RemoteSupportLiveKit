@@ -27,6 +27,8 @@ from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse
 
 import httpx
 
+from ..config import get_settings
+
 MAX_REDIRECTS = 5
 TIMEOUT_SECONDS = 6.0
 USER_AGENT = (
@@ -244,6 +246,9 @@ async def _assert_public_host(url: str) -> None:
     except socket.gaierror as exc:
         raise MediaCheckError(f"Couldn't find {host}") from exc
     addrs = {str(info[4][0]) for info in infos}
+    allow = get_settings().media_check_private_url_allowlist  # local test environment only
+    if allow and any(url.startswith(p.strip()) for p in allow.split(",") if p.strip()):
+        return
     if not addrs or not all(_is_public_ip(a) for a in addrs):
         raise MediaCheckError("That address isn't reachable from the internet")
 

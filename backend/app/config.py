@@ -77,6 +77,16 @@ class Settings(BaseSettings):
     # be enabled in a public-facing deployment.
     allow_test_endpoints: bool = False
 
+    # Local test environment (scripts/testenv/) only -- never in production:
+    # store objects on disk instead of GCS (app/local_storage.py), with signed
+    # URLs served at <local_storage_url>/local-storage/...
+    local_storage_dir: str = ""
+    local_storage_url: str = "http://127.0.0.1:8000"
+    # Comma-separated URL prefixes /show may fetch even though they resolve to
+    # private/loopback addresses (the local test assets, e.g.
+    # "http://127.0.0.1:8000/support-web/test-assets/"). Keep empty in production.
+    media_check_private_url_allowlist: str = ""
+
     # Optional path prefix when served behind a shared hostname, e.g.
     # "/livekit" for https://gx10-645d.lgitech.net/livekit/. The proxy forwards
     # the prefix unchanged; the app serves both prefixed and bare paths.

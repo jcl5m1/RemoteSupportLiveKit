@@ -2,7 +2,22 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
+
+# Local test environment (scripts/testenv/): LiveKit is on a private address.
+# A page Playwright serves through page.route() has no source IP, so Chrome
+# treats it as public and its private-network checks block the LiveKit
+# connection. Production uses a public LiveKit URL and doesn't need this.
+_LOCAL_NETWORK_ARGS = (
+    [
+        "--disable-features=BlockInsecurePrivateNetworkRequests,PrivateNetworkAccessSendPreflights,"
+        + "PrivateNetworkAccessRespectPreflightResults,LocalNetworkAccessChecks"
+    ]
+    if os.environ.get("E2E_LOCAL_NETWORK") == "1"
+    else []
+)
 
 
 @pytest.fixture(scope="session")
@@ -15,6 +30,7 @@ def browser_type_launch_args(browser_type_launch_args):
             "--use-fake-device-for-media-stream",
             "--use-fake-ui-for-media-stream",
             "--autoplay-policy=no-user-gesture-required",
+            *_LOCAL_NETWORK_ARGS,
         ],
     }
 

@@ -20,10 +20,12 @@ from sqlalchemy import select
 from starlette._utils import get_route_path
 from starlette.requests import Request
 
+from . import local_storage
 from .base_path import BasePathMiddleware, url_for_path
 from .config import get_settings
 from .db import AsyncSessionLocal, engine
 from .degraded_clients import DegradedGCSClient, DegradedLiveKitAPI
+from .local_storage import LocalStorageClient
 from .models import Session, SessionState
 from .routers import agent, calls, recordings, sessions, transcripts, webhooks
 from .services import egress
@@ -110,7 +112,12 @@ async def lifespan(app: FastAPI):
         app.state.lkapi = DegradedLiveKitAPI()
 
     try:
-        if settings.gcp_credentials_b64:
+        if settings.local_storage_dir:
+            logger.warning("Using local disk storage at %s (test only)", settings.local_storage_dir)
+            app.state.gcs_client = LocalStorageClient(
+                settings.local_storage_dir, settings.local_storage_url, settings.service_api_key
+            )
+        elif settings.gcp_credentials_b64:
             gcs_creds = json.loads(base64.b64decode(settings.gcp_credentials_b64).decode())
             app.state.gcs_client = gcs.Client.from_service_account_info(gcs_creds)
         else:
@@ -179,6 +186,7 @@ def create_app() -> FastAPI:
     app.add_middleware(_LatencyMiddleware)
 
     app.include_router(sessions.router)
+    app.include_router(local_storage.router)
     app.include_router(agent.router)
     app.include_router(transcripts.router)
     app.include_router(recordings.router)
