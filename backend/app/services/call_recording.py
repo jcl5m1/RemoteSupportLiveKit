@@ -201,7 +201,13 @@ async def end_call(lkapi: api.LiveKitAPI, room_name: str, ended_by: str) -> None
     ended it when they are disconnected. A room that is already gone is fine.
     """
     try:
-        await stop(lkapi, room_name, ended_by)
+        # Ending the call must not depend on the egress API: a failure to stop
+        # recordings is logged and the room is still deleted (which also ends
+        # any egress still attached to it).
+        try:
+            await stop(lkapi, room_name, ended_by)
+        except Exception:  # noqa: BLE001
+            logger.exception("call recording: stopping egress failed while ending %s", room_name)
         await _set_state(lkapi, room_name, {"recording": False, "ended_by": ended_by})
         # Let the metadata update reach clients before the room disappears.
         await asyncio.sleep(0.3)
