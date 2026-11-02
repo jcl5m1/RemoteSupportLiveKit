@@ -18,7 +18,9 @@ from typing import TYPE_CHECKING
 
 from livekit import api
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import metrics
 from ..config import get_settings
 from ..db import AsyncSessionLocal
 from ..models import ParticipantRole, Recording, RecordingKind, RecordingState
@@ -89,15 +91,21 @@ async def start_track_egress(
             )
         )
 
-        recording = Recording(
-            session_id=session.id,
-            egress_id=info.egress_id,
-            kind=kind,
-            role=role,
-            track_sid=track_sid,
-            state=RecordingState.STARTING,
-        )
-        db.add(recording)
+        # An egress webhook can arrive (and create the row) before this returns.
+        early = await db.execute(select(Recording).where(Recording.egress_id == info.egress_id))
+        recording = early.scalar_one_or_none()
+        if recording is None:
+            recording = Recording(
+                session_id=session.id,
+                egress_id=info.egress_id,
+                kind=kind,
+                role=role,
+                track_sid=track_sid,
+                state=RecordingState.STARTING,
+            )
+            db.add(recording)
+        else:
+            recording.kind, recording.role, recording.track_sid = kind, role, track_sid
         await db.commit()
         return recording
 
@@ -159,6 +167,16 @@ _EGRESS_STATUS_MAP = {
     api.EgressStatus.EGRESS_LIMIT_REACHED: RecordingState.FAILED,
 }
 
+IN_PROGRESS_STATES = (RecordingState.STARTING, RecordingState.ACTIVE, RecordingState.ENDING)
+
+
+def ts_to_datetime(value: int) -> datetime:
+    """LiveKit timestamp -> datetime. Rooms and participants use Unix seconds,
+    ``EgressInfo`` uses nanoseconds; milliseconds and microseconds are tolerated."""
+    while value > 100_000_000_000:  # too large for seconds: scale down a unit
+        value //= 1000
+    return datetime.fromtimestamp(value, tz=UTC)
+
 
 def _mime_type_for_filename(filename: str) -> str | None:
     if filename.endswith(".mp4"):
@@ -170,42 +188,106 @@ def _mime_type_for_filename(filename: str) -> str | None:
     return None
 
 
-async def on_egress_ended(egress_info: api.EgressInfo) -> None:
-    """Mirror terminal state from ``EgressInfo`` into ``recordings``.
+def _role_from_filename(filename: str) -> ParticipantRole | None:
+    name = filename.split("/")[-1]
+    if name.startswith("caller-"):
+        return ParticipantRole.CALLER
+    if name.startswith("support-"):
+        return ParticipantRole.SUPPORT
+    if name.startswith("agent-"):
+        return ParticipantRole.AGENT
+    return None
 
-    The webhook handler in ``routers/webhooks.py`` already does this inline; this
-    helper exists for any other code path that needs the same mapping.
+
+def _kind_from_filename(filename: str) -> RecordingKind | None:
+    if "-video-" in filename:
+        return RecordingKind.TRACK_VIDEO
+    if "-audio-" in filename:
+        return RecordingKind.TRACK_AUDIO
+    if "composite" in filename:
+        return RecordingKind.ROOM_COMPOSITE
+    return None
+
+
+async def apply_egress_info(
+    db: AsyncSession, session_id: uuid.UUID, info: api.EgressInfo
+) -> Recording | None:
+    """Mirror one ``EgressInfo`` (from a webhook or ``list_egress``) into its
+    ``recordings`` row, creating the row if the egress is unknown. The caller
+    commits. Returns None for egress types we don't record."""
+    result = await db.execute(select(Recording).where(Recording.egress_id == info.egress_id))
+    recording: Recording | None = result.scalar_one_or_none()
+
+    filename = info.file_results[0].filename if info.file_results else ""
+    if info.HasField("track"):
+        kind = _kind_from_filename(filename) or RecordingKind.TRACK_AUDIO
+        role = _role_from_filename(filename)
+        track_sid: str | None = info.track.track_id
+    elif info.HasField("room_composite"):
+        kind, role, track_sid = RecordingKind.ROOM_COMPOSITE, None, None
+    else:
+        return recording
+
+    state = _EGRESS_STATUS_MAP.get(info.status, RecordingState.STARTING)
+    if recording is None:
+        recording = Recording(
+            session_id=session_id,
+            egress_id=info.egress_id,
+            kind=kind,
+            role=role,
+            track_sid=track_sid,
+            state=state,
+        )
+        db.add(recording)
+    elif recording.role is None and role is not None:
+        # Row created from an early event, before the filename was known.
+        recording.kind, recording.role = kind, role
+
+    recording.state = state
+    metrics.EGRESS_EVENTS.labels(kind=recording.kind.value, state=recording.state.value).inc()
+    if info.started_at:
+        recording.started_at = ts_to_datetime(info.started_at)
+    if info.ended_at:
+        recording.ended_at = ts_to_datetime(info.ended_at)
+    if info.error:
+        recording.error = info.error
+
+    if state not in IN_PROGRESS_STATES and info.file_results:
+        file_result = info.file_results[0]
+        recording.gcs_uri = f"gs://{settings.gcs_bucket}/{file_result.filename}"
+        recording.size_bytes = file_result.size if file_result.size else None
+        recording.duration_ms = int(file_result.duration * 1000) if file_result.duration else None
+        recording.mime_type = _mime_type_for_filename(file_result.filename)
+    return recording
+
+
+async def reconcile_recordings(lkapi: api.LiveKitAPI, session_id: uuid.UUID | None = None) -> int:
+    """Poll LiveKit for recordings still marked in progress and catch them up.
+
+    Webhooks are the fast path; this covers events that were lost or failed, so
+    a finished recording can't stay "starting" forever. Called when recordings
+    are listed and from the periodic sweeper. Returns the number of rows whose
+    state changed.
     """
+    changed = 0
     async with AsyncSessionLocal() as db:
-        result = await db.execute(
-            select(Recording).where(Recording.egress_id == egress_info.egress_id)
-        )
-        recording: Recording | None = result.scalar_one_or_none()
-        if recording is None:
-            logger.warning("egress_ended for unknown egress_id=%s", egress_info.egress_id)
-            return
-
-        recording.state = _EGRESS_STATUS_MAP.get(
-            egress_info.status, RecordingState.STARTING
-        )
-        if egress_info.started_at:
-            recording.started_at = datetime.fromtimestamp(
-                egress_info.started_at, tz=UTC
-            )
-        if egress_info.ended_at:
-            recording.ended_at = datetime.fromtimestamp(
-                egress_info.ended_at, tz=UTC
-            )
-        if egress_info.error:
-            recording.error = egress_info.error
-
-        if egress_info.file_results:
-            file_result = egress_info.file_results[0]
-            recording.gcs_uri = f"gs://{settings.gcs_bucket}/{file_result.filename}"
-            recording.size_bytes = file_result.size if file_result.size else None
-            recording.duration_ms = (
-                int(file_result.duration * 1000) if file_result.duration else None
-            )
-            recording.mime_type = _mime_type_for_filename(file_result.filename)
-
+        query = select(Recording).where(Recording.state.in_(IN_PROGRESS_STATES))
+        if session_id is not None:
+            query = query.where(Recording.session_id == session_id)
+        for rec in (await db.execute(query)).scalars().all():
+            try:
+                resp = await lkapi.egress.list_egress(
+                    api.ListEgressRequest(egress_id=rec.egress_id)
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("list_egress failed for %s: %s", rec.egress_id, exc)
+                continue
+            for info in resp.items:
+                if info.egress_id == rec.egress_id:
+                    before = rec.state
+                    await apply_egress_info(db, rec.session_id, info)
+                    changed += rec.state != before
         await db.commit()
+    if changed:
+        logger.info("reconciled %d recording(s) from LiveKit egress status", changed)
+    return changed

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, NoReturn
@@ -17,10 +18,11 @@ from ..core.firebase_auth import AuthError, SupportPrincipal
 from ..db import AsyncSessionLocal
 from ..deps import CallerTokenPayload, get_support_verifier
 from ..models import Recording, RecordingState, Session
-from ..services import storage
+from ..services import egress, storage
 
 router = APIRouter(prefix="/v1/sessions", tags=["recordings"])
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 
 def _error(code: str, message: str, status_code: int = status.HTTP_400_BAD_REQUEST) -> NoReturn:
@@ -91,6 +93,12 @@ async def list_recordings(
     gcs_client = request.app.state.gcs_client
     ttl = timedelta(seconds=settings.signed_url_ttl_seconds)
     expires_at = datetime.now(UTC) + ttl
+
+    # Catch up any recording still "in progress" whose webhooks were missed.
+    try:
+        await egress.reconcile_recordings(request.app.state.lkapi, session_id)
+    except Exception:  # noqa: BLE001
+        logger.exception("recording reconcile failed for session %s", session_id)
 
     async with AsyncSessionLocal() as db:
         session = await db.get(Session, session_id)

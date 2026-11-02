@@ -18,7 +18,6 @@ from livekit import api
 from livekit.api.access_token import TokenVerifier
 from sqlalchemy import select
 
-from .. import metrics
 from ..config import get_settings
 from ..db import AsyncSessionLocal
 from ..models import (
@@ -27,7 +26,6 @@ from ..models import (
     ParticipantRole,
     Recording,
     RecordingKind,
-    RecordingState,
     Session,
     SessionParticipant,
     SessionState,
@@ -94,13 +92,6 @@ def _role_for_identity(session: Session, identity: str) -> ParticipantRole | Non
     if identity == "agent":
         return ParticipantRole.AGENT
     return None
-
-
-def _ts_to_datetime(value: int) -> datetime:
-    """LiveKit timestamps are Unix seconds; tolerate milliseconds."""
-    if value > 1_000_000_000_000:
-        value = value // 1000
-    return datetime.fromtimestamp(value, tz=UTC)
 
 
 async def _handle_room_started(request: Request, event) -> None:
@@ -304,51 +295,6 @@ async def _handle_participant_left(request: Request, event) -> None:
             await db.commit()
 
 
-_EGRESS_STATUS_MAP = {
-    api.EgressStatus.EGRESS_STARTING: RecordingState.STARTING,
-    api.EgressStatus.EGRESS_ACTIVE: RecordingState.ACTIVE,
-    api.EgressStatus.EGRESS_ENDING: RecordingState.ENDING,
-    api.EgressStatus.EGRESS_COMPLETE: RecordingState.COMPLETE,
-    api.EgressStatus.EGRESS_FAILED: RecordingState.FAILED,
-    api.EgressStatus.EGRESS_ABORTED: RecordingState.ABORTED,
-    api.EgressStatus.EGRESS_LIMIT_REACHED: RecordingState.FAILED,
-}
-
-
-def _mime_type_for_filename(filename: str) -> str | None:
-    if filename.endswith(".mp4"):
-        return "video/mp4"
-    if filename.endswith(".ogg"):
-        return "audio/ogg"
-    if filename.endswith(".ivf"):
-        return "video/x-ivf"
-    return None
-
-
-def _role_from_filename(filename: str) -> ParticipantRole | None:
-    parts = filename.split("/")
-    if not parts:
-        return None
-    name = parts[-1]
-    if name.startswith("caller-"):
-        return ParticipantRole.CALLER
-    if name.startswith("support-"):
-        return ParticipantRole.SUPPORT
-    if name.startswith("agent-"):
-        return ParticipantRole.AGENT
-    return None
-
-
-def _kind_from_filename(filename: str) -> RecordingKind | None:
-    if "-video-" in filename:
-        return RecordingKind.TRACK_VIDEO
-    if "-audio-" in filename:
-        return RecordingKind.TRACK_AUDIO
-    if "composite" in filename:
-        return RecordingKind.ROOM_COMPOSITE
-    return None
-
-
 async def _handle_egress(request: Request, event) -> None:
     info = event.egress_info
     if info is None:
@@ -362,64 +308,7 @@ async def _handle_egress(request: Request, event) -> None:
         session = session_result.scalar_one_or_none()
         if session is None:
             return
-
-        result = await db.execute(
-            select(Recording).where(Recording.egress_id == info.egress_id)
-        )
-        recording = result.scalar_one_or_none()
-
-        kind: RecordingKind | None = None
-        role: ParticipantRole | None = None
-        track_sid: str | None = None
-
-        if info.HasField("track"):
-            kind = RecordingKind.TRACK_AUDIO
-            track_sid = info.track.track_id
-            if info.file_results:
-                filename = info.file_results[0].filename
-                kind = _kind_from_filename(filename) or kind
-                role = _role_from_filename(filename)
-        elif info.HasField("room_composite"):
-            kind = RecordingKind.ROOM_COMPOSITE
-            role = None
-            track_sid = None
-        else:
-            return
-
-        state = _EGRESS_STATUS_MAP.get(info.status, RecordingState.STARTING)
-
-        if recording is None:
-            recording = Recording(
-                session_id=session.id,
-                egress_id=info.egress_id,
-                kind=kind or RecordingKind.TRACK_AUDIO,
-                role=role,
-                track_sid=track_sid,
-                state=state,
-            )
-            db.add(recording)
-
-        recording.state = state
-        metrics.EGRESS_EVENTS.labels(
-            kind=recording.kind.value, state=recording.state.value
-        ).inc()
-        if info.started_at:
-            recording.started_at = _ts_to_datetime(info.started_at)
-        if info.ended_at:
-            recording.ended_at = _ts_to_datetime(info.ended_at)
-
-        if info.error:
-            recording.error = info.error
-
-        if event.event == "egress_ended" and info.file_results:
-            file_result = info.file_results[0]
-            recording.gcs_uri = f"gs://{settings.gcs_bucket}/{file_result.filename}"
-            recording.size_bytes = file_result.size if file_result.size else None
-            recording.duration_ms = (
-                int(file_result.duration * 1000) if file_result.duration else None
-            )
-            recording.mime_type = _mime_type_for_filename(file_result.filename)
-
+        await egress.apply_egress_info(db, session.id, info)
         await db.commit()
 
 

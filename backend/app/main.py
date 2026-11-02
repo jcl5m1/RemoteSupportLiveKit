@@ -26,6 +26,7 @@ from .db import AsyncSessionLocal, engine
 from .degraded_clients import DegradedGCSClient, DegradedLiveKitAPI
 from .models import Session, SessionState
 from .routers import agent, calls, recordings, sessions, transcripts, webhooks
+from .services import egress
 
 logger = logging.getLogger("remote-support-backend")
 
@@ -87,6 +88,10 @@ async def _sweep_idle_sessions(app: FastAPI, interval_seconds: int) -> None:
                     )
         except Exception:  # noqa: BLE001
             logger.exception("idle session sweeper failed")
+        try:
+            await egress.reconcile_recordings(app.state.lkapi)
+        except Exception:  # noqa: BLE001
+            logger.exception("recording reconcile failed")
 
 
 @asynccontextmanager
