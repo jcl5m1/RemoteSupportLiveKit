@@ -127,8 +127,20 @@ type.
 ### Lifecycle and failure
 
 `egress_started` / `egress_updated` / `egress_ended` webhooks mirror state into
-`recordings`. On `egress_ended`, read `EgressInfo.file_results[0]` for
-`filename`, `size`, `duration`, and store `gs://{bucket}/{filename}`.
+`recordings`. All `EgressInfo` fields are Unix nanoseconds (timestamps and
+`file_results[].duration`); the backend converts them. On `egress_ended`, read
+`EgressInfo.file_results[0]` for `filename`, `size`, `duration`, and store
+`gs://{bucket}/{filename}`.
+
+LiveKit Cloud rejects an egress start past its concurrent-egress limit with
+`429 resource_exhausted` (back-to-back calls hit it). The `track_published`
+webhook fires once per track, so the backend retries the start in the
+background (5 s, 15 s, 45 s, 90 s) before giving up on the recording.
+
+A periodic reconcile polls `list_egress` for rows still in progress, so a lost
+webhook can't leave a recording "starting" forever. If LiveKit no longer knows
+the egress (`404`) and the row is older than 10 minutes, the row is marked
+`failed` with `error='egress no longer known to LiveKit'`.
 
 A failed egress sets `state='failed'` with the error text and **does not** end the
 call (FR-5.6). The session record then shows a partial recording set, which is

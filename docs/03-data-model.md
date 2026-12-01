@@ -106,6 +106,7 @@ One row per egress. Five rows in the happy path.
 | `size_bytes` | `bigint` | |
 | `error` | `text` | |
 | `started_at` / `ended_at` | `timestamptz` | |
+| `created_at` | `timestamptz` NOT NULL DEFAULT now() | row age for the lost-egress reconcile |
 
 ```sql
 CREATE INDEX ix_recordings_session ON recordings (session_id);

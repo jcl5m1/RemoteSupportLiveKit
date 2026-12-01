@@ -104,6 +104,8 @@ async def test_egress_webhooks_with_ns_timestamps_complete_the_recording(app) ->
     assert rec.state == RecordingState.COMPLETE
     assert rec.gcs_uri and rec.gcs_uri.endswith("caller-audio-TR_audio1.ogg")
     assert rec.mime_type == "audio/ogg"
+    # FileInfo.duration is nanoseconds: 11_000_000_000 ns -> 11_000 ms.
+    assert rec.duration_ms == 11_000
     assert rec.started_at == datetime(2026, 10, 30, 15, 55, 17, tzinfo=UTC)
     assert rec.ended_at is not None and rec.ended_at > rec.started_at
 
@@ -136,3 +138,109 @@ async def test_reconcile_catches_up_missed_webhooks(app) -> None:
     lkapi.egress.requests.clear()
     assert await egress.reconcile_recordings(lkapi, session_id) == 0
     assert lkapi.egress.requests == []
+
+
+class _NotFoundLister:
+    async def list_egress(self, request: api.ListEgressRequest):
+        raise api.ServerError(code="not_found", msg="object cannot be found", status=404)
+
+
+async def test_reconcile_marks_long_lost_egress_failed(app) -> None:
+    egress_id = f"EG_{uuid.uuid4().hex[:12]}"
+    session_id = await _session_with_recording(app, egress_id)
+    lkapi = type("LK", (), {})()
+    lkapi.egress = _NotFoundLister()
+
+    # A fresh row might just be racing LiveKit: leave it alone.
+    assert await egress.reconcile_recordings(lkapi, session_id) == 0
+    assert (await _recording(egress_id)).state == RecordingState.STARTING
+
+    import app.services.egress as egress_module
+
+    async with egress_module.AsyncSessionLocal() as db:
+        rec = (
+            await db.execute(select(Recording).where(Recording.egress_id == egress_id))
+        ).scalar_one()
+        rec.created_at = datetime.now(UTC) - egress.LOST_EGRESS_GRACE * 2
+        await db.commit()
+
+    assert await egress.reconcile_recordings(lkapi, session_id) == 1
+    assert (await _recording(egress_id)).state == RecordingState.FAILED
+
+
+class _FlakyTrackEgress:
+    """429s the first two starts, then succeeds."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def start_track_egress(self, request: api.TrackEgressRequest):
+        self.calls += 1
+        if self.calls <= 2:
+            raise api.ServerError(
+                code="resource_exhausted",
+                msg="concurrent egress sessions limit exceeded",
+                status=429,
+            )
+        return type("Info", (), {"egress_id": "EG_retried"})()
+
+
+async def test_track_egress_retries_after_concurrency_limit(app, monkeypatch) -> None:
+    monkeypatch.setattr(egress, "START_RETRY_DELAYS", (0.0, 0.0, 0.0))
+
+    import app.services.egress as egress_module
+
+    session_id = uuid.uuid4()
+    async with egress_module.AsyncSessionLocal() as db:
+        db.add(
+            Session(
+                id=session_id,
+                room_name=room_name_for(session_id),
+                state=SessionState.ACTIVE,
+                recording_enabled=True,
+            )
+        )
+        await db.commit()
+
+    lkapi = type("LK", (), {})()
+    lkapi.egress = _FlakyTrackEgress()
+    await egress.start_track_egress_with_retry(
+        lkapi, session_id, ParticipantRole.CALLER, "TR_audio1", is_video=False
+    )
+
+    assert lkapi.egress.calls == 3
+    rec = await _recording("EG_retried")
+    assert rec.session_id == session_id
+    assert rec.track_sid == "TR_audio1"
+
+
+class _CompositeStarter:
+    def __init__(self, egress_id: str) -> None:
+        self.egress_id = egress_id
+
+    async def start_room_composite_egress(self, request: api.RoomCompositeEgressRequest):
+        return type("Info", (), {"egress_id": self.egress_id})()
+
+
+async def test_composite_start_tolerates_early_webhook_row(app) -> None:
+    # The egress_started webhook can create the row before
+    # start_room_composite_egress commits; a blind insert violates the unique
+    # egress_id constraint.
+    egress_id = f"EG_{uuid.uuid4().hex[:12]}"
+    session_id = await _session_with_recording(app, egress_id)
+
+    import app.services.egress as egress_module
+
+    async with egress_module.AsyncSessionLocal() as db:
+        session = await db.get(Session, session_id)
+        assert session is not None
+        lkapi = type("LK", (), {})()
+        lkapi.egress = _CompositeStarter(egress_id)
+        rec = await egress.start_room_composite_egress(lkapi, session)
+        assert rec is not None and rec.egress_id == egress_id
+
+    async with egress_module.AsyncSessionLocal() as db:
+        rows = (
+            await db.execute(select(Recording).where(Recording.egress_id == egress_id))
+        ).scalars().all()
+        assert len(rows) == 1

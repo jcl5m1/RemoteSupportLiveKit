@@ -10,6 +10,7 @@ Event -> action table is in docs/04-api-contract.md § webhooks.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 
@@ -207,8 +208,18 @@ async def _handle_track_published(request: Request, event) -> None:
             await egress.start_track_egress(
                 request.app.state.lkapi, session, role, track.sid, is_video
             )
-        except Exception:  # noqa: BLE001
-            logger.exception("start_track_egress failed for %s", track.sid)
+        except Exception as exc:  # noqa: BLE001
+            if egress.is_concurrency_limit(exc):
+                # LiveKit rejects starts past the concurrent-egress limit (back
+                # to back calls hit it). The webhook fires once per track, so
+                # retry in the background or this recording is lost.
+                asyncio.create_task(
+                    egress.start_track_egress_with_retry(
+                        request.app.state.lkapi, session.id, role, track.sid, is_video
+                    )
+                )
+            else:
+                logger.exception("start_track_egress failed for %s", track.sid)
 
         # Start room composite once both humans have published at least one track.
         composite_result = await db.execute(
@@ -238,8 +249,15 @@ async def _handle_track_published(request: Request, event) -> None:
         if ParticipantRole.CALLER in human_roles and ParticipantRole.SUPPORT in human_roles:
             try:
                 await egress.start_room_composite_egress(request.app.state.lkapi, session)
-            except Exception:  # noqa: BLE001
-                logger.exception("start_room_composite_egress failed")
+            except Exception as exc:  # noqa: BLE001
+                if egress.is_concurrency_limit(exc):
+                    asyncio.create_task(
+                        egress.start_room_composite_egress_with_retry(
+                            request.app.state.lkapi, session.id
+                        )
+                    )
+                else:
+                    logger.exception("start_room_composite_egress failed")
 
 
 async def _handle_track_unpublished(request: Request, event) -> None:

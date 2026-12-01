@@ -11,10 +11,11 @@ requires one. There is no way to pre-arm this at room creation.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
-from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 
 from livekit import api
 from sqlalchemy import select
@@ -23,10 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import metrics
 from ..config import get_settings
 from ..db import AsyncSessionLocal
-from ..models import ParticipantRole, Recording, RecordingKind, RecordingState
-
-if TYPE_CHECKING:
-    from ..models import Session
+from ..models import ParticipantRole, Recording, RecordingKind, RecordingState, Session
 
 VIDEO_EXT = "mp4"  # H.264 is forced client-side; see docs/06 ADR
 AUDIO_EXT = "ogg"  # Opus
@@ -144,15 +142,19 @@ async def start_room_composite_egress(
             )
         )
 
-        recording = Recording(
-            session_id=session.id,
-            egress_id=info.egress_id,
-            kind=RecordingKind.ROOM_COMPOSITE,
-            role=None,
-            track_sid=None,
-            state=RecordingState.STARTING,
-        )
-        db.add(recording)
+        # An egress webhook can arrive (and create the row) before this returns.
+        early = await db.execute(select(Recording).where(Recording.egress_id == info.egress_id))
+        recording = early.scalar_one_or_none()
+        if recording is None:
+            recording = Recording(
+                session_id=session.id,
+                egress_id=info.egress_id,
+                kind=RecordingKind.ROOM_COMPOSITE,
+                role=None,
+                track_sid=None,
+                state=RecordingState.STARTING,
+            )
+            db.add(recording)
         await db.commit()
         return recording
 
@@ -168,6 +170,73 @@ _EGRESS_STATUS_MAP = {
 }
 
 IN_PROGRESS_STATES = (RecordingState.STARTING, RecordingState.ACTIVE, RecordingState.ENDING)
+
+# Backoff for retrying an egress start after LiveKit's concurrent-egress limit
+# (429 resource_exhausted). The track_published webhook fires once per track, so
+# without a retry a rejected start loses that recording for good. Back-to-back
+# calls (the weekly E2E suite) overlap in time, so the horizon is minutes.
+START_RETRY_DELAYS = (5.0, 15.0, 45.0, 90.0)
+
+
+def is_concurrency_limit(exc: BaseException) -> bool:
+    return (
+        isinstance(exc, api.ServerError)
+        and exc.code == api.ServerErrorCode.RESOURCE_EXHAUSTED
+    )
+
+
+async def _retry_on_egress_limit(label: str, start: Callable[[], Awaitable[None]]) -> None:
+    for attempt, delay in enumerate(START_RETRY_DELAYS, start=1):
+        await asyncio.sleep(delay)
+        try:
+            await start()
+            logger.info("%s started after %d retry attempt(s)", label, attempt)
+            return
+        except Exception as exc:  # noqa: BLE001
+            if not is_concurrency_limit(exc):
+                logger.exception("%s retry gave up", label)
+                return
+            logger.warning(
+                "%s still over the concurrency limit (attempt %d/%d)",
+                label,
+                attempt,
+                len(START_RETRY_DELAYS),
+            )
+    logger.error("%s retries exhausted; recording lost", label)
+
+
+async def start_track_egress_with_retry(
+    lkapi: api.LiveKitAPI,
+    session_id: uuid.UUID,
+    role: ParticipantRole,
+    track_sid: str,
+    is_video: bool,
+) -> None:
+    """Background retry for start_track_egress after the concurrency limit."""
+
+    async def start() -> None:
+        async with AsyncSessionLocal() as db:
+            session = await db.get(Session, session_id)
+            if session is None or not session.recording_enabled:
+                return
+            await start_track_egress(lkapi, session, role, track_sid, is_video)
+
+    await _retry_on_egress_limit(f"track egress {track_sid}", start)
+
+
+async def start_room_composite_egress_with_retry(
+    lkapi: api.LiveKitAPI, session_id: uuid.UUID
+) -> None:
+    """Background retry for start_room_composite_egress after the concurrency limit."""
+
+    async def start() -> None:
+        async with AsyncSessionLocal() as db:
+            session = await db.get(Session, session_id)
+            if session is None or not session.recording_enabled:
+                return
+            await start_room_composite_egress(lkapi, session)
+
+    await _retry_on_egress_limit(f"room composite for session {session_id}", start)
 
 
 def ts_to_datetime(value: int) -> datetime:
@@ -256,9 +325,18 @@ async def apply_egress_info(
         file_result = info.file_results[0]
         recording.gcs_uri = f"gs://{settings.gcs_bucket}/{file_result.filename}"
         recording.size_bytes = file_result.size if file_result.size else None
-        recording.duration_ms = int(file_result.duration * 1000) if file_result.duration else None
+        # FileInfo durations are nanoseconds, like the other EgressInfo fields.
+        recording.duration_ms = (
+            int(file_result.duration // 1_000_000) if file_result.duration else None
+        )
         recording.mime_type = _mime_type_for_filename(file_result.filename)
     return recording
+
+
+# LiveKit forgets ended egresses after a while, so list_egress eventually 404s.
+# A row that stayed in progress past this grace is dead: mark it failed instead
+# of polling forever.
+LOST_EGRESS_GRACE = timedelta(minutes=10)
 
 
 async def reconcile_recordings(lkapi: api.LiveKitAPI, session_id: uuid.UUID | None = None) -> int:
@@ -279,6 +357,18 @@ async def reconcile_recordings(lkapi: api.LiveKitAPI, session_id: uuid.UUID | No
                 resp = await lkapi.egress.list_egress(
                     api.ListEgressRequest(egress_id=rec.egress_id)
                 )
+            except api.ServerError as exc:
+                if (
+                    exc.code == api.ServerErrorCode.NOT_FOUND
+                    and rec.created_at is not None
+                    and rec.created_at < datetime.now(UTC) - LOST_EGRESS_GRACE
+                ):
+                    rec.state = RecordingState.FAILED
+                    rec.error = "egress no longer known to LiveKit"
+                    changed += 1
+                else:
+                    logger.warning("list_egress failed for %s: %s", rec.egress_id, exc)
+                continue
             except Exception as exc:  # noqa: BLE001
                 logger.warning("list_egress failed for %s: %s", rec.egress_id, exc)
                 continue
