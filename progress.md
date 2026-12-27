@@ -87,6 +87,7 @@
 
 ### Google Cloud production deployment — RESOLVED
 - **VM:** `remote-support-vm` in `us-central1-a`, machine type `e2-medium`, external IP `35.253.224.64`.
+- **Deploy:** `scripts/deploy-backend-gcp.sh [backend|agent]` uses plain SSH/SCP with the OS Login key `~/.ssh/google_compute_engine` (no expiry) to `johnny_lgitech_net@35.253.224.64`. The IP is reserved as static address `remote-support-vm-ip`. No gcloud sign-in is needed (#2319); `DEPLOY_VIA=gcloud` keeps the old `gcloud compute ssh` path.
 - **Firewall:** created `default-allow-http` and `default-allow-https` ingress rules for tags `http-server`/`https-server`.
 - **Images:** Built `backend` and `agent` images directly on the VM (avoids cross-platform issues from Apple Silicon) and tagged them in `us-central1-docker.pkg.dev/hermes-458420/remote-support/`.
 - **Registry:** Created Artifact Registry repository `remote-support` in `us-central1` (images pushed earlier; VM build now takes precedence).

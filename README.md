@@ -291,6 +291,14 @@ The current production stack runs on a single GCP Compute Engine VM
 (`remote-support-vm`, `us-central1-a`, `e2-medium`) with Docker Compose:
 Postgres, backend, agent worker, and Caddy for TLS.
 
+The usual deploy is `scripts/deploy-backend-gcp.sh [backend|agent]`. It copies
+the source to the VM over plain SSH (OS Login key `~/.ssh/google_compute_engine`,
+static IP `35.253.224.64`), builds the image there, and recreates only that
+container. It needs no gcloud sign-in. Set `DEPLOY_VIA=gcloud` to use
+`gcloud compute ssh` instead.
+
+Manual alternative:
+
 ```bash
 # On a host with Docker + gcloud access
 docker buildx build --platform linux/amd64 \

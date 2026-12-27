@@ -14,7 +14,15 @@
 #   the VM's backend.env too (only when set).
 #   agent: same flow for the support agent worker (agent/ + infra/Dockerfile.agent),
 #          recreating only the `agent` container; no env changes.
-# Requires: gcloud logged in with access to project hermes-458420.
+# Requires: plain SSH access to the VM (no gcloud sign-in). The VM uses OS Login;
+#   the OS Login key ~/.ssh/google_compute_engine does not expire, and the user
+#   needs passwordless sudo on the VM. The IP is the reserved static address
+#   remote-support-vm-ip. Override with:
+#     DEPLOY_HOST (default 35.253.224.64)
+#     DEPLOY_USER (default johnny_lgitech_net)
+#     DEPLOY_KEY  (default ~/.ssh/google_compute_engine)
+#   DEPLOY_VIA=gcloud uses `gcloud compute ssh/scp` instead (needs a gcloud
+#   login with access to project hermes-458420).
 set -euo pipefail
 
 COMPONENT=${1:-backend}
@@ -29,12 +37,37 @@ VM=remote-support-vm
 IMAGE=us-central1-docker.pkg.dev/hermes-458420/remote-support/$COMPONENT:latest
 PUBLIC_URL=https://remotesupport.lgitech.net
 
-GCLOUD=${GCLOUD:-$(command -v gcloud || echo "$HOME/google-cloud-sdk/bin/gcloud")}
+DEPLOY_VIA=${DEPLOY_VIA:-ssh}
+DEPLOY_HOST=${DEPLOY_HOST:-35.253.224.64}
+DEPLOY_USER=${DEPLOY_USER:-johnny_lgitech_net}
+DEPLOY_KEY=${DEPLOY_KEY:-$HOME/.ssh/google_compute_engine}
+SSH_OPTS=(-i "$DEPLOY_KEY" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20)
+case "$DEPLOY_VIA" in
+  ssh) ;;
+  gcloud) GCLOUD=${GCLOUD:-$(command -v gcloud || echo "$HOME/google-cloud-sdk/bin/gcloud")} ;;
+  *) echo "DEPLOY_VIA must be ssh or gcloud" >&2; exit 2 ;;
+esac
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TARBALL=$(mktemp --suffix=.tgz)
 trap 'rm -f "$TARBALL"' EXIT
 
-gssh() { "$GCLOUD" compute ssh "$VM" --project "$PROJECT" --zone "$ZONE" --command "$1"; }
+# Run a command on the VM.
+gssh() {
+  if [ "$DEPLOY_VIA" = gcloud ]; then
+    "$GCLOUD" compute ssh "$VM" --project "$PROJECT" --zone "$ZONE" --command "$1"
+  else
+    # shellcheck disable=SC2029  # the command is built locally on purpose
+    ssh "${SSH_OPTS[@]}" "$DEPLOY_USER@$DEPLOY_HOST" "$1"
+  fi
+}
+# Copy a local file to a path on the VM.
+gscp() {
+  if [ "$DEPLOY_VIA" = gcloud ]; then
+    "$GCLOUD" compute scp "$1" "$VM:$2" --project "$PROJECT" --zone "$ZONE"
+  else
+    scp -q "${SSH_OPTS[@]}" "$1" "$DEPLOY_USER@$DEPLOY_HOST:$2"
+  fi
+}
 
 echo "==> Packaging $COMPONENT source"
 tar -C "$ROOT" -czf "$TARBALL" \
@@ -43,8 +76,8 @@ tar -C "$ROOT" -czf "$TARBALL" \
   --exclude='*.egg-info' \
   "$COMPONENT" "infra/Dockerfile.$COMPONENT"
 
-echo "==> Copying to $VM"
-"$GCLOUD" compute scp "$TARBALL" "$VM:/tmp/rs-src.tgz" --project "$PROJECT" --zone "$ZONE"
+echo "==> Copying to $VM (via $DEPLOY_VIA)"
+gscp "$TARBALL" /tmp/rs-src.tgz
 
 echo "==> Building image and restarting $COMPONENT on $VM"
 # Optional settings passed through from the deploying shell, e.g.
