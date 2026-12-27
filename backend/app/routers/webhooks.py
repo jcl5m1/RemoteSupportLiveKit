@@ -246,6 +246,10 @@ async def _handle_track_published(request: Request, event) -> None:
                 )
             ).all()
         }
+        # This event proves its role published a track, even when the egress
+        # row has no role yet (an early egress webhook created it) or the
+        # track egress start is still being retried.
+        human_roles.add(role)
         if ParticipantRole.CALLER in human_roles and ParticipantRole.SUPPORT in human_roles:
             try:
                 await egress.start_room_composite_egress(request.app.state.lkapi, session)

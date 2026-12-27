@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 
 from livekit import api
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import metrics
@@ -89,23 +90,14 @@ async def start_track_egress(
             )
         )
 
-        # An egress webhook can arrive (and create the row) before this returns.
-        early = await db.execute(select(Recording).where(Recording.egress_id == info.egress_id))
-        recording = early.scalar_one_or_none()
-        if recording is None:
-            recording = Recording(
-                session_id=session.id,
-                egress_id=info.egress_id,
-                kind=kind,
-                role=role,
-                track_sid=track_sid,
-                state=RecordingState.STARTING,
-            )
-            db.add(recording)
-        else:
-            recording.kind, recording.role, recording.track_sid = kind, role, track_sid
-        await db.commit()
-        return recording
+        return await _upsert_recording(
+            db,
+            session_id=session.id,
+            egress_id=info.egress_id,
+            kind=kind,
+            role=role,
+            track_sid=track_sid,
+        )
 
 
 async def start_room_composite_egress(
@@ -142,21 +134,54 @@ async def start_room_composite_egress(
             )
         )
 
-        # An egress webhook can arrive (and create the row) before this returns.
-        early = await db.execute(select(Recording).where(Recording.egress_id == info.egress_id))
-        recording = early.scalar_one_or_none()
-        if recording is None:
-            recording = Recording(
-                session_id=session.id,
-                egress_id=info.egress_id,
-                kind=RecordingKind.ROOM_COMPOSITE,
-                role=None,
-                track_sid=None,
-                state=RecordingState.STARTING,
-            )
-            db.add(recording)
-        await db.commit()
-        return recording
+        return await _upsert_recording(
+            db,
+            session_id=session.id,
+            egress_id=info.egress_id,
+            kind=RecordingKind.ROOM_COMPOSITE,
+            role=None,
+            track_sid=None,
+        )
+
+
+async def _upsert_recording(
+    db: AsyncSession,
+    *,
+    session_id: uuid.UUID,
+    egress_id: str,
+    kind: RecordingKind,
+    role: ParticipantRole | None,
+    track_sid: str | None,
+) -> Recording:
+    """Insert the ``recordings`` row for a just-started egress, or fill in the
+    row that an early egress webhook already created.
+
+    The ``egress_started`` webhook can arrive and commit its row at any moment
+    after LiveKit accepts the start, even between a SELECT and our INSERT. A
+    plain insert then fails on ``recordings_egress_id_key`` and the row never
+    gets its role. ON CONFLICT closes that window atomically. The state is not
+    overwritten: the webhook state is newer than "starting".
+    """
+    stmt = pg_insert(Recording).values(
+        session_id=session_id,
+        egress_id=egress_id,
+        kind=kind,
+        role=role,
+        track_sid=track_sid,
+        state=RecordingState.STARTING,
+    )
+    stmt = stmt.on_conflict_do_update(
+        index_elements=[Recording.egress_id],
+        set_={"kind": kind, "role": role, "track_sid": track_sid},
+    )
+    await db.execute(stmt)
+    await db.commit()
+    result = await db.execute(
+        select(Recording)
+        .where(Recording.egress_id == egress_id)
+        .execution_options(populate_existing=True)
+    )
+    return result.scalar_one()
 
 
 _EGRESS_STATUS_MAP = {
@@ -278,6 +303,20 @@ def _kind_from_filename(filename: str) -> RecordingKind | None:
     return None
 
 
+def _requested_filepath(info: api.EgressInfo) -> str:
+    """The file path asked for in the start request. ``file_results`` is empty
+    until the egress writes a file, so ``egress_started`` only has this."""
+    if info.HasField("track") and info.track.HasField("file"):
+        return info.track.file.filepath
+    if info.HasField("room_composite"):
+        outputs = info.room_composite.file_outputs
+        if outputs:
+            return outputs[0].filepath
+        if info.room_composite.HasField("file"):
+            return info.room_composite.file.filepath
+    return ""
+
+
 async def apply_egress_info(
     db: AsyncSession, session_id: uuid.UUID, info: api.EgressInfo
 ) -> Recording | None:
@@ -287,7 +326,7 @@ async def apply_egress_info(
     result = await db.execute(select(Recording).where(Recording.egress_id == info.egress_id))
     recording: Recording | None = result.scalar_one_or_none()
 
-    filename = info.file_results[0].filename if info.file_results else ""
+    filename = info.file_results[0].filename if info.file_results else _requested_filepath(info)
     if info.HasField("track"):
         kind = _kind_from_filename(filename) or RecordingKind.TRACK_AUDIO
         role = _role_from_filename(filename)
