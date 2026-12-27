@@ -467,7 +467,7 @@ def test_recordings_and_transcript_after_session_end(
 ) -> None:
     """Run a short call, end it, then verify recordings and transcript exports exist.
 
-    LiveKit delivers ``track_published``, ``egress_ended`` and ``room_finished``
+    LiveKit delivers ``participant_joined``, ``egress_ended`` and ``room_finished``
     webhooks to the backend URL. When that URL is localhost, the cloud service
     cannot reach it, so egress never starts and the post-room transcript export
     is never triggered. This test is therefore skipped for local development and
@@ -510,13 +510,21 @@ def test_recordings_and_transcript_after_session_end(
 
         # Wait for egress completion and transcript export.
         # This can take 30-90 s after room deletion.
+        # A support session records with three egresses (#2318): one
+        # Participant Egress per person (caller, support) and the room
+        # composite. All three must complete.
+        expected = {("participant", "caller"), ("participant", "support"), ("room_composite", None)}
         recordings: dict[str, Any] | None = None
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             recordings = client.list_recordings(session_id)
-            complete = [r for r in recordings.get("recordings", []) if r["state"] == "complete"]
+            complete = {
+                (r["kind"], r["role"])
+                for r in recordings.get("recordings", [])
+                if r["state"] == "complete"
+            }
             transcript = recordings.get("transcript")
-            if len(complete) >= 5 and transcript:
+            if expected <= complete and transcript:
                 break
             time.sleep(5)
         else:
@@ -525,17 +533,23 @@ def test_recordings_and_transcript_after_session_end(
             )
 
         assert recordings is not None
-        kinds = {r["kind"] for r in recordings["recordings"]}
-        assert "track_video" in kinds
-        assert "track_audio" in kinds
-        assert "room_composite" in kinds
+        recs = recordings["recordings"]
+        kinds = {r["kind"] for r in recs}
+        assert not kinds & {"track_audio", "track_video"}, f"unexpected Track Egress: {kinds}"
+        failed = [r for r in recs if r["state"] in ("failed", "aborted")]
+        assert not failed, f"failed recordings: {json.dumps(failed, indent=2, default=str)}"
 
-        # Verify at least one signed URL is fetchable.
-        video = next(r for r in recordings["recordings"] if r["kind"] == "room_composite")
-        url = video["download_url"]
-        head = requests.head(url, timeout=30)
-        assert head.status_code == 200, f"Recording HEAD failed: {head.status_code}"
-        assert int(head.headers.get("content-length", 0)) > 0, "Recording is empty"
+        # Every expected file is a fetchable, non-empty MP4.
+        for kind, role in expected:
+            rec = next(
+                r
+                for r in recs
+                if (r["kind"], r["role"]) == (kind, role) and r["state"] == "complete"
+            )
+            assert rec["mime_type"] == "video/mp4", f"{kind}/{role}: {rec['mime_type']}"
+            head = requests.head(rec["download_url"], timeout=30)
+            assert head.status_code == 200, f"{kind}/{role} HEAD failed: {head.status_code}"
+            assert int(head.headers.get("content-length", 0)) > 0, f"{kind}/{role} is empty"
 
         # Verify transcript exports are fetchable.
         for key in ("jsonl_url", "vtt_url", "txt_url"):

@@ -72,14 +72,15 @@ Requirement IDs are stable. Tests and acceptance criteria reference them.
 
 ## FR-5 — Recording
 
-- **FR-5.1** Each session produces **four independent media files**:
-  `caller.video`, `caller.audio`, `support.video`, `support.audio`.
+- **FR-5.1** Each session produces **one media file per person**: caller and
+  support, each an MP4 with that person's camera and mic (one Participant Egress
+  per person, since #2318; before that, four separate track files).
 - **FR-5.2** Each session additionally produces one composited MP4 of the whole
   room for convenient human playback.
 - **FR-5.3** All media is written directly from LiveKit Egress to GCS. The backend
   never proxies media bytes.
-- **FR-5.4** Track egresses are started reactively, on the LiveKit `track_published`
-  webhook, because track SIDs do not exist until publication.
+- **FR-5.4** Participant egresses are started reactively, on the LiveKit
+  `participant_joined` webhook, with `track_published` as an idempotent fallback.
 - **FR-5.5** Egress lifecycle (`starting` → `active` → `complete`/`failed`) is
   mirrored into the `recordings` table via the `egress_updated` webhook.
 - **FR-5.6** A failed egress does not terminate the call. It is logged and

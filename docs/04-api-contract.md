@@ -156,7 +156,7 @@ Auth: caller session, support user, or service. Full session state.
     {"role":"support","identity":"support-u_412","display_name":"Dana","joined_at":"…","left_at":null},
     {"role":"agent","identity":"agent","joined_at":"…","left_at":null}
   ],
-  "recordings": [{"kind":"track_audio","role":"caller","state":"active","gcs_uri":null}],
+  "recordings": [{"kind":"participant","role":"caller","state":"active","gcs_uri":null}],
   "started_at": "…", "ended_at": null
 }
 ```
@@ -251,7 +251,7 @@ Auth: support user (or caller session if `ALLOW_CALLER_DOWNLOAD=true`).
 {
   "recordings": [
     {
-      "kind": "track_video", "role": "caller", "state": "complete",
+      "kind": "participant", "role": "caller", "state": "complete",
       "mime_type": "video/mp4", "duration_ms": 412000, "size_bytes": 38210496,
       "download_url": "https://storage.googleapis.com/...&X-Goog-Signature=...",
       "url_expires_at": "2026-08-19T18:30:00Z"
@@ -262,6 +262,18 @@ Auth: support user (or caller session if `ALLOW_CALLER_DOWNLOAD=true`).
   }
 }
 ```
+
+`kind` is one of:
+
+- `participant` — one person's camera and mic in one MP4 (H.264 + AAC). A
+  session has one per human (`role` = `caller` or `support`); a rejoin adds
+  another. Sessions since #2318 (2026-12-27).
+- `room_composite` — the whole room in one MP4, `role` = `null`.
+- `track_audio`, `track_video` — legacy, one file per track. Only sessions
+  recorded before #2318 have them. Clients must accept unknown kinds.
+
+A normal support session lists three recordings: two `participant` and one
+`room_composite`.
 
 ### `DELETE /v1/sessions/{id}/data`
 
@@ -406,8 +418,8 @@ handler idempotent, because LiveKit retries.
 | Event | Handler action |
 |---|---|
 | `room_started` | mark session `active` |
-| `participant_joined` | upsert `session_participants`; set `started_at` if null; if support → notify agent of mode change |
-| `track_published` | **start Track Egress** for that track (skip agent's own track, skip if `recording_enabled=false`); when both humans have published, start Room Composite Egress |
+| `participant_joined` | upsert `session_participants`; set `started_at` if null; if support → notify agent of mode change; if caller or support and `recording_enabled` → **start Participant Egress** for that person (idempotent: one live egress per role; 429 → background retry) |
+| `track_published` | same idempotent Participant Egress start as a fallback (skip agent, skip if `recording_enabled=false`); when both humans have a recording row or this event supplies the second role, start Room Composite Egress |
 | `track_unpublished` | no-op (egress ends on its own) |
 | `participant_left` | set `left_at`; if a human left → mode `WRAP_UP` |
 | `egress_started` | `recordings.state = active` |
@@ -415,8 +427,12 @@ handler idempotent, because LiveKit retries.
 | `egress_ended` | set `state`, `gcs_uri`, `duration_ms`, `size_bytes`, or `error` |
 | `room_finished` | set `ended_at`, state `completed`, trigger transcript export |
 
-`track_published` is the linchpin of FR-5.4 — it is the only moment a track SID
-becomes known, and Track Egress requires one.
+A support session uses at most three concurrent egresses (two Participant, one
+Room Composite). The LiveKit Cloud Build plan refuses concurrent egresses past
+a small limit (`429 resource_exhausted`, observed 2–5); five per session (one
+Track Egress per track, before #2318) lost a recording on every short call.
+Participant Egress needs no track SID, so it starts on `participant_joined`,
+the earliest moment.
 
 ---
 

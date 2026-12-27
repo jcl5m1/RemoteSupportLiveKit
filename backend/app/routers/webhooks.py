@@ -3,7 +3,8 @@
 Two non-negotiables:
   * Verify the signature before parsing the body.
   * Return 200 fast and make every handler idempotent -- LiveKit retries, and a
-    duplicate ``track_published`` must not start a second egress.
+    duplicate ``participant_joined`` or ``track_published`` must not start a
+    second egress.
 
 Event -> action table is in docs/04-api-contract.md § webhooks.
 """
@@ -12,6 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Request, Response
@@ -36,6 +39,22 @@ from ..services import dispatch, egress, transcripts
 router = APIRouter(prefix="/v1/webhooks", tags=["webhooks"])
 settings = get_settings()
 logger = logging.getLogger(__name__)
+
+# Strong references to background retry tasks; asyncio keeps only weak ones.
+_background_tasks: set[asyncio.Task[None]] = set()
+
+
+# (session_id, role) with a participant egress retry in flight. The join and
+# each track_published can all hit the 429; one retry loop per person is enough.
+_pending_participant_retries: set[tuple[uuid.UUID, ParticipantRole]] = set()
+
+
+def _spawn(coro, on_done: Callable[[], None] | None = None) -> None:
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    if on_done is not None:
+        task.add_done_callback(lambda _t: on_done())
 
 
 @router.post("/livekit")
@@ -93,6 +112,32 @@ def _role_for_identity(session: Session, identity: str) -> ParticipantRole | Non
     if identity == "agent":
         return ParticipantRole.AGENT
     return None
+
+
+async def _ensure_participant_egress(
+    request: Request, session: Session, role: ParticipantRole, identity: str
+) -> None:
+    """Start the person's Participant Egress if it is not running yet.
+
+    On LiveKit's concurrent-egress limit (429), retry in the background: the
+    triggering webhook does not fire again, so without a retry the recording
+    is lost. Other errors are logged; the next ``track_published`` tries again.
+    """
+    lkapi = request.app.state.lkapi
+    try:
+        await egress.start_participant_egress(lkapi, session, role, identity)
+    except Exception as exc:  # noqa: BLE001
+        if egress.is_concurrency_limit(exc):
+            key = (session.id, role)
+            if key in _pending_participant_retries:
+                return
+            _pending_participant_retries.add(key)
+            _spawn(
+                egress.start_participant_egress_with_retry(lkapi, session.id, role, identity),
+                on_done=lambda: _pending_participant_retries.discard(key),
+            )
+        else:
+            logger.exception("start_participant_egress failed for %s", role.value)
 
 
 async def _handle_room_started(request: Request, event) -> None:
@@ -177,6 +222,12 @@ async def _handle_participant_joined(request: Request, event) -> None:
             except Exception:  # noqa: BLE001
                 logger.exception("Failed to update room metadata on support join")
 
+        # Start recording this person as early as possible: a Participant
+        # Egress needs no track SID, and an early start leaves the 429 retry
+        # the most time before the call ends.
+        if role in egress.HUMAN_ROLES and session.recording_enabled:
+            await _ensure_participant_egress(request, session, role, identity)
+
 
 async def _handle_track_published(request: Request, event) -> None:
     room_name = event.room.name
@@ -203,25 +254,12 @@ async def _handle_track_published(request: Request, event) -> None:
         if track_type == api.TrackType.DATA:
             return
 
-        is_video = track_type == api.TrackType.VIDEO
-        try:
-            await egress.start_track_egress(
-                request.app.state.lkapi, session, role, track.sid, is_video
-            )
-        except Exception as exc:  # noqa: BLE001
-            if egress.is_concurrency_limit(exc):
-                # LiveKit rejects starts past the concurrent-egress limit (back
-                # to back calls hit it). The webhook fires once per track, so
-                # retry in the background or this recording is lost.
-                asyncio.create_task(
-                    egress.start_track_egress_with_retry(
-                        request.app.state.lkapi, session.id, role, track.sid, is_video
-                    )
-                )
-            else:
-                logger.exception("start_track_egress failed for %s", track.sid)
+        # Normally already started on participant_joined; this is the
+        # idempotent fallback (missed join webhook, failed start, rejoin).
+        await _ensure_participant_egress(request, session, role, identity)
 
-        # Start room composite once both humans have published at least one track.
+        # Start room composite once both humans have a recording row (started
+        # on join) or this event supplies the second role.
         composite_result = await db.execute(
             select(Recording).where(
                 Recording.session_id == session.id,
@@ -248,14 +286,14 @@ async def _handle_track_published(request: Request, event) -> None:
         }
         # This event proves its role published a track, even when the egress
         # row has no role yet (an early egress webhook created it) or the
-        # track egress start is still being retried.
+        # participant egress start is still being retried.
         human_roles.add(role)
         if ParticipantRole.CALLER in human_roles and ParticipantRole.SUPPORT in human_roles:
             try:
                 await egress.start_room_composite_egress(request.app.state.lkapi, session)
             except Exception as exc:  # noqa: BLE001
                 if egress.is_concurrency_limit(exc):
-                    asyncio.create_task(
+                    _spawn(
                         egress.start_room_composite_egress_with_retry(
                             request.app.state.lkapi, session.id
                         )

@@ -2,93 +2,94 @@
 
 ## Egress plan
 
-Five egresses per session:
+At most three egresses per session (since #2318, 2026-12-27):
 
 | # | Type | Subject | Output | Container |
 |---|---|---|---|---|
-| 1 | Track Egress | caller camera track | `caller-video-{sid}` | `.mp4` (H.264) |
-| 2 | Track Egress | caller mic track | `caller-audio-{sid}` | `.ogg` (Opus) |
-| 3 | Track Egress | support camera track | `support-video-{sid}` | `.mp4` (H.264) |
-| 4 | Track Egress | support mic track | `support-audio-{sid}` | `.ogg` (Opus) |
-| 5 | Room Composite | whole room, grid layout | `composite` | `.mp4` |
+| 1 | Participant Egress | caller camera + mic | `caller-participant-{utc}` | `.mp4` (H.264 + AAC) |
+| 2 | Participant Egress | support camera + mic | `support-participant-{utc}` | `.mp4` (H.264 + AAC) |
+| 3 | Room Composite | whole room, grid layout | `composite` | `.mp4` |
 
-1–4 satisfy FR-5.1 exactly: two separate video streams, two separate audio files.
-5 exists because four unsynchronized files are miserable to review by hand.
+1–2 give one file per person (FR-5.1). 3 exists because a single-clock file of
+the whole call is much easier to review by hand (FR-5.2).
 
-The agent's published audio track is **excluded** from track egress but is
-captured in the composite. Rationale: the agent's speech is fully reconstructible
-from the transcript, and a fifth media file with a fifth clock to sync is not
-worth it. If you later need agent audio as a discrete file, add a sixth track
-egress keyed on `identity == "agent"` — the handler already has the branch point.
+### ADR: one Participant Egress per person (#2318)
+
+Until 2026-12 a session used five egresses: one Track Egress per human track
+(caller audio, caller video, support audio, support video) plus the composite.
+The LiveKit Cloud Build plan refuses concurrent egresses past a small limit
+(`429 resource_exhausted`, observed 2–5, see [04](04-api-contract.md)). The 4th
+or 5th start of every session failed. The background retry could not recover
+on short calls, because the room was gone before the retry ran, so the weekly
+E2E test lost a recording.
+
+The fix uses fewer egresses, not a plan change (user decision, option A). A
+Participant Egress records one person's camera and mic into one MP4. This is
+the same pattern as open-call recording (`services/call_recording.py`). Two
+people use two egresses instead of four.
+
+Trade-offs:
+
+- Audio and video of one person are now muxed into one file, not two. Extract
+  a stream with `ffmpeg -map` when a separate file is necessary.
+- Participant Egress transcodes (H.264 + AAC), so it costs more egress CPU per
+  file than Track Egress. The file always plays, whatever codec the client
+  publishes.
+- The composite is kept. It is the only file that contains the agent's audio
+  and the only file with one clock for both people. It does not duplicate the
+  participant files: those keep each person at full resolution, separately.
+
+Sessions recorded before #2318 keep their `track_audio` / `track_video` rows.
+The API returns them unchanged.
+
+The agent is **excluded** from participant egress but is captured in the
+composite. The agent's speech is fully reconstructible from the transcript.
 
 ### ADR: force H.264
 
-Track Egress does **no transcoding** — it muxes the track as received. Container
-choice follows codec: VP8 → `.ivf`, H.264 → `.mp4`. `.ivf` is a raw frame
-container that most players and post-processing tools won't open.
+The clients still publish H.264 (`videoCodec: 'h264'`, simulcast off). Track
+Egress needed this, because it does no transcoding and writes VP8 as `.ivf`.
+Participant Egress transcodes to H.264 anyway, but H.264 is hardware-encoded on
+every iOS and Android device we care about, which is better for battery, and
+legacy rows depend on it. With exactly one subscriber there is no simulcast
+layer to choose.
 
-So the Flutter client publishes with H.264:
+The webhook handler reads the actual filename from `EgressInfo.file_results`
+rather than assuming the requested path.
 
-```dart
-await room.localParticipant!.setCameraEnabled(
-  true,
-  cameraCaptureOptions: const CameraCaptureOptions(...),
-);
-// and in RoomOptions:
-defaultVideoPublishOptions: const VideoPublishOptions(
-  videoCodec: 'h264',
-  simulcast: false,
-),
-```
+### When egress starts
 
-Trade-off: we give up VP9/AV1 efficiency and simulcast layer flexibility. For a
-fixed 1:1 call this costs almost nothing, and H.264 is hardware-encoded on every
-iOS and Android device we care about, which is better for battery. Simulcast is
-disabled because with exactly one subscriber there is no layer to choose, and
-simulcast complicates which layer egress captures.
+`participant_joined` webhook → look up the role from the identity → start one
+Participant Egress → insert a `recordings` row (`kind='participant'`) keyed on
+the returned `egress_id`. A Participant Egress needs only the identity, not a
+track SID, so it starts as early as possible. An early start also gives the 429
+retry the most time before the call ends.
 
-The webhook handler must still read the actual filename from `EgressInfo.file`
-rather than assuming `.mp4` — a client that ignores the codec preference should
-produce a wrong extension, not a broken record.
-
-### Why webhook-driven
-
-`TrackEgressRequest` requires `track_id`, and a track SID does not exist until
-the track is published. There is no way to pre-arm a per-track egress at room
-creation. Auto-egress in `CreateRoom` can record all tracks, but gives you no
-control over filenames, no role labelling, and no per-track row in your database.
-
-So: `track_published` webhook → look up the participant's role → start egress →
-insert a `recordings` row keyed on the returned `egress_id`.
+Every `track_published` calls the same start again as a fallback (missed join
+webhook, failed start, rejoin). The start is idempotent: at most one live
+(`starting`/`active`) participant egress per session and role. A
+transaction-scoped Postgres advisory lock serializes concurrent starts for one
+person, so a join and a publish webhook that arrive together start one egress.
+A person who leaves and rejoins gets a new egress and a new file (the
+`{utc}` stamp in the path keeps the first file).
 
 ```python
-# backend/app/services/egress.py  (shape)
-
-async def on_track_published(session, participant_identity, track):
-    role = role_from_identity(participant_identity)
-    if role == "agent" or not session.recording_enabled:
-        return
-    kind = "track_video" if track.type == TrackType.VIDEO else "track_audio"
-    ext  = "mp4" if track.type == TrackType.VIDEO else "ogg"
-    filepath = f"sessions/{session.id}/media/{role}-{'video' if ... else 'audio'}-{track.sid}.{ext}"
-
-    info = await lkapi.egress.start_track_egress(
-        api.TrackEgressRequest(
-            room_name=session.room_name,
-            track_id=track.sid,
-            file=api.DirectFileOutput(
-                filepath=filepath,
-                gcp=api.GCPUpload(
-                    credentials=settings.gcp_credentials_json,
-                    bucket=settings.gcs_bucket,
-                ),
-            ),
-        )
+await lkapi.egress.start_participant_egress(
+    api.ParticipantEgressRequest(
+        room_name=session.room_name,
+        identity=identity,
+        screen_share=False,
+        file_outputs=[api.EncodedFileOutput(
+            file_type=api.EncodedFileType.MP4,
+            filepath=f"sessions/{session.id}/media/{role}-participant-{utc}.mp4",
+            gcp=api.GCPUpload(credentials=..., bucket=...),
+        )],
     )
-    await repo.insert_recording(session.id, info.egress_id, kind, role, track.sid)
+)
 ```
 
-Composite egress starts once both humans have published, and uses
+Composite egress starts on the first `track_published` after both humans have
+a recording row (or this event supplies the second role). It uses
 `EncodedFileOutput` with `EncodedFileType.MP4` and a grid layout.
 
 ```python
@@ -106,13 +107,9 @@ await lkapi.egress.start_room_composite_egress(
 )
 ```
 
-Verify these exact class and field names against the installed `livekit-api`
-version before writing final code — the proto-generated Python names have
-shifted between releases.
-
 ### Sync and clocks
 
-The four track files have independent start times. Each `recordings` row records
+The participant files have independent start times. Each `recordings` row records
 `started_at`, and the composite provides a single-clock reference. For any
 downstream alignment work, use `started_at` deltas relative to
 `sessions.started_at` — the same zero point the transcript uses. This is why
@@ -133,9 +130,10 @@ type.
 `gs://{bucket}/{filename}`.
 
 LiveKit Cloud rejects an egress start past its concurrent-egress limit with
-`429 resource_exhausted` (back-to-back calls hit it). The `track_published`
-webhook fires once per track, so the backend retries the start in the
-background (5 s, 15 s, 45 s, 90 s) before giving up on the recording.
+`429 resource_exhausted` (back-to-back calls hit it). The triggering webhook
+fires once, so the backend retries the start in the background (5 s, 15 s,
+45 s, 90 s) before giving up on the recording. A retry stops when the room is
+gone (LiveKit then answers with a non-429 error).
 
 A periodic reconcile polls `list_egress` for rows still in progress, so a lost
 webhook can't leave a recording "starting" forever. If LiveKit no longer knows

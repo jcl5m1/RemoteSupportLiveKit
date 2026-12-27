@@ -2451,7 +2451,8 @@
         "enum": [
           "track_video",
           "track_audio",
-          "room_composite"
+          "room_composite",
+          "participant"
         ],
         "title": "RecordingKind"
       },

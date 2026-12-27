@@ -1,12 +1,17 @@
 """Egress orchestration. Full rationale in docs/06-recording-transcripts.md.
 
-Five egresses per session:
-    1-4  Track Egress, one per human track  -> the four separate files (FR-5.1)
-    5    Room Composite                     -> one MP4 for human review (FR-5.2)
+At most three egresses per session:
+    1-2  Participant Egress, one per human  -> one MP4 (H.264 + AAC) per person
+    3    Room Composite                     -> one MP4 for human review (FR-5.2)
 
-Track egress is started from the ``track_published`` webhook, because a track
-SID does not exist until the track is published and ``TrackEgressRequest``
-requires one. There is no way to pre-arm this at room creation.
+The LiveKit Cloud Build plan refuses concurrent egresses past a small limit
+(429 resource_exhausted, observed 2-5). One Track Egress per track (four) plus
+the composite hit it, so support sessions now use one Participant Egress per
+person, the same pattern as open-call recording (services/call_recording.py).
+
+A Participant Egress needs only the identity, not a track SID, so it starts as
+soon as the participant joins (``participant_joined``). ``track_published``
+calls the same idempotent start again as a fallback.
 """
 
 from __future__ import annotations
@@ -18,7 +23,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 from livekit import api
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,76 +32,96 @@ from ..config import get_settings
 from ..db import AsyncSessionLocal
 from ..models import ParticipantRole, Recording, RecordingKind, RecordingState, Session
 
-VIDEO_EXT = "mp4"  # H.264 is forced client-side; see docs/06 ADR
-AUDIO_EXT = "ogg"  # Opus
-
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
+HUMAN_ROLES = (ParticipantRole.CALLER, ParticipantRole.SUPPORT)
 
-def media_path(session_id: uuid.UUID, role: ParticipantRole, media: str, track_sid: str) -> str:
-    ext = VIDEO_EXT if media == "video" else AUDIO_EXT
-    return f"sessions/{session_id}/media/{role.value}-{media}-{track_sid}.{ext}"
+# A participant egress row in one of these states blocks a second start for
+# the same person. ENDING/terminal rows do not: a participant who left and
+# rejoined gets a new egress (LiveKit ends the old one when they leave).
+_LIVE_STATES = (RecordingState.STARTING, RecordingState.ACTIVE)
+
+
+def participant_path(
+    session_id: uuid.UUID, role: ParticipantRole, now: datetime | None = None
+) -> str:
+    """``sessions/<id>/media/<role>-participant-<utc>.mp4``. The role prefix
+    lets ``apply_egress_info`` label rows from the requested path; the
+    timestamp keeps a rejoin from overwriting the first file."""
+    stamp = (now or datetime.now(UTC)).strftime("%Y%m%dT%H%M%SZ")
+    return f"sessions/{session_id}/media/{role.value}-participant-{stamp}.mp4"
 
 
 def composite_path(session_id: uuid.UUID) -> str:
     return f"sessions/{session_id}/media/composite.mp4"
 
 
-async def start_track_egress(
+async def start_participant_egress(
     lkapi: api.LiveKitAPI,
     session: Session,
     role: ParticipantRole,
-    track_sid: str,
-    is_video: bool,
+    identity: str,
 ) -> Recording | None:
-    """Start one Track Egress and insert a ``recordings`` row.
+    """Start one Participant Egress for a human and insert its ``recordings`` row.
 
-    Idempotent: key on (session_id, track_sid). LiveKit retries webhooks, and a
-    duplicate ``track_published`` must not start a second egress.
+    Idempotent: at most one live participant egress per (session, role).
+    ``participant_joined`` and every ``track_published`` call this, LiveKit
+    retries webhooks, and the 429 retry calls it too. A transaction-scoped
+    advisory lock serializes concurrent calls for the same person, so two
+    webhooks that arrive together cannot both start an egress.
 
-    Skips: the agent's own audio track, and any session with
+    Skips: the agent, unknown identities, and sessions with
     ``recording_enabled=False``.
     """
-    if role == ParticipantRole.AGENT or not session.recording_enabled:
+    if role not in HUMAN_ROLES or not session.recording_enabled:
         return None
 
-    media = "video" if is_video else "audio"
-    kind = RecordingKind.TRACK_VIDEO if is_video else RecordingKind.TRACK_AUDIO
-    filepath = media_path(session.id, role, media, track_sid)
-
     async with AsyncSessionLocal() as db:
+        await db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"participant-egress:{session.id}:{role.value}"},
+        )
         existing_result = await db.execute(
-            select(Recording).where(
+            select(Recording)
+            .where(
                 Recording.session_id == session.id,
-                Recording.track_sid == track_sid,
+                Recording.kind == RecordingKind.PARTICIPANT,
+                Recording.role == role,
+                Recording.state.in_(_LIVE_STATES),
             )
+            .limit(1)
         )
         existing: Recording | None = existing_result.scalar_one_or_none()
         if existing is not None:
             return existing
 
-        info = await lkapi.egress.start_track_egress(
-            api.TrackEgressRequest(
+        info = await lkapi.egress.start_participant_egress(
+            api.ParticipantEgressRequest(
                 room_name=session.room_name,
-                track_id=track_sid,
-                file=api.DirectFileOutput(
-                    filepath=filepath,
-                    gcp=api.GCPUpload(
-                        credentials=settings.gcp_credentials_json,
-                        bucket=settings.gcs_bucket,
-                    ),
-                ),
+                identity=identity,
+                screen_share=False,
+                file_outputs=[
+                    api.EncodedFileOutput(
+                        file_type=api.EncodedFileType.MP4,
+                        filepath=participant_path(session.id, role),
+                        gcp=api.GCPUpload(
+                            credentials=settings.gcp_credentials_json,
+                            bucket=settings.gcs_bucket,
+                        ),
+                    )
+                ],
             )
         )
 
+        # Commits, which also releases the advisory lock.
         return await _upsert_recording(
             db,
             session_id=session.id,
             egress_id=info.egress_id,
-            kind=kind,
+            kind=RecordingKind.PARTICIPANT,
             role=role,
-            track_sid=track_sid,
+            track_sid=None,
         )
 
 
@@ -197,9 +222,10 @@ _EGRESS_STATUS_MAP = {
 IN_PROGRESS_STATES = (RecordingState.STARTING, RecordingState.ACTIVE, RecordingState.ENDING)
 
 # Backoff for retrying an egress start after LiveKit's concurrent-egress limit
-# (429 resource_exhausted). The track_published webhook fires once per track, so
-# without a retry a rejected start loses that recording for good. Back-to-back
-# calls (the weekly E2E suite) overlap in time, so the horizon is minutes.
+# (429 resource_exhausted). The triggering webhooks fire once, so without a
+# retry a rejected start loses that recording for good. Back-to-back calls (the
+# weekly E2E suite) overlap in time, so the horizon is minutes. A retry stops
+# by itself when the room is gone (LiveKit then refuses with a non-429 error).
 START_RETRY_DELAYS = (5.0, 15.0, 45.0, 90.0)
 
 
@@ -230,23 +256,22 @@ async def _retry_on_egress_limit(label: str, start: Callable[[], Awaitable[None]
     logger.error("%s retries exhausted; recording lost", label)
 
 
-async def start_track_egress_with_retry(
+async def start_participant_egress_with_retry(
     lkapi: api.LiveKitAPI,
     session_id: uuid.UUID,
     role: ParticipantRole,
-    track_sid: str,
-    is_video: bool,
+    identity: str,
 ) -> None:
-    """Background retry for start_track_egress after the concurrency limit."""
+    """Background retry for start_participant_egress after the concurrency limit."""
 
     async def start() -> None:
         async with AsyncSessionLocal() as db:
             session = await db.get(Session, session_id)
             if session is None or not session.recording_enabled:
                 return
-            await start_track_egress(lkapi, session, role, track_sid, is_video)
+            await start_participant_egress(lkapi, session, role, identity)
 
-    await _retry_on_egress_limit(f"track egress {track_sid}", start)
+    await _retry_on_egress_limit(f"participant egress {role.value}/{session_id}", start)
 
 
 async def start_room_composite_egress_with_retry(
@@ -294,6 +319,8 @@ def _role_from_filename(filename: str) -> ParticipantRole | None:
 
 
 def _kind_from_filename(filename: str) -> RecordingKind | None:
+    if "-participant-" in filename:
+        return RecordingKind.PARTICIPANT
     if "-video-" in filename:
         return RecordingKind.TRACK_VIDEO
     if "-audio-" in filename:
@@ -308,6 +335,9 @@ def _requested_filepath(info: api.EgressInfo) -> str:
     until the egress writes a file, so ``egress_started`` only has this."""
     if info.HasField("track") and info.track.HasField("file"):
         return info.track.file.filepath
+    if info.HasField("participant"):
+        p_outputs = info.participant.file_outputs
+        return p_outputs[0].filepath if p_outputs else ""
     if info.HasField("room_composite"):
         outputs = info.room_composite.file_outputs
         if outputs:
@@ -331,6 +361,9 @@ async def apply_egress_info(
         kind = _kind_from_filename(filename) or RecordingKind.TRACK_AUDIO
         role = _role_from_filename(filename)
         track_sid: str | None = info.track.track_id
+    elif info.HasField("participant"):
+        kind, track_sid = RecordingKind.PARTICIPANT, None
+        role = _role_from_filename(filename)
     elif info.HasField("room_composite"):
         kind, role, track_sid = RecordingKind.ROOM_COMPOSITE, None, None
     else:

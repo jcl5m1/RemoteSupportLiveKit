@@ -54,9 +54,13 @@ class AgentMode(str, enum.Enum):
 
 
 class RecordingKind(str, enum.Enum):
+    # Legacy: one Track Egress per track. Sessions recorded before #2318 keep
+    # these rows; new sessions do not create them.
     TRACK_VIDEO = "track_video"
     TRACK_AUDIO = "track_audio"
     ROOM_COMPOSITE = "room_composite"
+    # One Participant Egress per human: camera + mic in one MP4.
+    PARTICIPANT = "participant"
 
 
 class RecordingState(str, enum.Enum):

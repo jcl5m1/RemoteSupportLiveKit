@@ -20,9 +20,10 @@ CREATE TYPE participant_role AS ENUM ('caller', 'support', 'agent');
 CREATE TYPE agent_mode AS ENUM ('SOLO', 'ASSISTED', 'WRAP_UP');
 
 CREATE TYPE recording_kind AS ENUM (
-  'track_video',
-  'track_audio',
-  'room_composite'
+  'track_video',     -- legacy: one Track Egress per track (before #2318)
+  'track_audio',     -- legacy
+  'room_composite',
+  'participant'      -- one Participant Egress per person (#2318)
 );
 
 CREATE TYPE recording_state AS ENUM (
@@ -89,7 +90,10 @@ CREATE UNIQUE INDEX ux_participants_session_role
 
 ### `recordings`
 
-One row per egress. Five rows in the happy path.
+One row per egress. Three rows in the happy path: one `participant` row per
+human (caller, support) and one `room_composite` row. A rejoin adds a
+`participant` row. Sessions recorded before #2318 have four `track_*` rows
+plus the composite instead.
 
 | Column | Type | Notes |
 |---|---|---|
@@ -98,7 +102,7 @@ One row per egress. Five rows in the happy path.
 | `egress_id` | `text` UNIQUE NOT NULL | from LiveKit |
 | `kind` | `recording_kind` NOT NULL | |
 | `role` | `participant_role` | null for `room_composite` |
-| `track_sid` | `text` | null for `room_composite` |
+| `track_sid` | `text` | legacy `track_*` rows only; null for `participant` and `room_composite` |
 | `state` | `recording_state` NOT NULL | |
 | `gcs_uri` | `text` | `gs://bucket/...`, set on completion |
 | `mime_type` | `text` | |
