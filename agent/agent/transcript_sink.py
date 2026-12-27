@@ -66,8 +66,21 @@ class TranscriptSink:
         )
         if len(self._buffer) >= BATCH_SIZE:
             asyncio.create_task(self.flush())
-        elif self._flush_task is None or self._flush_task.done():
-            self._flush_task = asyncio.create_task(self._timer_flush())
+        else:
+            self._schedule_timer_flush()
+
+    def _schedule_timer_flush(self) -> None:
+        """Start a timer flush for buffered items, unless one is pending.
+
+        A timer flush that is running ``flush()`` calls this from inside that
+        task, so the current task does not count as a pending timer.
+        """
+        if self._closed or not self._buffer:
+            return
+        task = self._flush_task
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            return
+        self._flush_task = asyncio.create_task(self._timer_flush())
 
     async def _timer_flush(self) -> None:
         await asyncio.sleep(BATCH_INTERVAL_SECONDS)
@@ -112,6 +125,10 @@ class TranscriptSink:
                 self._buffer = [
                     u for u in self._buffer if u["client_utterance_id"] not in posted_ids
                 ]
+            # Items emitted during the POST found a flush task still running,
+            # so emit scheduled no timer for them. Schedule one now, or they
+            # wait until shutdown.
+            self._schedule_timer_flush()
             return
 
         logger.error("utterance batch exhausted retries; %d items remain buffered", len(batch))
