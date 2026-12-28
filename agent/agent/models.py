@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from livekit.agents import inference, llm, stt, tts
+from livekit.agents import DEFAULT_API_CONNECT_OPTIONS, inference, llm, stt, tts
 
 from .local_stt import PREFIX, from_spec
 
@@ -60,13 +60,29 @@ def make_llm(spec: str, settings: AgentSettings, **inference_kwargs: Any) -> llm
     )
 
 
+def _local_tts_class():
+    """``openai.TTS`` that reads the plain audio response.
+
+    The plugin asks for an SSE stream (``stream_format="sse"``) for every model
+    name except tts-1 / tts-1-hd. The local speech server answers with plain
+    PCM, so the SSE parser found no audio ("no audio frames were pushed").
+    """
+    from livekit.plugins import openai
+    from livekit.plugins.openai.tts import AudioChunkedStream
+
+    class LocalTTS(openai.TTS):
+        def synthesize(self, text, *, conn_options=DEFAULT_API_CONNECT_OPTIONS):
+            return AudioChunkedStream(tts=self, input_text=text, conn_options=conn_options)
+
+    return LocalTTS
+
+
 def make_tts(spec: str, settings: AgentSettings) -> tts.TTS:
     if not is_local(spec):
         return inference.TTS(model=spec)
-    from livekit.plugins import openai
 
     model, _, voice = spec[len(PREFIX):].partition(":")
-    return openai.TTS(
+    return _local_tts_class()(
         model=model,
         voice=voice or "af_heart",
         base_url=settings.local_tts_url.rstrip("/") + "/v1",
