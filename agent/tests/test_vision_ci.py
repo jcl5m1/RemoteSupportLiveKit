@@ -509,6 +509,8 @@ def test_driver_library_import_error_has_fixed_code():
         ("missing_shard", "model_missing", "FileNotFoundError"),
         ("driver", "cuda_arch_or_driver", "RuntimeError"),
         ("arch_warmup", "cuda_arch_or_driver", "RuntimeError"),
+        ("accelerator", "cuda_arch_or_driver", "AcceleratorError"),
+        ("unknown_subclass", "cuda_arch_or_driver", "other"),
         ("oom", "oom", "OutOfMemoryError"),
         ("oom_runtime", "oom", "RuntimeError"),
         ("warmup", "warmup", "TimeoutError"),
@@ -520,7 +522,10 @@ def test_model_start_emits_only_safe_runtime_and_classified_failure(
 ):
     from agent import vision_model
 
-    class CudaOOM(RuntimeError):
+    class AcceleratorError(RuntimeError):
+        pass
+
+    class CudaOOM(AcceleratorError):
         pass
 
     class UnexpectedSecret(RuntimeError):
@@ -541,7 +546,12 @@ def test_model_start_emits_only_safe_runtime_and_classified_failure(
         is_bf16_supported=lambda **_: True,
         OutOfMemoryError=CudaOOM,
     )
-    torch = NS(__version__="2.14.0+private_suffix", version=NS(cuda="13.0"), cuda=cuda)
+    torch = NS(
+        __version__="2.14.0+private_suffix",
+        version=NS(cuda="13.0"),
+        cuda=cuda,
+        AcceleratorError=AcceleratorError,
+    )
     monkeypatch.setitem(sys.modules, "torch", torch)
     load = Mock()
     warmup = load.return_value.warmup
@@ -550,6 +560,8 @@ def test_model_start_emits_only_safe_runtime_and_classified_failure(
         load.side_effect = FileNotFoundError(message)
     warmup.side_effect = {
         "arch_warmup": RuntimeError(f"CUDA error: no kernel image is available: {message}"),
+        "accelerator": AcceleratorError(f"CUDA error: no kernel image is available: {message}"),
+        "unknown_subclass": UnexpectedSecret(f"CUDA error: invalid device function: {message}"),
         "oom": CudaOOM(message),
         "oom_runtime": RuntimeError(f"CUDA out of memory: {message}"),
         "warmup": TimeoutError(message),
@@ -569,5 +581,6 @@ def test_model_start_emits_only_safe_runtime_and_classified_failure(
             f"VISION_MODEL_RUNTIME torch=2.14.0 cuda=13.0 capability={capability}"
         ]
     assert lines[-1] == f"VISION_MODEL_FAILURE reason={reason} exception={exception}"
+    assert ci_model.FAILURE_LINE.fullmatch(lines[-1].encode("ascii"))
     if condition in {"mount", "missing", "driver"}:
         load.assert_not_called()

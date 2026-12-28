@@ -49,6 +49,7 @@ KNOWN_EXCEPTIONS = (
 )
 EXCEPTION_NAMES = tuple(cls.__name__ for cls in KNOWN_EXCEPTIONS) + (
     "OutOfMemoryError",
+    "AcceleratorError",
     "none",
     "other",
 )
@@ -103,13 +104,17 @@ def classify_failure(stage: str, exc: Exception, torch) -> tuple[str, str]:
         getattr(torch, "cuda", None), "OutOfMemoryError", None
     ):
         return "oom", "OutOfMemoryError"
-    name = safe_exception_name(exc)
+    name = (
+        "AcceleratorError"
+        if kind is getattr(torch, "AcceleratorError", None)
+        else safe_exception_name(exc)
+    )
     if stage in {"model_mount", "model_load"} and name in {
         "FileNotFoundError",
         "NotADirectoryError",
     }:
         return "model_missing", name
-    if name in {"RuntimeError", "OSError", "ImportError"}:
+    if isinstance(exc, (RuntimeError, OSError, ImportError)):
         # Some loader/runtime failures have no dedicated exception class. Use
         # known fragments for classification only; never print the message.
         message = " ".join(arg[:4096].lower() for arg in exc.args[:4] if type(arg) is str)
