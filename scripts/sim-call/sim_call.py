@@ -22,6 +22,8 @@ Commands:
   sim_call.py run --mode chat --example DIR --alias vision-4711 --call demo-42
   sim_call.py compare RUN_DIR [RUN_DIR ...] [--out DIR]
   sim_call.py make-fixtures --out DIR [--speech-url URL]
+  sim_call.py share RUN_DIR --user USER      USER gets read access (ACL, #2421)
+  sim_call.py unshare RUN_DIR --user USER
 """
 
 from __future__ import annotations
@@ -876,6 +878,8 @@ def llm_info(mode: str) -> dict:
                 info["llm"] = line.split("=", 1)[1]
             if line.startswith("AGENT_VISION="):
                 info["vision"] = line.split("=", 1)[1]
+            if line.startswith("SIM_LLM_IMAGE=") and line.split("=", 1)[1]:
+                info["llm_image"] = line.split("=", 1)[1]
     return info
 
 
@@ -905,6 +909,133 @@ async def run_batch(examples: list[Example], opt: RunOptions) -> list[dict]:
             "ok": sum(r["ok"] for r in results), "ids": [r["id"] for r in results],
         }, indent=2))
     return results
+
+
+# ---------------------------------------------------------------- share (#2421)
+# Give one other OS user read access to one run folder with POSIX ACLs:
+# u:USER:rX on the run folder (recursive), u:USER:x (traverse only) on each
+# parent folder up to the home folder. Nothing else changes.
+
+SHARES_FILE = Path.home() / "rs-sim" / "shares.json"
+
+
+def check_share_user(user: str) -> None:
+    import pwd
+
+    try:
+        pw = pwd.getpwnam(user)
+    except KeyError:
+        raise SimError(f"no OS user {user!r}") from None
+    if pw.pw_uid == 0 or pw.pw_uid == os.getuid():
+        raise SimError(f"will not share with {user!r}")
+
+
+def _share_paths(run_dir: Path, user: str) -> tuple[Path, list[Path]]:
+    """Check the request. Return the run folder and its parents up to the home folder."""
+    check_share_user(user)
+    home = Path.home().resolve()
+    run = run_dir.resolve()
+    if run_dir.is_symlink() or not run.is_dir():
+        raise SimError(f"{run_dir} is not a folder")
+    if home not in run.parents:
+        raise SimError(f"{run} is not in the home folder {home}")
+    if not ((run / "run.json").is_file() or (run / "compare.json").is_file()):
+        raise SimError(f"{run} is not a result folder (no run.json or compare.json)")
+    parents = []
+    p = run.parent
+    while True:
+        parents.append(p)
+        if p == home:
+            break
+        p = p.parent
+    return run, parents
+
+
+def _setfacl(*args: str) -> None:
+    proc = subprocess.run(["setfacl", *args], check=False, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise SimError(f"setfacl {' '.join(args)}: {proc.stderr.strip()}")
+
+
+def _has_user_acl(path: Path, user: str) -> bool:
+    proc = subprocess.run(["getfacl", "-p", "--omit-header", str(path)],
+                          capture_output=True, text=True, check=True)
+    return any(line.startswith(f"user:{user}:") for line in proc.stdout.splitlines())
+
+
+def _drop_empty_acl(path: Path) -> None:
+    """Remove a left-over mask entry when no named entry is left (ls shows no "+" again)."""
+    proc = subprocess.run(["getfacl", "-p", "--omit-header", str(path)],
+                          capture_output=True, text=True, check=True)
+    named = [line for line in proc.stdout.splitlines()
+             if re.match(r"(user|group):[^:]+:", line) or line.startswith("default:")]
+    if not named:
+        _setfacl("-b", str(path))
+
+
+def _load_shares() -> dict:
+    try:
+        return json.loads(SHARES_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_shares(shares: dict) -> None:
+    SHARES_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = SHARES_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(shares, indent=2))
+    os.chmod(tmp, 0o600)
+    tmp.replace(SHARES_FILE)
+
+
+def share_run(run_dir: Path, user: str) -> None:
+    run, parents = _share_paths(run_dir, user)
+    shares = _load_shares()
+    entry = shares.setdefault(user, {"runs": [], "parents_added": []})
+    for p in parents:
+        # Keep an entry that was there before; unshare removes only our entries.
+        if str(p) not in entry["parents_added"] and _has_user_acl(p, user):
+            continue
+        _setfacl("-m", f"u:{user}:x", str(p))
+        if str(p) not in entry["parents_added"]:
+            entry["parents_added"].append(str(p))
+    # -P: do not follow symbolic links.
+    _setfacl("-R", "-P", "-m", f"u:{user}:rX", str(run))
+    if str(run) not in entry["runs"]:
+        entry["runs"].append(str(run))
+    _save_shares(shares)
+    print(f"shared {run} with {user} (read only; parents: traverse only)")
+
+
+def unshare_run(run_dir: Path, user: str) -> None:
+    run, _ = _share_paths(run_dir, user)
+    _setfacl("-R", "-P", "-x", f"u:{user}", str(run))
+    for folder, _dirs, files in os.walk(run):
+        for name in [".", *files]:
+            path = Path(folder) / name
+            if not path.is_symlink():
+                _drop_empty_acl(path)
+    shares = _load_shares()
+    entry = shares.get(user, {"runs": [], "parents_added": []})
+    entry["runs"] = [r for r in entry["runs"] if r != str(run)]
+    # Remove the traverse entries that no other shared run needs.
+    needed = set()
+    for r in entry["runs"]:
+        needed.update(str(p) for p in Path(r).parents)
+    keep = []
+    for p in entry["parents_added"]:
+        if p in needed:
+            keep.append(p)
+        elif Path(p).is_dir():
+            _setfacl("-x", f"u:{user}", p)
+            _drop_empty_acl(Path(p))
+    entry["parents_added"] = keep
+    if entry["runs"] or keep:
+        shares[user] = entry
+    else:
+        shares.pop(user, None)
+    _save_shares(shares)
+    print(f"removed the access of {user} to {run}")
 
 
 # ---------------------------------------------------------------- compare
@@ -1058,6 +1189,13 @@ def build_parser() -> argparse.ArgumentParser:
                      help="mode chat: wait this long for each reply")
     run.add_argument("--print-only", action="store_true",
                      help="write no files; print the JSON summary")
+    run.add_argument("--share-with", metavar="USER",
+                     help="after the run, give this OS user read access to the result folder")
+    for name, text in (("share", "give an OS user read access to a result folder"),
+                       ("unshare", "remove the access of an OS user")):
+        sp = sub.add_parser(name, help=text)
+        sp.add_argument("run_dir", type=Path)
+        sp.add_argument("--user", required=True)
     cmp = sub.add_parser("compare", help="side-by-side summary of result folders")
     cmp.add_argument("runs", type=Path, nargs="+")
     cmp.add_argument("--out", type=Path, help="folder for compare.json and compare.md")
@@ -1085,6 +1223,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "make-fixtures":
             make_fixtures(args.out, args.speech_url)
             return 0
+        if args.cmd == "share":
+            share_run(args.run_dir, args.user)
+            return 0
+        if args.cmd == "unshare":
+            unshare_run(args.run_dir, args.user)
+            return 0
+        if args.share_with and args.print_only:
+            raise SimError("--share-with needs result files (not --print-only)")
+        if args.share_with:
+            check_share_user(args.share_with)  # refuse a bad user before the run
         examples = (load_manifest(args.manifest) if args.manifest
                     else [load_example_dir(d) for d in args.example])
         if args.only:
@@ -1108,6 +1256,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(results, indent=2, ensure_ascii=False))
         else:
             print(f"results in {opt.out}")
+            if args.share_with:
+                share_run(opt.out, args.share_with)
         return 0 if all(r["ok"] for r in results) else 1
     except SimError as exc:
         print(f"sim_call: {exc}", file=sys.stderr)

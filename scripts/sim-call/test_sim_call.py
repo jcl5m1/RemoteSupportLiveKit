@@ -163,3 +163,33 @@ def test_recorder_places_frames_on_timeline() -> None:
     pcm = rec.pcm()
     assert len(pcm) == int(1.01 * sc.SR) * 2
     assert pcm[:960] == frame
+
+
+
+def test_share_checks_the_user() -> None:
+    with pytest.raises(sc.SimError, match="no OS user"):
+        sc.check_share_user("no-such-user-2421")
+    with pytest.raises(sc.SimError, match="will not share"):
+        sc.check_share_user("root")
+
+
+def test_share_paths_stop_at_home(tmp_path: Path, monkeypatch) -> None:
+    home = tmp_path / "home"
+    run = home / "rs-sim" / "results" / "r1"
+    run.mkdir(parents=True)
+    monkeypatch.setattr(sc.Path, "home", lambda: home)
+    monkeypatch.setattr(sc, "check_share_user", lambda user: None)
+    with pytest.raises(sc.SimError, match="not a result folder"):
+        sc._share_paths(run, "x")
+    (run / "run.json").write_text("{}")
+    with pytest.raises(sc.SimError, match="not in the home folder"):
+        sc._share_paths(tmp_path, "x")
+    with pytest.raises(sc.SimError, match="not in the home folder"):
+        sc._share_paths(home, "x")
+    link = home / "link"
+    link.symlink_to(run)
+    with pytest.raises(sc.SimError, match="not a folder"):
+        sc._share_paths(link, "x")
+    got, parents = sc._share_paths(run, "x")
+    assert got == run.resolve()
+    assert parents == [run.parent.resolve(), run.parent.parent.resolve(), home.resolve()]

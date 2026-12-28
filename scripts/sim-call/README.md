@@ -36,6 +36,8 @@ scripts/sim-call/stack.sh up                          # all services (mode gemma
 scripts/sim-call/stack.sh up core                     # Postgres, LiveKit, backend (mode chat)
 scripts/sim-call/stack.sh down                        # stop all services (Postgres continues)
 scripts/sim-call/stack.sh down --all                  # also stop Postgres
+scripts/sim-call/stack.sh llm up --image ID --config DIR --model-dir DIR   # LLM container
+scripts/sim-call/stack.sh llm down                    # stop it, restore gemma.env
 
 PY=~/rs-sim/stack/envs/agent/bin/python
 S=scripts/sim-call/sim_call.py
@@ -136,6 +138,7 @@ An example is `ok` when the agent answered by voice and by text (modes gemma and
 | backend | `rs-sim-backend` | 127.0.0.1:8110 | open meetings on, recording off, test endpoints off |
 | speech (Whisper Turbo int8, Kokoro) | `rs-sim-speech` in `heavy --class ml-cpu --mem 8G` | 127.0.0.1:8410 | CPU only |
 | stand-in LLM (vLLM, Qwen3-VL-2B-Instruct) | `rs-sim-llm` in `heavy --class gpu --mem 20G` | 127.0.0.1:8411 | only when no LLM endpoint is set |
+| LLM container of the model team (`stack.sh llm`) | `rs-sim-gemma` in `heavy --class gpu --mem 90G`, Docker container `rs-sim-gemma` | 127.0.0.1:8500 | only after `stack.sh llm up` |
 | agent | `rs-sim-agent` | none | `AGENT_VISION=true` |
 
 Logs are in `~/rs-sim/stack/logs/`. Secrets are in `~/rs-sim/stack/secrets.env` (mode 600). The services run with `HF_HUB_OFFLINE=1`.
@@ -157,6 +160,108 @@ Without `SIM_LLM_BASE_URL`, the stack starts the local stand-in (Qwen3-VL-2B-Ins
 
 With vision on, the agent adds the newest camera frame (JPEG, longer side at most 1024 px) to each caller turn. It also adds a note to the system prompt: it can see the camera. The LLM endpoint gets the frames and the transcript text. It does not get audio.
 
+### The LLM container of the model team (`stack.sh llm`, #2421)
+
+The model team gives a versioned container image and a configuration for their model. We run the image on our GPU (gx10). We do not use a shared remote service. The model team gives no registry image: we build the image from their reviewed commit and give its local image ID.
+
+```bash
+docker build -t gemma-sim:<commit> <checkout of the reviewed commit>   # gives a local image ID
+scripts/sim-call/stack.sh llm up --image <image ID or NAME@sha256:...> \
+    --config ~/rs-sim/llm-config --model-dir /path/to/weights
+scripts/sim-call/stack.sh llm status
+scripts/sim-call/stack.sh llm down
+```
+
+`llm up` does these steps:
+
+1. It reads the configuration (see below). Command-line options override it.
+2. It uses the local image. It pulls the image only if it is not local. It writes the image ID and the repository digest to `gemma.env`, and the sim-call results show them in `models.llm_image`.
+3. It runs the container in the systemd user unit `rs-sim-gemma` under `heavy --class gpu --mem <N>G` (default 90, enough for a 31B BF16 model). The container has the label `heavy.unit=$HEAVY_UNIT`, so `heavy stop` also stops the container.
+4. It waits for the health path (default 30 min, `--timeout S`).
+5. It writes `~/rs-sim/gemma.env` (mode 600): `SIM_LLM_BASE_URL=http://127.0.0.1:<port>/v1` and `SIM_LLM_MODEL` (from the configuration, `--model`, or the first model of `/v1/models`). It moves a `gemma.env` that it did not write to `gemma.env.before-llm`.
+6. If the agent runs, it restarts the agent for the new endpoint.
+
+`llm down` stops the container and the unit. It removes the `gemma.env` that `llm up` wrote and restores `gemma.env.before-llm`.
+
+The container gets these settings:
+
+| Setting | Value |
+|---|---|
+| Ports | one port: `-p 127.0.0.1:<port>:<container port>` (default 8500 -> 8000). No other ports. |
+| Memory | `--memory <N>g --memory-swap <N>g` and `heavy --mem <N>G` |
+| GPU | `--gpus all` (`SIM_LLM_GPUS`; `none` for a CPU image) |
+| User | our UID and GID (`--user 1000:1000`, `HOME=/tmp/home`). Thus the container reads our model files (mode 600) without extra capabilities. `SIM_LLM_USER=image` keeps the user of the image. |
+| Privileges | `--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit 4096` |
+| File system | `--read-only` and a tmpfs on `/tmp` (`SIM_LLM_TMPFS`, comma list). `SIM_LLM_READ_ONLY=false` if the image must write elsewhere. |
+| Mounts | the configuration read-only at `/config`, the model folder read-only at `/models` |
+| Environment | `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, no usage statistics (vLLM, SGLang) |
+
+The configuration is a folder with the file `sim-llm.env`, or one `*.env` file. stack.sh reads only `KEY=VALUE` lines. It does not run the file as a shell script. It refuses unknown keys.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `SIM_LLM_MODEL` | first model of `/v1/models` | the served model name (`--model`) |
+| `SIM_LLM_CONTAINER_PORT` | 8000 | the port of the server in the container (`--container-port`) |
+| `SIM_LLM_HEALTH_PATH` | `/v1/models` | the health path (`--health`) |
+| `SIM_LLM_ARGS` | the image default | the arguments for the image entrypoint, split on spaces (no quotes). Arguments after `--` on the command line override them. |
+| `SIM_LLM_ENTRYPOINT` | the image default | another entrypoint |
+| `SIM_LLM_MEM` | 90 | memory limit in GiB (`--mem`) |
+| `SIM_LLM_VISION` | true | send camera frames to the model |
+| `SIM_LLM_API_KEY` | none | goes to `gemma.env` if the server needs a key |
+| `SIM_LLM_MODEL_MOUNT`, `SIM_LLM_CONFIG_MOUNT` | `/models`, `/config` | the mount points in the container |
+| `SIM_LLM_SHM` | 8g | `--shm-size` |
+| `SIM_LLM_READ_ONLY`, `SIM_LLM_TMPFS`, `SIM_LLM_USER`, `SIM_LLM_GPUS` | true, `/tmp`, host, all | see the table above |
+| `CONTAINER_ENV_<NAME>` | | sets `<NAME>` in the container |
+
+Example (the test of #2421: Qwen3-VL-2B on a local SGLang image):
+
+```bash
+SIM_LLM_MODEL=standin-qwen3-vl-2b
+SIM_LLM_MEM=20
+SIM_LLM_ARGS=python3 -m sglang.launch_server --model-path /models/models--Qwen--Qwen3-VL-2B-Instruct/snapshots/<hash> --served-model-name standin-qwen3-vl-2b --host 0.0.0.0 --port 8000 --mem-fraction-static 0.15 --context-length 8192 --disable-cuda-graph
+```
+
+The model folder must hold all files of the model. Symbolic links to files outside the folder do not work in the container. (A Hugging Face cache with a shared blob store needs the full `hub` folder as `--model-dir`.)
+
+`run.sh` can start and stop the container around a batch:
+
+```bash
+scripts/sim-call/run.sh --mode gemma --llm-image <image ID> --llm-config ~/rs-sim/llm-config \
+    --llm-model-dir /path/to/weights --manifest FILE
+```
+
+The options are `--llm-image`, `--llm-config`, `--llm-model-dir`, `--llm-mem` and `--llm-port`. `run.sh` starts the container first, then the stack. After the run, it stops the stack, then the container. With `--keep-up`, both continue to run.
+
+## Share results with another OS user (#2421)
+
+`--share-with USER` gives the OS user USER read access to the result folder of the run. It uses POSIX ACLs (`setfacl`):
+
+- the result folder and all its files: `u:USER:rX` (read; folders also traverse)
+- each parent folder up to the home folder: `u:USER:x` (traverse only; USER cannot list them or read other files)
+
+Nothing else changes. The tool records the shares in `~/rs-sim/shares.json`.
+
+```bash
+scripts/sim-call/run.sh --manifest FILE --share-with arnab
+$PY $S share ~/rs-sim/results/<run> --user arnab     # share a run later
+$PY $S unshare ~/rs-sim/results/<run> --user arnab   # remove the access
+```
+
+The tool refuses a folder outside the home folder, a folder without `run.json` or `compare.json`, a symbolic link, root and our own user. `unshare` removes the entries of USER from the run folder. It removes the traverse entries from the parent folders when no other shared run of USER needs them, and it removes empty ACLs. It does not remove a traverse entry that was there before the first share.
+
+USER reads the results at the full path, for example `/home/jcl5m1/rs-sim/results/<run>/`. Files that the tool writes after the share have no entry for USER. Share again after you add files (for example `compare`).
+
+### Inputs from another OS user
+
+The requester can keep the inputs in their own home folder. The requester gives our OS user (`jcl5m1`) read access:
+
+```bash
+setfacl -R -m u:jcl5m1:rX /home/<requester>/sim-inputs        # the input folder
+setfacl -m u:jcl5m1:x /home/<requester>                        # traverse only
+```
+
+Then give the manifest path: `run.sh --manifest /home/<requester>/sim-inputs/manifest.jsonl`. The tool only reads the inputs. It writes the results in our home folder.
+
 ## Limits
 
 - Mode `gemma` shows the local-model agent, not the production agent. STT (Whisper on CPU), TTS (Kokoro) and the LLM are different. The end of turn is slower than production: Whisper is not streaming.
@@ -167,4 +272,8 @@ With vision on, the agent adds the newest camera frame (JPEG, longer side at mos
 - Mode `chat` uses a new meeting for each example. The vision participant pairs with one tester and stops when the tester leaves. Run one example for each vision participant start.
 - The vision runner (`scripts/vision-runner/`) mints tokens for the LiveKit server in its env file. For the local stack, use `--env-file ~/rs-sim/stack/backend.env`. Its container must reach the local LiveKit server; this is not tested.
 - The answer ends when the agent is silent for `--silence` seconds. A long pause in the agent answer can end the recording early.
+- `stack.sh llm` was tested with a stand-in (Qwen3-VL-2B on a local SGLang image, 20 GiB). It was not tested with the Gemma image or Gemma weights.
+- The LLM container is on the default Docker bridge. It can open outgoing connections. The offline variables stop Hugging Face downloads, but they do not block the network.
+- The port publish uses 127.0.0.1 only. Docker adds firewall rules for it. Hosts on the same network cannot connect (Docker 28 and later drop direct routes to the container address).
+- Result sharing was tested with getfacl only. Our user cannot run commands as the user `test` (sudo needs a password).
 - The backend allows 5 new sessions each minute from one IP address. The tool waits and tries again on HTTP 429.
