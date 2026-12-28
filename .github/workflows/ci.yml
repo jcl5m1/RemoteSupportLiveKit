@@ -50,6 +50,9 @@ jobs:
       - run: ruff check .
       - run: mypy app
       - run: pytest -q
+      # Host-side vision runner (#2414): uses livekit-api from the backend.
+      - run: ruff check ../scripts/vision-runner
+      - run: pytest -q ../scripts/vision-runner
 
   agent:
     runs-on: ubuntu-latest
