@@ -5,6 +5,7 @@
 #   scripts/gx10-android/emu.sh stop               # stop and remove the container (data stays)
 #   scripts/gx10-android/emu.sh status             # container, binder, adb state
 #   scripts/gx10-android/emu.sh install <apk>      # adb install -r -g
+#   scripts/gx10-android/emu.sh launch [package]   # start the app (default net.lgitech.remotesupport)
 #   scripts/gx10-android/emu.sh screenshot <file>  # PNG of the screen
 #   scripts/gx10-android/emu.sh adb <args...>      # any adb command against the emulator
 #
@@ -48,6 +49,9 @@ ensure_adb() {
   [[ -x $ADB_BIN ]] || die "adb not found after unpack"
 }
 
+# The host needs only the binder_linux module. On kernel 6.17 it makes no
+# /dev/binder; it registers binderfs, and redroid (--privileged) mounts its own
+# binderfs inside the container. So the host /dev/binderfs mount is not needed.
 binder_ok() { [[ -e /dev/binder ]] || grep -qw binder /proc/filesystems; }
 
 running() { [[ $(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null) == true ]]; }
@@ -70,7 +74,7 @@ cmd_start() {
     local labels=()
     [[ -n ${HEAVY_UNIT:-} ]] && labels=(--label "heavy.unit=$HEAVY_UNIT")
     log "starting $IMAGE as $NAME (adb on $SERIAL)"
-    # --privileged: redroid needs binder and to mount its own filesystems.
+    # --privileged: redroid mounts its own binderfs and other filesystems.
     docker run -d --privileged --name "$NAME" --memory 8g "${labels[@]}" \
       -v "$DATA:/data" -p "127.0.0.1:$ADB_PORT:5555" \
       "$IMAGE" \
@@ -122,6 +126,16 @@ cmd_install() {
   adb -s "$SERIAL" install -r -g "$apk"   # -g grants runtime permissions (no dialogs)
 }
 
+# monkey does not work on redroid (exit -5), so resolve the launcher activity.
+cmd_launch() {
+  local pkg=${1:-net.lgitech.remotesupport} act
+  need_booted
+  act=$(adb -s "$SERIAL" shell cmd package resolve-activity --brief "$pkg" | tr -d '\r' | tail -1)
+  [[ $act == */* ]] || die "no launcher activity for $pkg (installed?)"
+  adb -s "$SERIAL" shell am start -W -n "$act" >/dev/null
+  log "launched $act"
+}
+
 cmd_screenshot() {
   local out=${1:?usage: $0 screenshot <file.png>}
   need_booted
@@ -134,7 +148,8 @@ case ${1:-} in
   stop) cmd_stop ;;
   status) cmd_status ;;
   install) shift; cmd_install "$@" ;;
+  launch) shift; cmd_launch "$@" ;;
   screenshot) shift; cmd_screenshot "$@" ;;
   adb) shift; ensure_adb; connect; adb -s "$SERIAL" "$@" ;;
-  *) sed -n '2,15p' "$0"; exit 2 ;;
+  *) sed -n '2,16p' "$0"; exit 2 ;;
 esac
