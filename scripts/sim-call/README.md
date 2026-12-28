@@ -11,12 +11,13 @@ The tool runs on gx10. Inputs and results stay on gx10.
 | `gemma` | local stack on gx10 | our standard agent: local Whisper STT, local Kokoro TTS, the LLM endpoint of the stack | pictures as camera, voice clip as microphone | agent voice (wav), agent text, timings |
 | `prod` | production `https://remotesupport.lgitech.net/livekit` | the production agent (LiveKit Cloud Inference) | pictures as camera, voice clip as microphone | agent voice (wav), agent text, timings |
 | `chat` | local stack on gx10 | an agent participant that you start (for example the vision participant, or `echo_participant.py`) | pictures as camera, typed chat | chat replies to the tester, timings |
+| `external` | local stack on gx10 | an external agent (the Gemma job of the model team) that joins with the token in `run.env` | pictures as camera, voice clip as microphone | agent voice (wav), agent text streams and chat, timings |
 
 The results of mode `gemma` show the local-model agent. They do not show the production agent. The production agent uses other STT, LLM and TTS models (LiveKit Cloud Inference).
 
 **Mode `prod` sends the examples to production and to LiveKit Cloud Inference.** It spends LiveKit Cloud quota. Production stores the session, the transcript and the call recording. Get Johnny's OK before you use it. The tool refuses mode `prod` without `--allow-cloud-inference`. It refuses more than `--max-examples` examples (default 3). It prints the number of examples before it starts.
 
-Modes `gemma` and `chat` refuse a backend that is not on 127.0.0.1.
+Modes `gemma`, `chat` and `external` refuse a backend that is not on 127.0.0.1.
 
 ## Quick start
 
@@ -99,6 +100,111 @@ The agent sees the pictures only when vision is on (`AGENT_VISION=true`, see bel
 The tool does not send its chat to the backend. (The phone app and the web client send each typed message to `POST /v1/calls/<code>/events`.) With `--print-only` it writes no files and prints the JSON summary.
 
 For a self-test, `run.sh --mode chat --echo` starts `echo_participant.py`. The echo participant replies with the main colour of the newest camera frame. It uses no model.
+
+### Mode `external` (#2430)
+
+The external agent is a job of another OS user (the model team, user `arnab`). It joins our local room as the agent. We do not dispatch a local support agent.
+
+Steps:
+
+```bash
+S=scripts/sim-call/sim_call.py
+$PY $S hold                    # 1. hold the GPU (heavy slot and worklog lease)
+$PY $S hold status             #    "slot and lease held" and the lease end (UTC)
+scripts/sim-call/run.sh --mode external --example ~/rs-sim/ex/kettle   # 2. one run
+$PY $S hold renew              #    the lease ends after 3 h; renew it if necessary
+$PY $S release                 # 3. after the exit mail of the model team
+```
+
+#### The GPU hold
+
+The hold is separate from the caller run. Only `release` ends it. The caller leaving does not end it, and no timer ends it.
+
+- `hold` starts a heavy placeholder job: `heavy --class gpu --mem 90G -- sleep infinity` (`--gpu-mem` changes the memory). It runs in the systemd user unit `rs-sim-gpu-hold`, so it continues after the shell closes. heavy can wait for memory or for the GPU. The command prints the heavy messages while it waits (at most `--wait`, 3600 s). Log: `~/rs-sim/gpu-hold/heavy.log`.
+- When heavy gives the slot, `hold` takes the worklog lease: `wl lease gpu-gx10-645d --ttl 10800 --prio user-test`. `--as NAME` (or `$WL_AS`) sets the worklog identity.
+- `hold status` exits with 0 only when the slot and the lease are both held. It prints the earliest expiry: the end of the lease. The slot has no expiry.
+- `hold renew` takes the lease again for 3 h and prints the new end.
+- `release` removes the lease (only if we hold it) and stops the unit. heavy then stops the placeholder and frees the slot.
+- State: `~/rs-sim/gpu-hold/` (mode 700).
+
+`run --mode external` refuses to write `run.env` when the slot or the lease is not held. It checks before the run and again before it writes the file. `--no-gpu-hold` skips the check. Use it only for local tests with the stand-in agent.
+
+#### What the run does
+
+1. It joins a new open meeting as the tester (`POST /v1/calls/<code>/join`). The backend creates the room. Open meetings have no agent dispatch, so no local support agent joins. `run.sh` starts only the core services (Postgres, LiveKit, backend).
+2. It publishes the camera track and a microphone track with silence.
+3. It writes `run.env` (see below). It prints the path and the token claims. It does not print the token.
+4. It waits until the external agent (the identity in `run.env`) is in the room: `--agent-wait`, default 600 s in this mode.
+5. It waits `--settle` seconds (default 3; the tool refuses less than 3). The agent subscribes to our tracks in this time.
+6. It waits for the end of a greeting (`--greeting-wait`, 20 s), plays the voice clip and records the answer, as in mode `gemma`.
+7. It leaves the room and deletes `run.env`. Our caller leaving ends the run. The tool also deletes `run.env` on an error, on Ctrl-C (exit 130) and on SIGTERM (exit 143).
+
+The tool runs exactly one example in this mode. It refuses more (use `--only ID` or one `--example`). It refuses to start when `run.env` exists already (another run, or a run that did not end clean).
+
+An example is `ok` when the agent answered by voice after the clip. The agent text is optional. The tool takes it from the `lk.agent.session` events, the `lk.transcription` text streams, or chat data messages of the agent.
+
+#### run.env
+
+The default folder is `~/rs-sim/arnab-run` (`--run-env-dir`). Make it one time:
+
+```bash
+mkdir -m 700 ~/rs-sim/arnab-run
+setfacl -m u:arnab:rx,d:u:arnab:r,d:g::-,d:o::- ~/rs-sim/arnab-run
+setfacl -m u:arnab:x ~ ~/rs-sim                # traverse only
+```
+
+The tool does not change the ACL of the folder. It writes the file atomically: a temporary file `.run.env.<random>.tmp` in the same folder (mode 600), then `setfacl -m u:arnab:r` on it, then a check of the ACL with `getfacl`, then a rename to `run.env`. The explicit `setfacl` is necessary: with the default ACL only, the mask comes from the group bits of mode 600, and `arnab` gets no read. The result:
+
+```
+user::rw-
+user:arnab:r--
+group::---
+mask::r--
+other::---
+```
+
+`ls -l` shows `-rw-r-----+`: the group bits show the ACL mask. The owning group has no access (`group::---`). `--run-env-user` changes the user.
+
+The file has these lines (`KEY=VALUE`, in this order):
+
+| Key | Value |
+|---|---|
+| `LIVEKIT_URL` | the local LiveKit server, `ws://127.0.0.1:7890` |
+| `LIVEKIT_TOKEN` | the room token (see below) |
+| `RS_ROOM` | the room, `call_sim-ext-<random>` |
+| `RS_PARTICIPANT_IDENTITY` | the identity of the external agent, `agent-ext-<random>` |
+| `RS_TESTER_IDENTITY` | the identity of our caller (`guest-...`) |
+| `RS_SESSION_ID` | `run-<uuid>` (open meetings have no backend session) |
+
+#### The token and its grants
+
+The token follows the rules of `scripts/vision-runner/run.py` (`mint_token`): it is bound to the one room, the ttl is at most 900 s (`--token-ttl`), it has no kind claim, and it sets a display name ("External agent"). The tool refuses an agent wait longer than the ttl. A connected participant stays connected after the ttl.
+
+| Grant | Value | Why |
+|---|---|---|
+| `roomJoin`, `room` | the one room | the agent joins only this room |
+| `canSubscribe` | yes | the agent hears the caller and sees the camera |
+| `canPublishData` | yes | text streams (transcription), agent session events, chat replies |
+| `canPublish` with `canPublishSources: ["microphone"]` | yes, microphone only | the agent answers by voice. The vision runner has no publish (it answers in chat only). The agent cannot publish camera or screen share. |
+| `canUpdateOwnMetadata` | no | as the backend tokens: no client sets its own metadata or attributes |
+| `roomAdmin`, `roomCreate`, `roomList`, `roomRecord` | no | the agent does not manage rooms |
+| kind | none (standard) | our local agent gets kind `agent` from the agent dispatch of the worker framework (livekit-agents asks the server for the job token). An external job has no dispatch. Our tool finds the agent by its identity (`agent...`). The agent framework does not need the kind: the room input of livekit-agents accepts standard and SIP participants, and our caller is standard. |
+
+Note for livekit-agents users: the agent sets its state as the participant attribute `lk.agent.state`. Without `canUpdateOwnMetadata`, the server drops this change and livekit-agents logs an error. Our tool does not use the attribute. The agent session events give the state.
+
+The live test checked the grants with the stand-in: the microphone track was accepted, a camera track was refused (no publish confirmation), and an attribute change was dropped.
+
+#### Network: no public STUN
+
+The local LiveKit server gives the clients no public STUN or TURN server. Without `rtc.stun_servers`, livekit-server 1.14 sends `stun:global.stun.twilio.com:3478`, `stun:stun.l.google.com:19302` and `stun:stun1.l.google.com:19302` in the join response (`ice_servers`). `stack.sh` sets `stun_servers: ["127.0.0.1:3478"]`. Nothing listens there. The join response now has only `stun:127.0.0.1:3478`. The clients use the host candidate on docker0. The LiveKit client SDK (Rust FFI) has no STUN servers of its own: it uses the `ice_servers` of the join response. `stack.sh up` writes the config again when `livekit.yaml` has no `stun_servers` line (`stack.sh config` does it on request).
+
+#### Self-test with a stand-in agent
+
+```bash
+scripts/sim-call/run.sh --mode external --echo --no-gpu-hold --example ~/rs-sim/ex/kettle
+```
+
+`--echo` starts `echo_participant.py --run-env ~/rs-sim/arnab-run/run.env`. The stand-in waits for `run.env`, joins with its token, and answers each caller turn with a 1.5 s tone (microphone) and a chat reply. It tries a camera track and an attribute change, and prints that the server refuses them. It uses no model.
 
 ## Results
 
@@ -276,4 +382,6 @@ Then give the manifest path: `run.sh --manifest /home/<requester>/sim-inputs/man
 - The LLM container is on the default Docker bridge. It can open outgoing connections. The offline variables stop Hugging Face downloads, but they do not block the network.
 - The port publish uses 127.0.0.1 only. Docker adds firewall rules for it. Hosts on the same network cannot connect (Docker 28 and later drop direct routes to the container address).
 - Result sharing was tested with getfacl only. Our user cannot run commands as the user `test` (sudo needs a password).
+- Mode `external` was tested with the stand-in agent as our own user. Our user cannot run commands as `arnab`. The read access of `arnab` to `run.env` was checked with `getfacl` only.
+- Mode `external` needs the external agent on the same host: `LIVEKIT_URL` is on 127.0.0.1, and media uses the docker0 address. A job in a Docker container on the default bridge can reach the docker0 address for media, but not 127.0.0.1 for signaling.
 - The backend allows 5 new sessions each minute from one IP address. The tool waits and tries again on HTTP 429.

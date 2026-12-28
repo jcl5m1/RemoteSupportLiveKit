@@ -6,6 +6,7 @@
 # address (docker0), because WebRTC clients do not use loopback.
 #
 #   stack.sh setup                 install or update (idempotent)
+#   stack.sh config                write the config files again (after a change here)
 #   stack.sh up [core|all|SVC...]  start services and wait for health checks
 #   stack.sh down [--all]          stop the services (--all also stops Postgres)
 #   stack.sh status                show the services and the LLM endpoint
@@ -103,21 +104,8 @@ venv() {  # dir, then uv pip install args
   VIRTUAL_ENV=$dir uv pip install -q "$@"
 }
 
-cmd_setup() {
-  mkdir -p "$SIM_HOME" "$SIM_STACK"/{bin,envs,logs,storage} "$SIM_HOME/results"
-  chmod 700 "$SIM_HOME" "$SIM_STACK" "$SIM_HOME/results"
-  echo "=== LiveKit server (arm64 or amd64 binary)"
-  if [ ! -x "$SIM_STACK/bin/livekit-server" ]; then
-    local arch; arch=$(uname -m); [ "$arch" = aarch64 ] && arch=arm64; [ "$arch" = x86_64 ] && arch=amd64
-    local url
-    url=$(curl -fsSL https://api.github.com/repos/livekit/livekit/releases/latest | ARCH=$arch python3 -c '
-import json, os, sys
-a = os.environ["ARCH"]
-print(next(x["browser_download_url"] for x in json.load(sys.stdin)["assets"] if x["name"].endswith(f"linux_{a}.tar.gz")))')
-    curl -fsSL "$url" | tar xz -C "$SIM_STACK/bin" livekit-server
-  fi
-  "$SIM_STACK/bin/livekit-server" --version
-
+write_config() {  # secrets (once) and the config files of the services
+  mkdir -p "$SIM_STACK"
   echo "=== secrets ($SECRETS)"
   if [ ! -f "$SECRETS" ]; then
     cat >"$SECRETS" <<EOF
@@ -154,6 +142,11 @@ rtc:
     includes: ["$ICE_IFACE"]
   ips:
     includes: ["$ice_ip/32"]
+  # No public STUN for the clients (#2430). Without stun_servers, livekit-server
+  # sends Google and Twilio STUN servers in the join response (ice_servers).
+  # Nothing listens here; clients find no server-reflexive address and use the
+  # host candidate on $ICE_IFACE. The server uses STUN only with use_external_ip.
+  stun_servers: ["127.0.0.1:3478"]
 keys:
   $LIVEKIT_API_KEY: $LIVEKIT_API_SECRET
 webhook:
@@ -198,6 +191,24 @@ LOCAL_TTS_URL=http://127.0.0.1:$SPEECH_PORT
 TURN_DETECTOR_VERSION=v1-mini
 EOF
   chmod 600 "$SIM_STACK"/*.yaml "$SIM_STACK"/*.env
+}
+
+cmd_setup() {
+  mkdir -p "$SIM_HOME" "$SIM_STACK"/{bin,envs,logs,storage} "$SIM_HOME/results"
+  chmod 700 "$SIM_HOME" "$SIM_STACK" "$SIM_HOME/results"
+  echo "=== LiveKit server (arm64 or amd64 binary)"
+  if [ ! -x "$SIM_STACK/bin/livekit-server" ]; then
+    local arch; arch=$(uname -m); [ "$arch" = aarch64 ] && arch=arm64; [ "$arch" = x86_64 ] && arch=amd64
+    local url
+    url=$(curl -fsSL https://api.github.com/repos/livekit/livekit/releases/latest | ARCH=$arch python3 -c '
+import json, os, sys
+a = os.environ["ARCH"]
+print(next(x["browser_download_url"] for x in json.load(sys.stdin)["assets"] if x["name"].endswith(f"linux_{a}.tar.gz")))')
+    curl -fsSL "$url" | tar xz -C "$SIM_STACK/bin" livekit-server
+  fi
+  "$SIM_STACK/bin/livekit-server" --version
+
+  write_config
 
   echo "=== Postgres image"
   docker image inspect postgres:16-alpine >/dev/null 2>&1 || docker pull -q postgres:16-alpine
@@ -261,6 +272,12 @@ EOF
 cmd_up() {
   [ -f "$SECRETS" ] || die "run '$0 setup' first"
   mkdir -p "$LOGS"
+  if ! grep -q '^  stun_servers:' "$SIM_STACK/livekit.yaml" 2>/dev/null; then
+    # A config from before #2430 gives the clients public STUN servers.
+    echo "config: livekit.yaml has no stun_servers; writing the config files again"
+    write_config >/dev/null
+    systemctl --user stop rs-sim-livekit 2>/dev/null || true
+  fi
   local services=("$@")
   [ ${#services[@]} -gt 0 ] || services=(all)
   local expanded=() s
@@ -565,6 +582,7 @@ cmd_llm() {
 
 case ${1:-} in
   setup) shift; cmd_setup "$@" ;;
+  config) shift; write_config ;;
   up) shift; cmd_up "$@" ;;
   down) shift; cmd_down "$@" ;;
   status) shift; cmd_status ;;

@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
+import shutil
+import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -193,3 +198,403 @@ def test_share_paths_stop_at_home(tmp_path: Path, monkeypatch) -> None:
     got, parents = sc._share_paths(run, "x")
     assert got == run.resolve()
     assert parents == [run.parent.resolve(), run.parent.parent.resolve(), home.resolve()]
+
+
+# ---------------------------------------------------------------- mode external (#2430)
+
+def _ext_env(**over) -> dict[str, str]:
+    env = {"LIVEKIT_URL": "ws://127.0.0.1:7890", "LIVEKIT_TOKEN": "tok.en.sig",
+           "RS_ROOM": "call_sim-ext-1", "RS_PARTICIPANT_IDENTITY": "agent-ext-0001",
+           "RS_TESTER_IDENTITY": "guest-abc", "RS_SESSION_ID": "run-1"}
+    env.update(over)
+    return env
+
+
+def test_run_env_text_has_the_keys_in_order() -> None:
+    text = sc.run_env_text(_ext_env())
+    assert [line.split("=", 1)[0] for line in text.splitlines()] == list(sc.RUN_ENV_KEYS)
+    assert "LIVEKIT_TOKEN=tok.en.sig\n" in text
+
+
+def test_run_env_text_refuses_bad_values() -> None:
+    with pytest.raises(sc.SimError, match="local server"):
+        sc.run_env_text(_ext_env(LIVEKIT_URL="wss://x.livekit.cloud"))
+    with pytest.raises(sc.SimError, match="bad value"):
+        sc.run_env_text(_ext_env(RS_ROOM="call_a\nEVIL=1"))
+    env = _ext_env()
+    env.pop("RS_SESSION_ID")
+    with pytest.raises(sc.SimError, match="exactly the keys"):
+        sc.run_env_text(env)
+
+
+def test_external_token_grants_and_ttl() -> None:
+    tok = sc.mint_external_token("key", "secret" * 6, "call_sim-ext-1", "agent-ext-0001", 900)
+    c = sc.token_claims(tok)
+    video = c["video"]
+    assert c["sub"] == "agent-ext-0001"
+    assert c["exp"] - c["nbf"] == 900
+    assert video["room"] == "call_sim-ext-1"
+    assert video["roomJoin"] and video["canSubscribe"] and video["canPublish"]
+    assert video["canPublishData"]
+    assert video["canPublishSources"] == ["microphone"]
+    assert not video.get("roomAdmin") and not video.get("roomCreate")
+    assert not video.get("roomList") and not video.get("roomRecord")
+    assert not video.get("canUpdateOwnMetadata")
+    assert not c.get("kind")  # no agent kind claim
+    s = sc.claims_summary(tok)
+    assert s["ttl_s"] == 900 and "sig" not in json.dumps(s)
+
+
+def test_external_token_refusals() -> None:
+    for ttl in (0, 901, 3600):
+        with pytest.raises(sc.SimError, match="ttl"):
+            sc.mint_external_token("k", "s" * 32, "call_x-1", "agent-ext-1", ttl)
+    with pytest.raises(sc.SimError, match="identity"):
+        sc.mint_external_token("k", "s" * 32, "call_x-1", "agent", 60)
+    with pytest.raises(sc.SimError, match="open-meeting"):
+        sc.mint_external_token("k", "s" * 32, "rs_abc", "agent-ext-1", 60)
+
+
+def test_mode_external_runs_one_example_only() -> None:
+    sc.check_mode_guard("external", "http://127.0.0.1:8110", 1, allow_cloud=False, max_examples=3)
+    for n in (0, 2):
+        with pytest.raises(sc.SimError, match="exactly 1 example"):
+            sc.check_mode_guard("external", "http://127.0.0.1:8110", n, allow_cloud=False,
+                                max_examples=3)
+    with pytest.raises(sc.SimError, match="local stack"):
+        sc.check_mode_guard("external", sc.PROD_BASE_URL, 1, allow_cloud=True, max_examples=3)
+
+
+def _manifest(tmp_path: Path, n: int) -> Path:
+    _touch(tmp_path / "a.png")
+    _touch(tmp_path / "q.wav")
+    m = tmp_path / "m.jsonl"
+    m.write_text("".join(json.dumps({"id": f"e{i}", "picture": "a.png", "audio": "q.wav"}) + "\n"
+                         for i in range(n)))
+    return m
+
+
+def _no_run(*_a, **_k):
+    raise AssertionError("must not run")
+
+
+def test_main_refuses_two_examples_and_short_settle(tmp_path: Path, capsys, monkeypatch) -> None:
+    monkeypatch.setattr(sc, "run_batch", _no_run)
+    m = _manifest(tmp_path, 2)
+    assert sc.main(["run", "--mode", "external", "--manifest", str(m), "--no-gpu-hold"]) == 2
+    assert "exactly 1 example" in capsys.readouterr().err
+    assert sc.main(["run", "--mode", "external", "--manifest", str(m), "--only", "e0",
+                    "--no-gpu-hold", "--settle", "2"]) == 2
+    assert "at least 3" in capsys.readouterr().err
+    assert sc.main(["run", "--mode", "external", "--manifest", str(m), "--only", "e0",
+                    "--no-gpu-hold", "--token-ttl", "1200"]) == 2
+    assert "token-ttl" in capsys.readouterr().err
+
+
+def test_main_refuses_external_without_hold(tmp_path: Path, capsys, monkeypatch) -> None:
+    monkeypatch.setattr(sc, "run_batch", _no_run)
+    monkeypatch.setattr(sc, "check_share_user", lambda user: None)
+    monkeypatch.setattr(sc, "read_stack_secrets", lambda: ("k", "s"))
+    monkeypatch.setattr(sc, "hold_status", lambda: {
+        "slot": True, "lease": False, "ok": False, "mem": "90G", "holder": None,
+        "lease_until": None})
+    folder = tmp_path / "run"
+    folder.mkdir()
+    m = _manifest(tmp_path, 1)
+    assert sc.main(["run", "--mode", "external", "--manifest", str(m),
+                    "--run-env-dir", str(folder)]) == 2
+    err = capsys.readouterr().err
+    assert "lease NOT held" in err and "sim_call.py hold" in err
+    assert not (folder / "run.env").exists()
+
+
+def _acl_folder(tmp_path: Path, user: str) -> Path:
+    """A folder like ~/rs-sim/arnab-run: mode 700, u:USER:r-x, default u:USER:r--."""
+    folder = tmp_path / "arnab-run"
+    folder.mkdir(mode=0o700)
+    subprocess.run(["setfacl", "-m", f"u:{user}:rx,d:u:{user}:r,d:g::-,d:o::-", str(folder)],
+                   check=True)
+    return folder
+
+
+def _other_user() -> str | None:
+    import pwd
+
+    if not shutil.which("setfacl"):
+        return None
+    for name in (sc.DEFAULT_RUN_ENV_USER, "nobody"):
+        try:
+            if pwd.getpwnam(name).pw_uid not in (0, os.getuid()):
+                return name
+        except KeyError:
+            continue
+    return None
+
+
+def test_write_run_env_mode_acl_and_atomic(tmp_path: Path) -> None:
+    user = _other_user()
+    if user is None:
+        pytest.skip("needs setfacl and another OS user")
+    folder = _acl_folder(tmp_path, user)
+    before = sc.acl_entries(folder)
+    path = sc.write_run_env(folder, _ext_env(), user)
+    assert path == folder / "run.env"
+    assert path.read_text() == sc.run_env_text(_ext_env())
+    acl = sc.acl_entries(path)
+    assert acl["user::"] == "rw-" and acl[f"user:{user}"] == "r--" and acl["mask::"] == "r--"
+    assert acl["group::"] == "---" and acl["other::"] == "---"
+    # The group bits of the mode show the ACL mask (r); owner rw; other nothing.
+    mode = stat.S_IMODE(path.stat().st_mode)
+    assert mode & 0o700 == 0o600 and mode & 0o007 == 0 and mode & 0o030 == 0
+    assert sc.acl_entries(folder) == before  # the folder ACL stays as it is
+    assert [p.name for p in folder.iterdir()] == ["run.env"]  # no temp file left
+    sc.check_run_env_acl(path, user)
+    assert sc.remove_run_env(path) and not path.exists()
+    assert not sc.remove_run_env(path)
+
+
+def test_check_run_env_acl_refusals(monkeypatch) -> None:
+    good = {"user::": "rw-", "user:arnab": "r--", "group::": "---", "mask::": "r--",
+            "other::": "---"}
+    for change in ({"group::": "r--"}, {"other::": "r--"}, {"mask::": "---"},
+                   {"user:arnab": "rw-", "mask::": "rw-"}, {"user:eve": "r--"}):
+        monkeypatch.setattr(sc, "acl_entries", lambda _p, c=change: {**good, **c})
+        with pytest.raises(sc.SimError, match="bad ACL"):
+            sc.check_run_env_acl(Path("x"), "arnab")
+    monkeypatch.setattr(sc, "acl_entries", lambda _p: good)
+    sc.check_run_env_acl(Path("x"), "arnab")
+
+
+def test_write_run_env_removes_temp_file_on_acl_error(tmp_path: Path, monkeypatch) -> None:
+    def bad(*_a):
+        raise sc.SimError("setfacl failed")
+
+    monkeypatch.setattr(sc, "_setfacl", bad)
+    with pytest.raises(sc.SimError):
+        sc.write_run_env(tmp_path, _ext_env(), "arnab")
+    assert list(tmp_path.iterdir()) == []
+
+
+# A fake LiveKit room: the external agent "joins" when run.env exists (it reads
+# RS_PARTICIPANT_IDENTITY from the file, as the real agent would).
+
+class _P:
+    def __init__(self, identity: str) -> None:
+        self.identity = identity
+        self.kind = 0
+
+
+class _FakeRoom:
+    agent_joins = True
+
+    def __init__(self, run_env: Path) -> None:
+        self.run_env = run_env
+        self.local_participant = None
+
+    def on(self, _name):
+        return lambda f: f
+
+    def register_text_stream_handler(self, *_a) -> None:
+        pass
+
+    def register_byte_stream_handler(self, *_a) -> None:
+        pass
+
+    async def connect(self, *_a) -> None:
+        pass
+
+    async def disconnect(self) -> None:
+        pass
+
+    @property
+    def remote_participants(self) -> dict:
+        if self.agent_joins and self.run_env.exists():
+            env = dict(line.split("=", 1) for line in self.run_env.read_text().splitlines())
+            ident = env["RS_PARTICIPANT_IDENTITY"]
+            return {ident: _P(ident)}
+        return {}
+
+
+class _Fake:
+    def __init__(self, *_a, **_k) -> None:
+        self.switches: list = []
+        self.index = 0
+
+    async def publish(self, _room) -> None:
+        pass
+
+    def show(self, *_a) -> None:
+        pass
+
+    async def aclose(self) -> None:
+        pass
+
+
+def _external_setup(tmp_path: Path, monkeypatch, play):
+    from livekit import rtc
+
+    folder = tmp_path / "run"
+    folder.mkdir()
+    monkeypatch.setattr(rtc, "Room", lambda: _FakeRoom(folder / "run.env"))
+    monkeypatch.setattr(sc, "decode_audio", lambda _p: b"\0\0" * 4800)
+    monkeypatch.setattr(sc, "Camera", _Fake)
+    mic = type("Mic", (_Fake,), {"play": play})
+    monkeypatch.setattr(sc, "Microphone", mic)
+    monkeypatch.setattr(sc, "Backend", lambda _u: type("B", (), {"aclose": _Fake.aclose})())
+    monkeypatch.setattr(sc, "read_stack_secrets", lambda: ("key", "secret" * 6))
+    monkeypatch.setattr(sc, "_setfacl", lambda *_a: None)
+    monkeypatch.setattr(sc, "check_run_env_acl", lambda *_a: None)
+    seen: dict = {}
+
+    async def join(room, backend, opt, result, now) -> None:
+        result.update(call="sim-ext-1", alias="a", identity="guest-abc", room="call_sim-ext-1",
+                      livekit_url="ws://127.0.0.1:7890", t_connected=now())
+
+    monkeypatch.setattr(sc, "join_external", join)
+    opt = sc.RunOptions(mode="external", base_url=sc.LOCAL_BASE_URL, out=tmp_path / "out",
+                        write=False, run_env_dir=folder, gpu_hold=False, settle_s=0.0,
+                        greeting_wait_s=0.0, max_answer_s=0.2, transcript_grace_s=0.0,
+                        agent_wait_s=1.0)
+    ex = sc.Example(id="e", pictures=[tmp_path / "a.png"], audio=tmp_path / "q.wav")
+    return folder, opt, ex, seen
+
+
+def test_external_run_writes_then_deletes_run_env(tmp_path: Path, monkeypatch) -> None:
+    seen: dict = {}
+
+    async def play(self, _pcm) -> None:
+        f = tmp_path / "run" / "run.env"
+        seen["during"] = f.read_text() if f.exists() else None
+
+    folder, opt, ex, _ = _external_setup(tmp_path, monkeypatch, play)
+    res = asyncio.run(sc.run_agent_example(ex, opt))
+    assert "error" not in res, res.get("error")
+    assert seen["during"] and "LIVEKIT_TOKEN=" in seen["during"]
+    token = dict(line.split("=", 1) for line in seen["during"].splitlines())["LIVEKIT_TOKEN"]
+    assert token not in json.dumps(res)  # the token is not in the results
+    assert res["agent_joined"] and res["run_env_removed"] is True
+    assert not (folder / "run.env").exists()
+
+
+def test_external_run_deletes_run_env_on_ctrl_c(tmp_path: Path, monkeypatch) -> None:
+    async def play(self, _pcm) -> None:
+        raise asyncio.CancelledError  # what Ctrl-C does to the asyncio.run task
+
+    folder, opt, ex, _ = _external_setup(tmp_path, monkeypatch, play)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(sc.run_agent_example(ex, opt))
+    assert not (folder / "run.env").exists()
+
+
+def test_external_run_deletes_run_env_when_no_agent_joins(tmp_path: Path, monkeypatch) -> None:
+    async def play(self, _pcm) -> None:
+        raise AssertionError("must not play")
+
+    folder, opt, ex, _ = _external_setup(tmp_path, monkeypatch, play)
+    monkeypatch.setattr(_FakeRoom, "agent_joins", False)
+    res = asyncio.run(sc.run_agent_example(ex, opt))
+    assert "did not join" in res["error"]
+    assert not res["ok"] and not (folder / "run.env").exists()
+
+
+def test_external_handover_refuses_without_hold(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(sc, "hold_status", lambda: {
+        "slot": False, "lease": True, "ok": False, "mem": None, "holder": "x",
+        "lease_until": 1e10})
+    opt = sc.RunOptions(mode="external", base_url=sc.LOCAL_BASE_URL, out=tmp_path,
+                        run_env_dir=tmp_path, gpu_hold=True)
+    result = {"room": "call_x-1", "identity": "guest-1", "livekit_url": "ws://127.0.0.1:7890"}
+    with pytest.raises(sc.SimError, match="slot NOT held"):
+        asyncio.run(sc.external_handover(None, opt, result, lambda: 0.0))
+    assert list(tmp_path.iterdir()) == []
+
+
+# ---------------------------------------------------------------- GPU hold (#2430)
+
+
+def test_hold_argv_is_a_heavy_placeholder_without_time_limit() -> None:
+    argv = sc.hold_argv("90G")
+    assert argv[:5] == ["systemd-run", "--user", "--unit", sc.HOLD_UNIT, "--collect"]
+    assert "--expand-environment=no" in argv
+    i = argv.index("heavy")
+    assert argv[i:i + 6] == ["heavy", "--class", "gpu", "--mem", "90G", "--"]
+    assert "exec sleep infinity" in argv[i + 8]
+    for bad in ("90", "90GB", "-1G", "90G; rm"):
+        with pytest.raises(sc.SimError):
+            sc.hold_argv(bad)
+
+
+class _Cmds:
+    """Fake subprocess for systemctl and wl."""
+
+    def __init__(self, active: set[str], lease_holder: str | None) -> None:
+        self.active = active
+        self.lease_holder = lease_holder
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv: list[str]) -> subprocess.CompletedProcess:
+        self.calls.append(argv)
+        out, rc = "", 0
+        if argv[:3] == ["systemctl", "--user", "is-active"]:
+            rc = 0 if argv[-1] in self.active else 3
+        elif argv[:2] == ["wl", "lease-check"]:
+            out = (f"{sc.GPU_LEASE}: {self.lease_holder} until 12-28 12:00 [user-test], "
+                   "no yield request") if self.lease_holder else f"{sc.GPU_LEASE} is free"
+        elif argv[:2] == ["wl", "lease"]:
+            out = f"leased {sc.GPU_LEASE}"
+        return subprocess.CompletedProcess(argv, rc, out, "")
+
+
+def _hold_env(tmp_path: Path, monkeypatch, cmds: _Cmds, state: dict | None) -> None:
+    monkeypatch.setattr(sc, "HOLD_DIR", tmp_path / "gpu-hold")
+    monkeypatch.setattr(sc, "_cmd", cmds)
+    (tmp_path / "gpu-hold").mkdir()
+    (tmp_path / "gpu-hold" / "slot").write_text("heavy-gpu-123")
+    if state is not None:
+        (tmp_path / "gpu-hold" / "hold.json").write_text(json.dumps(state))
+
+
+def test_hold_status_needs_slot_and_our_lease(tmp_path: Path, monkeypatch) -> None:
+    import time
+
+    state = {"mem": "90G", "holder": "me@host", "wl_as": None, "lease_until": time.time() + 600}
+    cmds = _Cmds({sc.HOLD_UNIT, "heavy-gpu-123.scope"}, "me@host")
+    _hold_env(tmp_path, monkeypatch, cmds, state)
+    st = sc.hold_status()
+    assert st["ok"]
+    line = sc.status_line(st)
+    assert line.startswith("slot and lease held") and "UTC" in line and "no expiry" in line
+    cmds.lease_holder = "someone-else@host"
+    assert not sc.hold_status()["ok"]
+    cmds.lease_holder = "me@host"
+    cmds.active = {sc.HOLD_UNIT}  # the heavy scope is gone (still waiting or stopped)
+    st = sc.hold_status()
+    assert not st["slot"] and st["lease"] and not st["ok"]
+    with pytest.raises(sc.SimError, match="slot NOT held"):
+        sc.check_hold_active()
+
+
+def test_hold_renew_and_release(tmp_path: Path, monkeypatch, capsys) -> None:
+    import time
+
+    state = {"mem": "1G", "holder": "me@host", "wl_as": "me@host", "lease_until": time.time()}
+    cmds = _Cmds({sc.HOLD_UNIT, "heavy-gpu-123.scope"}, "me@host")
+    _hold_env(tmp_path, monkeypatch, cmds, state)
+    sc.hold_renew()
+    lease = next(c for c in cmds.calls if c[:2] == ["wl", "lease"])
+    assert lease[lease.index("--ttl") + 1] == str(sc.GPU_LEASE_TTL_S)
+    assert lease[lease.index("--prio") + 1] == "user-test" and lease[-2:] == ["--as", "me@host"]
+    assert sc.load_hold_state()["lease_until"] > time.time() + 3 * 3600 - 60
+    assert "renewed until" in capsys.readouterr().out
+    sc.hold_release()
+    assert ["wl", "unlease", sc.GPU_LEASE, "--as", "me@host"] in cmds.calls
+    assert ["systemctl", "--user", "stop", sc.HOLD_UNIT] in cmds.calls
+    assert sc.load_hold_state() is None and not (tmp_path / "gpu-hold" / "slot").exists()
+
+
+def test_release_leaves_a_lease_of_another_holder(tmp_path: Path, monkeypatch) -> None:
+    cmds = _Cmds({sc.HOLD_UNIT}, "other@host")
+    _hold_env(tmp_path, monkeypatch, cmds, {"holder": "me@host", "wl_as": None})
+    sc.hold_release()
+    assert not any(c[:2] == ["wl", "unlease"] for c in cmds.calls)
+    assert ["systemctl", "--user", "stop", sc.HOLD_UNIT] in cmds.calls
