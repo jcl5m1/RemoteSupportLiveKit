@@ -69,3 +69,12 @@ backend/.venv/bin/python -m pytest -q scripts/vision-runner
 ```
 
 The tests use a mocked LiveKit API. They need no network, no docker and no GPU. CI runs them in the backend job.
+
+## No synthetic GPU startup check
+
+The runner has no `gpu-check` subcommand. PR 1 at commit 4700886 has no startup-check mode or synthetic mode:
+
+- The launcher `agent.vision_ci` takes no arguments. It needs a valid, unexpired room token before it loads the model (`Settings.from_env`).
+- The model child `agent.vision_ci_model` needs `--listen-fd`, an inherited IPv4 loopback socket. It writes `VISION_MODEL_RUNTIME` and `VISION_MODEL_FAILURE` lines to stderr. It writes no line when warmup succeeds. After warmup it serves until it is stopped. Thus it does not exit with a pass result.
+
+A check without a room and without a token needs a mode in the container. For example: `python -m agent.vision_ci_model --check --model-dir /model` that loads the model, runs the warmup, writes one fixed-format result line and exits. When PR 1 has such a mode, add `gpu-check --image IMG --model-dir DIR` here: `--network none`, read-only model mount, `--memory`, heavy wrapping, and print only the fixed-format lines.
