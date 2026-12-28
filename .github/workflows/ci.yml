@@ -73,6 +73,9 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: ruff check .
       - run: pytest -q
+      # Simulated caller (#2417): uses livekit from the agent.
+      - run: ruff check ../scripts/sim-call
+      - run: pytest -q ../scripts/sim-call
 
   flutter:
     runs-on: ubuntu-latest
