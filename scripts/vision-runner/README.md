@@ -60,7 +60,7 @@ The test time is 15 minutes minus the model load time.
 
 ## heavy
 
-If `HEAVY_UNIT` is not set, `start` runs itself again under `heavy --class gpu-llm --mem <mem>G`. The inner run finds the tester and mints the token after heavy gives the slot. Thus a long wait for the slot does not use the token time. If heavy stops the job and runs it again, the inner run mints a new token. Use `--no-heavy` to refuse a start without `HEAVY_UNIT`.
+If `HEAVY_UNIT` is not set, `start` runs itself again under `heavy --class gpu --mem <mem>G`. The inner run finds the tester and mints the token after heavy gives the slot. Thus a long wait for the slot does not use the token time. If heavy stops the job and runs it again, the inner run mints a new token. Use `--no-heavy` to refuse a start without `HEAVY_UNIT`.
 
 ## Tests
 

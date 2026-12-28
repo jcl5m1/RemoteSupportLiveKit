@@ -250,7 +250,7 @@ def test_start_reexecs_under_heavy(tmp_path, monkeypatch):
     rc, calls = _start(tmp_path, monkeypatch)
     assert rc == 0 and len(calls) == 1
     cmd = calls[0][0]
-    assert cmd[1:5] == ["--class", "gpu-llm", "--mem", "80G"]
+    assert cmd[1:5] == ["--class", "gpu", "--mem", "80G"]
     assert "start" in cmd and "env" not in calls[0][1]
 
 

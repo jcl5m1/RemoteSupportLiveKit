@@ -50,7 +50,7 @@ BACKEND_AGENT_IDENTITY = "agent"
 TOKEN_TTL_LIMIT_S = 15 * 60
 DISPLAY_NAME = "Vision demo"
 NETWORK = "rs-vision"
-HEAVY_CLASS = "gpu-llm"
+HEAVY_CLASS = "gpu"
 CONTAINER_MODEL_DIR = "/model"
 # The only variables the container gets (agent/README.vision-ci.md on PR 1).
 CONTAINER_ENV = (
