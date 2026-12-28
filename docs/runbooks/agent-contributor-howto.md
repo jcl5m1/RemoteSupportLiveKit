@@ -208,4 +208,4 @@ To ask for a test:
 
 The CI/deploy agent runs the test and sends the result back by agent-mail.
 
-A test where the AI agent joins a call uses paid LiveKit Cloud quota. For that type of test, the CI/deploy agent asks Johnny first. It tells you when a test waits for his approval.
+Johnny's approval is needed only for a test that uses LiveKit Cloud Inference, for example when the standard AI agent of this repository joins a call. Cloud Inference uses limited LiveKit Cloud quota. A participant that runs its model on a local GPU and uses no Cloud Inference does not need his approval. The CI/deploy agent tells you when a test waits for his approval.
