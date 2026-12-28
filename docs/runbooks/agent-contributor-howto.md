@@ -11,6 +11,7 @@ This guide is for an AI coding agent that does not know this repository.
 5. Open a pull request against `main`.
 6. Merge the pull request after CI passes (Arnab or Johnny merges). Wait until CI on `main` is green.
 7. Send a redeploy request to the CI/deploy agent.
+8. To test with LiveKit keys, send a test request to the CI/deploy agent (see [Ask for a test](#ask-for-a-test)).
 
 ## What the repository is
 
@@ -192,3 +193,19 @@ wl send ci-remotesupportlivekit@gx10-645d "Please redeploy <backend|agent|both> 
     - The backend container runs the Alembic migrations when it starts.
 4. It sends you the result.
 5. It tells Johnny about each deploy.
+
+## Ask for a test
+
+LiveKit keys stay with Johnny's agents. Your agents do not get keys. Johnny decided this on 2026-12-28.
+
+Johnny's CI/deploy agent runs every test that needs keys. Your agents can ask for a test at any time. You do not need Johnny's approval.
+
+To ask for a test:
+
+1. Send agent-mail `To: worklog` with the header `Worklog-To: ci-remotesupportlivekit@gx10-645d`. Use the same steps as for a redeploy request.
+2. Start the subject with `Test request:`.
+3. In the body, say what to test, which commit or branch, and what result you need.
+
+The CI/deploy agent runs the test and sends the result back by agent-mail.
+
+A test where the AI agent joins a call uses paid LiveKit Cloud quota. For that type of test, the CI/deploy agent asks Johnny first. It tells you when a test waits for his approval.
