@@ -47,6 +47,20 @@ docker run --rm --init --gpus 1 --read-only --tmpfs /tmp \
 
 The command in an equivalent prepared environment is `python -B -u -m agent.vision_ci` from this directory. Do not publish a port. Restrict network access to the intended LiveKit signaling and media infrastructure. The model endpoint uses one private IPv4 loopback socket in the same container with no external listener; use a dedicated container network namespace rather than host or shared networking. The parent never passes the token to the model child in arguments, environment, or logs. The CI runtime, container host and anyone who can inspect the parent process environment must still be trusted; do not log environment dumps.
 
+## Offline GPU startup check (no room)
+
+On an approved GPU runner with the image and official model snapshot already available locally, run:
+
+```sh
+docker run --rm --init --pull never --network none --gpus 1 --read-only --tmpfs /tmp \
+  --mount "type=bind,src=$MODEL_SNAPSHOT,dst=/model,readonly" \
+  --env MODEL_DIR=/model typed-vision-ci --check
+```
+
+The direct entrypoint from `agent/` is `python -B -u -m agent.vision_ci --check`. Use the container command for network isolation. Set only the absolute, read-only `MODEL_DIR` as a launcher input: any `LIVEKIT_*` or `RS_*` variable, even empty, is refused. There is no room, token, listener, model download, or chat output. Use one native-BF16 CUDA device and the same memory sizing as room mode below.
+
+The check loads the same model and runs the same inference warmup using six synthetic camera frames. The parent allows eight minutes for child startup, model loading, warmup and exit; synthetic inference has its existing 60-second deadline. The worker is reaped, with a short terminate/kill grace on failure or interruption. On success, stderr includes `model_runtime torch=<version> cuda=<version> capability=<major.minor>` and stdout contains exactly `VISION_MODEL_CHECK status=ok` with exit 0. Failures return nonzero with `model_check_failed reason=<code>` on stderr and, when available, an allowlisted `model_startup_failed` reason. This verifies startup and warmup, not room connectivity, chat quality, or production inference latency.
+
 ## Phone test and host pairing
 
 1. Agree privately on a fresh meeting code and a one-time display alias. Use a consenting tester and synthetic, nonpersonal props. **The phone app and web client both log the tester's own typed messages to the backend, even with recording off.**

@@ -13,6 +13,8 @@ PUBLIC_INSTRUCTION = (
     "Answer from the camera images in one or two short sentences. "
     "If the answer isn't visible, ask for a clearer view."
 )
+# Private pipe, not a log record or a server health response.
+CHECK_ACK = b"VISION_MODEL_WARMUP_CONFIRMED\n"
 
 # This deliberately small stderr protocol contains numeric versions and fixed
 # enums only. Importing it in the launcher never imports torch or the model.
@@ -33,6 +35,7 @@ FAILURE_CODES = (
     "runtime_import",
     "model_load",
     "warmup",
+    "check_report",
     "serve",
 )
 KNOWN_EXCEPTIONS = (
@@ -168,10 +171,12 @@ def serve(listener: socket.socket, model) -> None:
     uvicorn.Server(config).run(sockets=[listener])
 
 
-def start(model_dir: Path, listen_fd: int) -> int:
+def start(model_dir: Path, listen_fd: int | None, *, check_fd: int | None = None) -> int:
     torch = None
     stage = "model_mount"
     try:
+        if check_fd is not None:
+            os.set_inheritable(check_fd, False)
         if not os.statvfs(model_dir).f_flag & os.ST_RDONLY:
             return report_failure("model_not_read_only")
         if not (model_dir / "config.json").is_file():
@@ -188,6 +193,11 @@ def start(model_dir: Path, listen_fd: int) -> int:
         model = Gemma(model_dir, system_prompt=PUBLIC_INSTRUCTION, local_safetensors_only=True)
         stage = "warmup"
         model.warmup()
+        if check_fd is not None:
+            stage = "check_report"
+            if os.write(check_fd, CHECK_ACK) != len(CHECK_ACK):
+                return report_failure(stage)
+            return 0
         stage = "serve"
         with socket.socket(fileno=listen_fd) as listener:
             serve(listener, model)
@@ -198,10 +208,12 @@ def start(model_dir: Path, listen_fd: int) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--listen-fd", type=int, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--listen-fd", type=int)
+    mode.add_argument("--check-fd", type=int)
     parser.add_argument("--model-dir", type=Path, required=True)
     args = parser.parse_args()
-    return start(args.model_dir, args.listen_fd)
+    return start(args.model_dir, args.listen_fd, check_fd=args.check_fd)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Opt-in typed vision participant using one pre-issued room token."""
+"""Opt-in typed vision participant or standalone offline model check."""
 
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ CAMERA_STALL_S = 2.0
 DIAGNOSTIC_LINE_BYTES = 128
 DIAGNOSTIC_READ_BYTES = 4096
 DIAGNOSTIC_FLUSH_S = 0.5
+CHECK_CLEANUP_S = 6.0
 SID = re.compile(r"PA_[A-Za-z0-9]{1,64}\Z")
 JWT = re.compile(r"[A-Za-z0-9_-]+\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+\Z")
 REQUIRED = (
@@ -478,17 +479,102 @@ async def run_interruptible(settings: Settings) -> None:
         loop.remove_signal_handler(signal.SIGTERM)
 
 
+async def run_check(model_dir: Path, *, model_module: str = "agent.vision_ci_model") -> str | None:
+    """Return a fixed failure code, or None after warmup confirmation and reap."""
+    rfd, wfd = os.pipe()
+    with os.fdopen(rfd, "rb", buffering=0) as ack, os.fdopen(wfd, "wb", buffering=0) as writer:
+        os.set_blocking(ack.fileno(), False)
+        async with model_diagnostics() as stderr:
+            child = None
+            try:
+                async with asyncio.timeout(MODEL_WARMUP_LIMIT_S):
+                    fd = writer.fileno()
+                    child = await asyncio.create_subprocess_exec(
+                        sys.executable,
+                        "-B",
+                        "-m",
+                        model_module,
+                        "--check-fd",
+                        str(fd),
+                        "--model-dir",
+                        str(model_dir),
+                        env=model_env(),
+                        pass_fds=(fd,),
+                        stdin=asyncio.subprocess.DEVNULL,
+                        stdout=asyncio.subprocess.DEVNULL,
+                        stderr=stderr.fileno(),
+                    )
+                    writer.close()
+                    stderr.close()
+                    if await child.wait() != 0:
+                        return "child_failed"
+                    # Exit zero alone (or a success-looking log) is not proof.
+                    # Read only after the exact child has exited; never wait for
+                    # EOF if a descendant inherited the descriptor by accident.
+                    if ack.read(len(diagnostics.CHECK_ACK) + 1) != diagnostics.CHECK_ACK:
+                        return "warmup_unconfirmed"
+            except TimeoutError:
+                return "timeout"
+            finally:
+                if child is not None:
+                    async with asyncio.timeout(CHECK_CLEANUP_S):
+                        await stop_model(child)
+    return None
+
+
+async def check_interruptible(model_dir: Path) -> str | None:
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    loop.add_signal_handler(signal.SIGTERM, task.cancel)
+    try:
+        return await run_check(model_dir)
+    finally:
+        loop.remove_signal_handler(signal.SIGTERM)
+
+
+def check_main() -> int:
+    # Refuse on presence, even empty. Never inspect or pass through the values.
+    if any(name.startswith(("LIVEKIT_", "RS_")) for name in os.environ):
+        logger.error("model_check_failed reason=room_inputs_present")
+        return 1
+    model_dir = Path(os.environ.get("MODEL_DIR", ""))
+    if not model_dir.is_absolute():
+        logger.error("model_check_failed reason=invalid_model_dir")
+        return 1
+    try:
+        result = asyncio.run(check_interruptible(model_dir))
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        logger.error("model_check_failed reason=interrupted")
+        return 130
+    except TimeoutError:
+        logger.error("model_check_failed reason=cleanup_timeout")
+        return 1
+    except Exception as exc:  # noqa: BLE001 — never print paths or SDK messages.
+        logger.error(
+            "model_check_failed reason=launcher_failed exception=%s",
+            diagnostics.safe_exception_name(exc),
+        )
+        return 1
+    if result is not None:
+        logger.error("model_check_failed reason=%s", result)
+        return 1
+    print("VISION_MODEL_CHECK status=ok", flush=True)
+    return 0
+
+
 def main() -> int:
     os.umask(0o077)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     for name in ("livekit", "httpx", "httpcore"):
         logging.getLogger(name).handlers = [logging.NullHandler()]
         logging.getLogger(name).propagate = False
+    if sys.argv[1:] == ["--check"]:
+        return check_main()
     # Don't forward the launch environment to any child or print it in errors.
     token = os.environ.pop("LIVEKIT_TOKEN", "")
     try:
         if len(sys.argv) != 1:
-            raise Refused("the token launcher takes no arguments")
+            raise Refused("expected no arguments for room mode or exactly --check")
         env = {name: os.environ.get(name, "") for name in REQUIRED if name != "LIVEKIT_TOKEN"}
         settings = Settings.from_env(env | {"LIVEKIT_TOKEN": token})
         asyncio.run(run_interruptible(settings))
