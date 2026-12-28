@@ -7,7 +7,8 @@ RUN python -m pip install --no-cache-dir --only-binary=:all: --require-hashes -r
     && { out="$(LC_ALL=C python -m pip check 2>&1)" || { rc=$?; printf '%s\n' "$out"; \
         [ "$rc" -eq 1 ] && [ "$(uname -m)" = aarch64 ] \
         && [ "$out" = 'nvidia-cusparselt-cu13 0.8.1 is not supported on this platform' ]; }; }
-COPY agent/__init__.py agent/vision_ci.py agent/vision_ci_model.py agent/vision_client.py agent/vision_core.py agent/vision_model.py agent/vision_pair.py ./agent/
+COPY agent/__init__.py agent/vision_ci.py agent/vision_ci_model.py agent/vision_client.py \
+    agent/vision_core.py agent/vision_model.py agent/vision_pair.py agent/vision_pread.py ./agent/
 
 USER 65532:65532
 ENTRYPOINT ["python", "-B", "-u", "-m", "agent.vision_ci"]

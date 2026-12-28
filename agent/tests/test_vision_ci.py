@@ -543,6 +543,7 @@ def test_model_start_emits_only_safe_runtime_and_classified_failure(
         is_available=lambda: True,
         device_count=lambda: 1,
         get_device_capability=cap,
+        get_device_name=lambda _: "NVIDIA GeForce RTX 5090",
         is_bf16_supported=lambda **_: True,
         OutOfMemoryError=CudaOOM,
     )

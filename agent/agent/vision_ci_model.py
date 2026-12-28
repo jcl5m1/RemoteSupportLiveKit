@@ -7,7 +7,10 @@ import os
 import re
 import socket
 import sys
+from contextlib import nullcontext
 from pathlib import Path
+
+from .vision_pread import PreadError, PreadFailure, gb10_weight_reader, uses_pread
 
 PUBLIC_INSTRUCTION = (
     "Answer from the camera images in one or two short sentences. "
@@ -37,6 +40,7 @@ FAILURE_CODES = (
     "warmup",
     "check_report",
     "serve",
+    *PreadFailure,
 )
 KNOWN_EXCEPTIONS = (
     FileNotFoundError,
@@ -190,7 +194,13 @@ def start(model_dir: Path, listen_fd: int | None, *, check_fd: int | None = None
         stage = "model_load"
         from .vision_model import Gemma
 
-        model = Gemma(model_dir, system_prompt=PUBLIC_INSTRUCTION, local_safetensors_only=True)
+        reader = (
+            gb10_weight_reader(model_dir, torch)
+            if uses_pread(torch.cuda.get_device_name(0))
+            else nullcontext()
+        )
+        with reader:
+            model = Gemma(model_dir, system_prompt=PUBLIC_INSTRUCTION, local_safetensors_only=True)
         stage = "warmup"
         model.warmup()
         if check_fd is not None:
@@ -201,6 +211,8 @@ def start(model_dir: Path, listen_fd: int | None, *, check_fd: int | None = None
         stage = "serve"
         with socket.socket(fileno=listen_fd) as listener:
             serve(listener, model)
+    except PreadError as exc:
+        return report_failure(exc.reason.value)
     except Exception as exc:  # noqa: BLE001 — never print third-party messages or tracebacks.
         return report_failure(*classify_failure(stage, exc, torch))
     return 0

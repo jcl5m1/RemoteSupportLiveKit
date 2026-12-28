@@ -10,3 +10,4 @@ agent/**
 !agent/vision_core.py
 !agent/vision_model.py
 !agent/vision_pair.py
+!agent/vision_pread.py

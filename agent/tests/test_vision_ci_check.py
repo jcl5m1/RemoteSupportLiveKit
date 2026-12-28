@@ -162,7 +162,7 @@ def test_check_child_uses_real_six_frame_warmup_before_ack(tmp_path, monkeypatch
     (tmp_path / "config.json").touch()
     flag = 0 if scenario == "writable" else os.ST_RDONLY
     monkeypatch.setattr(child_model.os, "statvfs", lambda _: NS(f_flag=flag))
-    monkeypatch.setitem(sys.modules, "torch", NS())
+    monkeypatch.setitem(sys.modules, "torch", NS(cuda=NS(get_device_name=lambda _: "NVIDIA H100")))
     monkeypatch.setattr(child_model, "check_cuda", lambda _: True)
     forbidden = Mock(side_effect=AssertionError("must not serve"))
     monkeypatch.setattr(child_model, "serve", forbidden)
