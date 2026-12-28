@@ -23,6 +23,12 @@
 #     DEPLOY_KEY  (default ~/.ssh/google_compute_engine)
 #   DEPLOY_VIA=gcloud uses `gcloud compute ssh/scp` instead (needs a gcloud
 #   login with access to project hermes-458420).
+# Deploy record (#2409): the VM file <deploy dir>/deployed-<component>.txt has
+#   the deployed commit ("+dirty" if the component had local changes) and the
+#   time. After a backend deploy, the script starts the GitHub workflow
+#   android-build with release=true for that commit. The Android build of that
+#   mobile/ tree becomes the GitHub release (/releases/latest). ANDROID_RELEASE=0
+#   skips this step. The step needs the gh CLI and a commit that is on GitHub.
 set -euo pipefail
 
 COMPONENT=${1:-backend}
@@ -48,6 +54,9 @@ case "$DEPLOY_VIA" in
   *) echo "DEPLOY_VIA must be ssh or gcloud" >&2; exit 2 ;;
 esac
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+DEPLOY_COMMIT=$(git -C "$ROOT" rev-parse HEAD)
+DEPLOY_DIRTY=""
+[ -z "$(git -C "$ROOT" status --porcelain -- "$COMPONENT" "infra/Dockerfile.$COMPONENT")" ] || DEPLOY_DIRTY="+dirty"
 TARBALL=$(mktemp --suffix=.tgz)
 trap 'rm -f "$TARBALL"' EXIT
 
@@ -126,6 +135,7 @@ else
   sudo docker compose -f docker-compose.prod.yml logs --since 2m agent 2>&1 | grep "registered worker" | tail -1 | cut -c1-200
 fi
 sudo docker compose -f docker-compose.prod.yml ps $COMPONENT
+echo "$DEPLOY_COMMIT$DEPLOY_DIRTY \$(date -u +%Y-%m-%dT%H:%M:%SZ)" | sudo tee "\$DEPLOY_DIR/deployed-$COMPONENT.txt"
 rm -rf /tmp/rs-src /tmp/rs-src.tgz
 EOF
 )"
@@ -136,3 +146,19 @@ echo "==> Smoke test"
 curl -fsS "$PUBLIC_URL/healthz" && echo
 curl -fsS -o /dev/null -w "GET /livekit/ -> %{http_code}\n" "$PUBLIC_URL/livekit/"
 curl -fsS "$PUBLIC_URL/livekit/v1/calls/deploy-check" && echo
+
+# Make the Android build of the deployed commit the GitHub release (#2409).
+# A failure here does not fail the deploy.
+if [ "${ANDROID_RELEASE:-1}" != 1 ]; then
+  echo "==> Android release: skipped (ANDROID_RELEASE=${ANDROID_RELEASE})"
+elif ! command -v gh >/dev/null; then
+  echo "==> Android release: skipped (no gh CLI). Run: gh workflow run android-build.yml -f commit=$DEPLOY_COMMIT -f release=true" >&2
+elif [ -z "$(git -C "$ROOT" branch -r --contains "$DEPLOY_COMMIT" 2>/dev/null)" ]; then
+  echo "==> Android release: skipped ($DEPLOY_COMMIT is not on GitHub). Push it, then run: gh workflow run android-build.yml -f commit=$DEPLOY_COMMIT -f release=true" >&2
+else
+  [ -z "$(git -C "$ROOT" status --porcelain -- mobile)" ] || echo "warning: mobile/ has local changes; the release APK is built from $DEPLOY_COMMIT" >&2
+  echo "==> Android release: start workflow android-build for $DEPLOY_COMMIT"
+  gh workflow run android-build.yml --repo jcl5m1/RemoteSupportLiveKit --ref main \
+    -f commit="$DEPLOY_COMMIT" -f release=true \
+    || echo "warning: could not start the android-build workflow" >&2
+fi

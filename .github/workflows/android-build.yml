@@ -1,0 +1,195 @@
+# Android APK builds as GitHub Releases (#2409).
+#
+# - Each push to main that changes mobile/ builds the APK and publishes the
+#   prerelease android-YYMMDD_HHMMSS (UTC build time). The prerelease
+#   android-latest moves to the newest build.
+# - scripts/deploy-backend-gcp.sh starts this workflow with release=true and
+#   the deployed commit. The build of that mobile/ tree becomes the release
+#   (/releases/latest). If the tree has no build yet, the workflow builds it.
+# - Signing: the release key comes from the secrets of the environment
+#   android-release (deployment branches: main only). Without the secrets the
+#   APK is debug-signed, and the release notes say so.
+# See docs/runbooks/phone-test.md.
+name: android-build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "mobile/**"
+      - ".github/workflows/android-build.yml"
+      - "scripts/android-release.sh"
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Commit to build (default: the head of the selected branch)"
+        required: false
+        default: ""
+      release:
+        description: "Mark the build of this commit as the release (production deploy)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: android-build
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    environment: android-release
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      FLUTTER_VERSION: "3.47.9"
+    steps:
+      # The tools (this workflow and scripts/) come from the workflow commit.
+      # The app source comes from the commit to build, in src/.
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          path: src
+          persist-credentials: false
+
+      - name: Version and build check
+        id: v
+        env:
+          HAS_KEY: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
+        run: |
+          commit=$(git -C src rev-parse HEAD)
+          tree=$(git -C src rev-parse HEAD:mobile)
+          signing=debug
+          [ "$HAS_KEY" = true ] && signing=release
+          existing=$(scripts/android-release.sh find "$tree" "$signing")
+          {
+            echo "version=$(date -u +%y%m%d_%H%M%S)"
+            echo "build_number=$(( $(date +%s) / 60 ))"
+            echo "commit=$commit"
+            echo "tree=$tree"
+            echo "signing=$signing"
+            echo "existing=$existing"
+          } >> "$GITHUB_OUTPUT"
+          if [ -n "$existing" ]; then
+            echo "::notice::mobile/ tree $tree already has the build $existing. No new build."
+          fi
+
+      - if: steps.v.outputs.existing == ''
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+          cache-dependency-path: src/mobile/android/**/*.gradle*
+      - if: steps.v.outputs.existing == ''
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Signing key and Firebase config
+        if: steps.v.outputs.existing == ''
+        id: cfg
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+        working-directory: src/mobile/android
+        run: |
+          umask 077
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_B64" | base64 --decode > remotesupport-release.keystore
+            {
+              echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
+              echo "keyPassword=$ANDROID_KEY_PASSWORD"
+              echo "keyAlias=$ANDROID_KEY_ALIAS"
+              echo "storeFile=../remotesupport-release.keystore"
+            } > key.properties
+          fi
+          if [ -n "$GOOGLE_SERVICES_JSON_B64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_B64" | base64 --decode > app/google-services.json
+            echo "firebase=yes" >> "$GITHUB_OUTPUT"
+          else
+            # The google-services Gradle plugin needs the file. This placeholder
+            # lets the build pass. Google sign-in does not work in such a build.
+            cat > app/google-services.json <<'EOF'
+          {
+            "project_info": {"project_number": "000000000000", "project_id": "placeholder", "storage_bucket": "placeholder.appspot.com"},
+            "client": [{
+              "client_info": {"mobilesdk_app_id": "1:000000000000:android:0000000000000000", "android_client_info": {"package_name": "net.lgitech.remotesupport"}},
+              "oauth_client": [],
+              "api_key": [{"current_key": "placeholder"}],
+              "services": {"appinvite_service": {"other_platform_oauth_client": []}}
+            }],
+            "configuration_version": "1"
+          }
+          EOF
+            echo "firebase=no" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build APK
+        if: steps.v.outputs.existing == ''
+        working-directory: src/mobile
+        run: |
+          flutter pub get
+          flutter build apk --release \
+            --build-name="${{ steps.v.outputs.version }}" \
+            --build-number="${{ steps.v.outputs.build_number }}"
+          rm -f android/key.properties android/remotesupport-release.keystore
+
+      - name: Publish prerelease
+        if: steps.v.outputs.existing == ''
+        env:
+          V: ${{ steps.v.outputs.version }}
+          COMMIT: ${{ steps.v.outputs.commit }}
+          TREE: ${{ steps.v.outputs.tree }}
+          SIGNING: ${{ steps.v.outputs.signing }}
+          FIREBASE: ${{ steps.cfg.outputs.firebase }}
+          EVENT: ${{ github.event_name }}
+          INPUT_COMMIT: ${{ inputs.commit }}
+        run: |
+          apk=src/mobile/build/app/outputs/flutter-apk/app-release.apk
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          cert_sha1=$("$apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-1 digest: //p' | head -1)
+          sha256=$(sha256sum "$apk" | cut -d' ' -f1)
+          size=$(stat -c %s "$apk")
+          if [ "$SIGNING" = release ]; then
+            signing_text="release key (certificate SHA-1 $cert_sha1)"
+          else
+            signing_text="**debug-signed** (certificate SHA-1 $cert_sha1). The release key secrets are not set. Android cannot update a release-signed app with this APK: uninstall the app first."
+          fi
+          if [ "$FIREBASE" = yes ]; then
+            firebase_text="yes"
+          else
+            firebase_text="**no**. Google sign-in (the support role) does not work in this build. Meetings and the caller role work."
+          fi
+          cat > notes.md <<EOF
+          Android build $V of [\`${COMMIT:0:7}\`](https://github.com/$GH_REPO/commit/$COMMIT).
+
+          - Commit: $COMMIT
+          - Built (UTC): $V
+          - Signing: $signing_text
+          - Firebase config: $firebase_text
+          - APK: remotesupport.apk, $size bytes, SHA-256 $sha256
+          - Server: production (https://remotesupport.lgitech.net)
+
+          Install: open the APK on the phone. See docs/runbooks/phone-test.md.
+          EOF
+          scripts/android-release.sh publish "$V" "$COMMIT" "$TREE" "$SIGNING" "$apk" notes.md
+          if [ "$EVENT" = push ] || [ -z "$INPUT_COMMIT" ]; then
+            scripts/android-release.sh latest "$V" "$COMMIT" "$apk"
+          fi
+
+      - name: Mark as release
+        if: inputs.release
+        run: scripts/android-release.sh mark "${{ steps.v.outputs.tree }}" "${{ steps.v.outputs.commit }}"
+
+      - name: Prune old prereleases
+        run: scripts/android-release.sh prune 10
