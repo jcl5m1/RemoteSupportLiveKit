@@ -53,6 +53,8 @@ log = logging.getLogger("local_stt")
 QWEN_LANG = {"en": "English", "zh": "Chinese", "es": "Spanish", "tl": "Filipino", "fil": "Filipino",
              "ja": "Japanese", "ko": "Korean", "fr": "French", "de": "German", "vi": "Vietnamese"}
 WHISPER_LANG = {"fil": "tl"}
+# "cuda" or "cpu" for Whisper and Kokoro; set by --device.
+DEVICE = "cuda"
 
 
 def _qwen(repo: str) -> Callable[[np.ndarray, str | None], str]:
@@ -71,7 +73,9 @@ def _qwen(repo: str) -> Callable[[np.ndarray, str | None], str]:
 def _whisper(repo: str) -> Callable[[np.ndarray, str | None], str]:
     from faster_whisper import WhisperModel
 
-    m = WhisperModel(repo, device="cuda", compute_type="float16")
+    # CTranslate2 has no CUDA build for aarch64 (gx10): use int8 on the CPU there.
+    m = (WhisperModel(repo, device="cuda", compute_type="float16") if DEVICE == "cuda"
+         else WhisperModel(repo, device="cpu", compute_type="int8"))
 
     def run(audio: np.ndarray, lang: str | None) -> str:
         segs, _ = m.transcribe(audio, language=WHISPER_LANG.get(lang or "", lang) or None,
@@ -94,7 +98,7 @@ def _kokoro() -> Callable[[str, str, float], np.ndarray]:
     def run(text: str, voice: str, speed: float) -> np.ndarray:
         lang = voice[:1] if voice[:1] in KOKORO_LANGS else "a"
         if lang not in pipelines:
-            pipelines[lang] = KPipeline(lang_code=lang, repo_id="hexgrad/Kokoro-82M", device="cuda")
+            pipelines[lang] = KPipeline(lang_code=lang, repo_id="hexgrad/Kokoro-82M", device=DEVICE)
         chunks = [np.asarray(r.audio, np.float32) for r in pipelines[lang](text, voice=voice, speed=speed)
                   if r.audio is not None]
         return np.concatenate(chunks) if chunks else np.zeros(0, np.float32)
@@ -258,7 +262,11 @@ def main() -> None:
     ap.add_argument("--preload", default="", help="comma list of models to load at startup")
     ap.add_argument("--idle-unload", type=float, default=900, help="seconds idle before unloading a model")
     ap.add_argument("--api-key", default=None, help="require 'Authorization: Bearer <key>'")
+    ap.add_argument("--device", choices=["cuda", "cpu"], default="cuda",
+                    help="device for Whisper and Kokoro (Qwen3-ASR always uses cuda)")
     args = ap.parse_args()
+    global DEVICE
+    DEVICE = args.device
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     enabled = [m.strip() for m in args.models.split(",") if m.strip()]

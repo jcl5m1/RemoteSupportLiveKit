@@ -28,6 +28,9 @@ local_speech/run.sh --host 100.87.240.10 --port 8400 --preload qwen3-asr-1.7b,wh
   token.
 - Models load on first use (or at startup with `--preload`): Qwen3-ASR-1.7B
   plus Whisper Large v3 Turbo take about 6.9 GB of GPU memory together.
+- `--device cpu` runs Whisper (int8) and Kokoro on the CPU. Use it on
+  aarch64 (gx10): CTranslate2 has no CUDA build for aarch64. Qwen3-ASR always
+  uses the GPU. The simulated caller stack (`scripts/sim-call/`) uses it.
 - A model is unloaded after 15 min without requests (`--idle-unload`), because
   the GPU is shared. The next request reloads it in a few seconds.
 - Requests run one at a time on the GPU.
