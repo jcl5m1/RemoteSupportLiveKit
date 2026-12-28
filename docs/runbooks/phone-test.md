@@ -8,8 +8,12 @@ backend makes the LiveKit tokens for each participant.
 
 - One Android phone (Android 7 or later).
 - One computer with Chrome.
-- The test APK:
-  https://agents.lgitech.net/agents/ci-remotesupportlivekit/76e7a96a4c3e0df6/files/phone-test/remotesupport-prod.apk
+- The APK. Get it from the GitHub Releases page (see "Android builds"
+  below):
+  - Release build (the app for the code on production):
+    https://github.com/jcl5m1/RemoteSupportLiveKit/releases/latest/download/remotesupport.apk
+  - Latest build (the newest app code on main):
+    https://github.com/jcl5m1/RemoteSupportLiveKit/releases/download/android-latest/remotesupport-latest.apk
 - For test B only: a Google account in the `lgitech.net` domain.
 
 ## Two tests
@@ -27,7 +31,7 @@ before you do test B.
 
 ## Install the APK
 
-1. On the phone, open the APK link above.
+1. On the phone, open one of the APK links above.
 2. Download the file.
 3. Open the file. If Android asks, let the browser install unknown apps.
 4. Tap **Install**.
@@ -91,12 +95,50 @@ To register it (project owner only):
 
 Test A does not use Google sign-in.
 
-## Build the APK
+## Android builds
 
-The APK of 2026-12-28 was built from `mobile/` at commit `497382f` with
-`flutter build apk --release` (SHA-256 of the APK:
-`d1d7d0f2dd6e3fd7f606242eafb7f4e5cbea0f27b90f5ce81b3ed74aa9b2a5df`). The
-app uses production by default (`mobile/lib/main.dart`). The release key is
-in `mobile/android/remotesupport-release.keystore` with
-`mobile/android/key.properties`. Both files are gitignored. Do not commit
-them and do not share them.
+All builds are on https://github.com/jcl5m1/RemoteSupportLiveKit/releases.
+The workflow `.github/workflows/android-build.yml` makes them (#2409).
+
+| Name | What it is | Stable link |
+|------|------------|-------------|
+| Release build | The build of the commit on production. GitHub shows it as "Latest". | https://github.com/jcl5m1/RemoteSupportLiveKit/releases/latest |
+| Latest build | The newest build from main. Prerelease `android-latest`. | https://github.com/jcl5m1/RemoteSupportLiveKit/releases/tag/android-latest |
+| Each build | Prerelease `android-YYMMDD_HHMMSS` (build time in UTC). | The Releases page |
+
+- Each push to main that changes `mobile/` starts a build. The build makes
+  the prerelease `android-YYMMDD_HHMMSS` and moves `android-latest` to it.
+- The release notes give the commit, the signing key, the APK size and its
+  SHA-256. The app version name is `YYMMDD_HHMMSS`.
+- `scripts/deploy-backend-gcp.sh backend` writes the deployed commit to
+  `deployed-backend.txt` in the deploy folder on the VM. Then it starts the
+  workflow with `release=true` for that commit. The build of the same
+  `mobile/` tree becomes the release. If that tree has no build, the
+  workflow builds it first.
+- To mark a release by hand:
+  `gh workflow run android-build.yml -f commit=<sha> -f release=true`.
+- The workflow keeps the newest 10 prereleases. It never deletes the release.
+- All APKs use production by default (`mobile/lib/main.dart`).
+
+### Signing
+
+The workflow reads the release key from the secrets of the GitHub
+environment `android-release`. Only main can use this environment.
+
+| Secret | Value |
+|--------|-------|
+| `ANDROID_KEYSTORE_B64` | base64 of `remotesupport-release.keystore` |
+| `ANDROID_KEYSTORE_PASSWORD` | `storePassword` from `key.properties` |
+| `ANDROID_KEY_ALIAS` | `keyAlias` from `key.properties` |
+| `ANDROID_KEY_PASSWORD` | `keyPassword` from `key.properties` |
+| `GOOGLE_SERVICES_JSON_B64` | base64 of `mobile/android/app/google-services.json` |
+
+If the key secrets are not set, the APK is debug-signed. The release notes
+then say "debug-signed". Android cannot update a release-signed app with a
+debug-signed APK. Uninstall the app first. If `GOOGLE_SERVICES_JSON_B64` is
+not set, the build uses a placeholder Firebase config, and Google sign-in
+does not work. The release notes say this too.
+
+The release key is in `mobile/android/remotesupport-release.keystore` with
+`mobile/android/key.properties` on gx10. Both files are gitignored. Do not
+commit them and do not share them.
