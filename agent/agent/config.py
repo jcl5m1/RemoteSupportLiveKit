@@ -60,6 +60,10 @@ class AgentSettings(BaseSettings):
     # End-of-turn detector: "auto" (LiveKit Inference v1, falling back to the
     # on-device model) or "v1-mini" (always on-device, needs no LiveKit Cloud).
     turn_detector_version: str = "auto"
+    # Opt-in: add the newest caller camera frame to each caller turn for the
+    # LLM (agent/vision_input.py). Off in production; the simulated caller
+    # stack (scripts/sim-call/) turns it on. The LLM must accept images.
+    agent_vision: bool = False
 
     @property
     def effective_support_stt_model(self) -> str:

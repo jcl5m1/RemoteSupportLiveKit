@@ -37,6 +37,7 @@ from .prompts import compose_instructions, is_direct_address
 from .state import AgentMode, SessionState
 from .support_transcriber import SupportTranscriber
 from .transcript_sink import TranscriptSink
+from .vision_input import VISION_NOTE, CallerCamera
 
 logger = logging.getLogger("support-agent")
 
@@ -48,10 +49,20 @@ server = agents.AgentServer(
 
 
 class SupportAgent(Agent):
-    def __init__(self, state: SessionState, sink: TranscriptSink) -> None:
+    def __init__(
+        self, state: SessionState, sink: TranscriptSink, camera: CallerCamera | None = None
+    ) -> None:
         self._state = state
         self._sink = sink
-        super().__init__(instructions=compose_instructions(state.mode))
+        self._camera = camera
+        super().__init__(instructions=self._with_vision(compose_instructions(state.mode)))
+
+    def _with_vision(self, instructions: str) -> str:
+        return instructions + VISION_NOTE if self._camera is not None else instructions
+
+    async def update_instructions(self, instructions: str) -> None:
+        # Mode changes (main.py, control.py) recompose the prompt; keep the note.
+        await super().update_instructions(self._with_vision(instructions))
 
     async def on_user_turn_completed(self, turn_ctx, new_message) -> None:
         """The direct-address gate (FR-3.5, docs/05 § direct address).
@@ -78,6 +89,8 @@ class SupportAgent(Agent):
             text, wake_phrases=get_agent_settings().wake_phrases
         ):
             raise agents.StopResponse()
+        if self._camera is not None and not self._camera.add_to(new_message):
+            logger.info("vision on, but no caller camera frame for this turn")
 
 
 @server.rtc_session(agent_name="support-agent")
@@ -118,7 +131,8 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         userdata=state,
     )
 
-    agent = SupportAgent(state, sink=sink)
+    camera = CallerCamera(meta["caller_identity"]) if settings.agent_vision else None
+    agent = SupportAgent(state, sink=sink, camera=camera)
     if state.chat_context.messages:
         await agent.update_chat_ctx(state.chat_context)
 
@@ -126,6 +140,9 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     # room.local_participant during start(), which raises "cannot access local
     # participant before connecting" on an unconnected room (every job crashed).
     await ctx.connect()
+    if camera is not None:
+        camera.attach(ctx.room)
+        ctx.add_shutdown_callback(camera.aclose)
     await session.start(
         room=ctx.room,
         agent=agent,
