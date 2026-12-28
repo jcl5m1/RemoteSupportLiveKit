@@ -62,7 +62,21 @@
 				<string>remotesupport</string>
 			</array>
 		</dict>
+		<!-- Google sign-in callback. GOOGLE_REVERSED_CLIENT_ID comes from
+		     Flutter/Firebase.xcconfig (ci_scripts/ci_post_clone.sh). -->
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>google-sign-in</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>$(GOOGLE_REVERSED_CLIENT_ID)</string>
+			</array>
+		</dict>
 	</array>
+	<!-- The app uses only standard encryption (HTTPS, WebRTC DTLS/SRTP):
+	     exempt. TestFlight then does not ask the export question per build. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>This app uses the local network to discover the best LiveKit media relay.</string>
 	<key>UIBackgroundModes</key>

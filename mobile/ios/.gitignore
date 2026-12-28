@@ -32,3 +32,7 @@ Runner/GeneratedPluginRegistrant.*
 !default.mode2v3
 !default.pbxuser
 !default.perspectivev3
+
+# Firebase iOS config, written by ci_scripts/ci_post_clone.sh (#2405)
+Flutter/Firebase.xcconfig
+Runner/GoogleService-Info.plist

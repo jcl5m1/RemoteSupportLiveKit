@@ -1,1 +1,4 @@
+#include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig"
 #include "Generated.xcconfig"
+// Firebase.xcconfig is written by ci_scripts/ci_post_clone.sh (gitignored).
+#include? "Firebase.xcconfig"

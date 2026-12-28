@@ -52,3 +52,7 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  # iOS plugins come from CocoaPods (ios/Podfile). Xcode Cloud does not resolve
+  # Swift packages by itself, so keep Swift Package Manager off (#2405).
+  config:
+    enable-swift-package-manager: false
