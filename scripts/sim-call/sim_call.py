@@ -16,10 +16,12 @@ Modes:
          only, no microphone. Typed chat on topic "chat". Records the chat
          replies that agent participants send to the tester. No chat log is
          sent to the backend.
-  external  An open meeting on the LOCAL stack (no agent dispatch). The tool
-         holds the GPU (heavy slot + worklog lease), writes run.env (room
-         token for an external agent, #2430), waits for that agent, plays
-         the voice clip and records the agent voice. One example per run.
+  external  An open meeting on the LOCAL stack (no agent dispatch). Needs
+         the GPU hold ('hold'). The tool writes run.env (room token for an
+         external agent, #2430) and waits for that agent. --agent-io chat
+         (default): the chat flow; the token cannot publish media. --agent-io
+         voice: the voice clip; the token may publish the microphone. One
+         example per run.
 
 Commands:
   sim_call.py run --mode gemma --manifest FILE [--out DIR]
@@ -242,7 +244,8 @@ def check_mode_guard(mode: str, base_url: str, n_examples: int, *, allow_cloud: 
 EXTERNAL_TOKEN_TTL_LIMIT_S = 15 * 60  # TOKEN_TTL_LIMIT_S of scripts/vision-runner/run.py
 EXTERNAL_IDENTITY_PREFIX = "agent-ext-"  # "agent..." identities count as agents (_is_agent)
 EXTERNAL_DISPLAY_NAME = "External agent"
-EXTERNAL_PUBLISH_SOURCES = ("microphone",)
+EXTERNAL_PUBLISH_SOURCES = ("microphone",)  # --agent-io voice only
+AGENT_IO = ("chat", "voice")
 EXTERNAL_MIN_SETTLE_S = 3.0
 EXTERNAL_DEFAULT_AGENT_WAIT_S = 600.0
 DEFAULT_RUN_ENV_DIR = Path.home() / "rs-sim" / "arnab-run"
@@ -263,9 +266,11 @@ def new_external_identity() -> str:
 
 
 def mint_external_token(api_key: str, api_secret: str, room: str, identity: str,
-                        ttl_s: int = EXTERNAL_TOKEN_TTL_LIMIT_S) -> str:
-    """Join one room. Subscribe, publish data, publish the microphone source.
-    No camera or screen share, no room admin, no metadata update, no kind claim."""
+                        ttl_s: int = EXTERNAL_TOKEN_TTL_LIMIT_S, agent_io: str = "chat") -> str:
+    """Join one room. No room admin, no metadata update, no kind claim.
+    agent_io chat: subscribe and publish data only, no publish (exactly the
+    grants of the vision runner). agent_io voice: also publish the microphone
+    source (no camera or screen share)."""
     from datetime import timedelta
 
     from livekit import api
@@ -276,15 +281,26 @@ def mint_external_token(api_key: str, api_secret: str, room: str, identity: str,
         raise SimError(f"identity must be {EXTERNAL_IDENTITY_PREFIX}<random>")
     if not room.startswith("call_"):
         raise SimError("only open-meeting rooms (call_<code>)")
-    grants = api.VideoGrants(
-        room_join=True,
-        room=room,
-        can_subscribe=True,
-        can_publish=True,
-        can_publish_sources=list(EXTERNAL_PUBLISH_SOURCES),
-        can_publish_data=True,
-        can_update_own_metadata=False,
-    )
+    if agent_io == "chat":
+        grants = api.VideoGrants(
+            room_join=True,
+            room=room,
+            can_publish=False,
+            can_subscribe=True,
+            can_publish_data=True,
+        )
+    elif agent_io == "voice":
+        grants = api.VideoGrants(
+            room_join=True,
+            room=room,
+            can_subscribe=True,
+            can_publish=True,
+            can_publish_sources=list(EXTERNAL_PUBLISH_SOURCES),
+            can_publish_data=True,
+            can_update_own_metadata=False,
+        )
+    else:
+        raise SimError(f"agent_io must be one of {', '.join(AGENT_IO)}")
     return (
         api.AccessToken(api_key, api_secret)
         .with_identity(identity)
@@ -949,6 +965,7 @@ class RunOptions:
     run_env_user: str = DEFAULT_RUN_ENV_USER
     token_ttl_s: int = EXTERNAL_TOKEN_TTL_LIMIT_S
     gpu_hold: bool = True
+    agent_io: str = "chat"
 
 
 def _data_text(d: dict) -> str:
@@ -1004,7 +1021,8 @@ async def external_handover(room, opt: RunOptions, result: dict, now) -> Path:
     identity = new_external_identity()
     session_id = f"run-{uuid.uuid4().hex}"  # open meetings have no backend session
     key, secret = read_stack_secrets()
-    token = mint_external_token(key, secret, result["room"], identity, opt.token_ttl_s)
+    token = mint_external_token(key, secret, result["room"], identity, opt.token_ttl_s,
+                                opt.agent_io)
     env = {"LIVEKIT_URL": result["livekit_url"], "LIVEKIT_TOKEN": token, "RS_ROOM": result["room"],
            "RS_PARTICIPANT_IDENTITY": identity, "RS_TESTER_IDENTITY": result["identity"],
            "RS_SESSION_ID": session_id}
@@ -1113,6 +1131,7 @@ async def run_agent_example(ex: Example, opt: RunOptions) -> dict:
     poller: asyncio.Task | None = None
     try:
         if opt.mode == "external":
+            result["agent_io"] = "voice"
             await join_external(room, backend, opt, result, now)
             await camera.publish(room)
             camera.show(0, now())
@@ -1250,13 +1269,19 @@ async def run_agent_example(ex: Example, opt: RunOptions) -> dict:
 
 
 async def run_chat_example(ex: Example, opt: RunOptions) -> dict:
-    """Mode chat: open meeting as the paired tester, typed chat, camera only."""
+    """Mode chat: open meeting as the paired tester, typed chat, camera only.
+    Mode external with --agent-io chat: the same flow; the agent is the
+    external agent of run.env."""
     from livekit import rtc
 
+    external = opt.mode == "external"
     alias = opt.alias or f"sim-{secrets.token_hex(3)}"
     call = opt.call or f"sim-{secrets.token_hex(4)}"
-    result: dict[str, Any] = {"id": ex.id, "mode": "chat", "base_url": opt.base_url,
+    result: dict[str, Any] = {"id": ex.id, "mode": opt.mode, "base_url": opt.base_url,
                               "call": call, "alias": alias}
+    if external:
+        result["agent_io"] = opt.agent_io
+    run_env: Path | None = None
     backend = Backend(opt.base_url)
     room = rtc.Room()
     camera = Camera(ex.pictures, opt.fps)
@@ -1272,6 +1297,8 @@ async def run_chat_example(ex: Example, opt: RunOptions) -> dict:
         p = packet.participant
         if packet.topic != CHAT_TOPIC or p is None or not _is_agent(p):
             return
+        if external and p.identity != result.get("external_identity"):
+            return
         try:
             text = json.loads(packet.data).get("text")
         except (ValueError, AttributeError):
@@ -1284,20 +1311,28 @@ async def run_chat_example(ex: Example, opt: RunOptions) -> dict:
     try:
         # The open-meeting join of the phone app and web client. We do NOT
         # post /v1/calls/<call>/events, so no chat log goes to the backend.
-        joined = await backend.call("POST", f"/v1/calls/{call}/join",
-                                    body={"display_name": alias})
-        lk = joined["livekit"]
-        result["identity"] = lk["identity"]
-        result["room"] = lk["room_name"]
-        await room.connect(lk["ws_url"], lk["token"])
-        result["t_connected"] = now()
+        if external:
+            await join_external(room, backend, opt, result, now)
+            alias = result["alias"]
+        else:
+            joined = await backend.call("POST", f"/v1/calls/{call}/join",
+                                        body={"display_name": alias})
+            lk = joined["livekit"]
+            result["identity"] = lk["identity"]
+            result["room"] = lk["room_name"]
+            await room.connect(lk["ws_url"], lk["token"])
+            result["t_connected"] = now()
         await camera.publish(room)
         camera.show(0, now())
-        print(f"chat: joined {lk['room_name']} as {lk['identity']} (alias {alias}); "
-              "waiting for an agent participant", flush=True)
-        deadline = time.monotonic() + opt.agent_wait_s
         agents: list[str] = []
-        while time.monotonic() < deadline:
+        if external:
+            run_env = await external_handover(room, opt, result, now)
+            agents = [result["external_identity"]]
+        else:
+            print(f"chat: joined {result['room']} as {result['identity']} (alias {alias}); "
+                  "waiting for an agent participant", flush=True)
+        deadline = time.monotonic() + opt.agent_wait_s
+        while not agents and time.monotonic() < deadline:
             agents = [p.identity for p in room.remote_participants.values() if _is_agent(p)]
             if agents:
                 break
@@ -1336,6 +1371,9 @@ async def run_chat_example(ex: Example, opt: RunOptions) -> dict:
         log.exception("example %s failed", ex.id)
         result["error"] = f"{type(exc).__name__}: {exc}"
     finally:
+        if external:
+            # Our caller leaving ends the run: the external agent gets no new token.
+            result["run_env_removed"] = remove_run_env(run_env) if run_env else None
         await camera.aclose()
         with contextlib.suppress(Exception):
             await room.disconnect()
@@ -1403,7 +1441,7 @@ async def run_batch(examples: list[Example], opt: RunOptions) -> list[dict]:
     for i, ex in enumerate(examples, 1):
         print(f"[{i}/{len(examples)}] {ex.id} ({opt.mode})", flush=True)
         started = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
-        if opt.mode == "chat":
+        if opt.mode == "chat" or (opt.mode == "external" and opt.agent_io == "chat"):
             res = await run_chat_example(ex, opt)
         else:
             res = await run_agent_example(ex, opt)
@@ -1731,6 +1769,9 @@ def build_parser() -> argparse.ArgumentParser:
                           f"{DEFAULT_RUN_ENV_USER})")
     run.add_argument("--token-ttl", type=int, default=EXTERNAL_TOKEN_TTL_LIMIT_S,
                      help=f"mode external: token ttl, at most {EXTERNAL_TOKEN_TTL_LIMIT_S} s")
+    run.add_argument("--agent-io", choices=AGENT_IO, default="chat",
+                     help="mode external: chat (typed chat; the agent token cannot publish "
+                          "media) or voice (voice clip; the agent may publish its microphone)")
     run.add_argument("--no-gpu-hold", action="store_true",
                      help="mode external: do not require 'sim_call.py hold' (local tests only)")
     run.add_argument("--reply-timeout", type=float, default=75.0,
@@ -1809,7 +1850,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.only:
             examples = [e for e in examples if e.id in set(args.only)]
         for ex in examples:
-            validate(ex, args.mode)
+            validate(ex, "chat" if args.mode == "external" and args.agent_io == "chat"
+                     else args.mode)
         base_url = args.base_url or (PROD_BASE_URL if args.mode == "prod" else LOCAL_BASE_URL)
         notice = check_mode_guard(args.mode, base_url, len(examples),
                                   allow_cloud=args.allow_cloud_inference,
@@ -1829,7 +1871,7 @@ def main(argv: list[str] | None = None) -> int:
             agent_wait_s=agent_wait, reply_timeout_s=args.reply_timeout, settle_s=settle,
             write=not args.print_only, run_env_dir=args.run_env_dir,
             run_env_user=args.run_env_user, token_ttl_s=args.token_ttl,
-            gpu_hold=not args.no_gpu_hold,
+            gpu_hold=not args.no_gpu_hold, agent_io=args.agent_io,
         )
         results = asyncio.run(run_batch_signals(examples, opt))
         if args.print_only:

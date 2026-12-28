@@ -227,8 +227,9 @@ def test_run_env_text_refuses_bad_values() -> None:
         sc.run_env_text(env)
 
 
-def test_external_token_grants_and_ttl() -> None:
-    tok = sc.mint_external_token("key", "secret" * 6, "call_sim-ext-1", "agent-ext-0001", 900)
+def test_external_voice_token_grants_and_ttl() -> None:
+    tok = sc.mint_external_token("key", "secret" * 6, "call_sim-ext-1", "agent-ext-0001", 900,
+                                 "voice")
     c = sc.token_claims(tok)
     video = c["video"]
     assert c["sub"] == "agent-ext-0001"
@@ -243,6 +244,38 @@ def test_external_token_grants_and_ttl() -> None:
     assert not c.get("kind")  # no agent kind claim
     s = sc.claims_summary(tok)
     assert s["ttl_s"] == 900 and "sig" not in json.dumps(s)
+
+
+def test_external_chat_token_has_the_vision_runner_grants() -> None:
+    tok = sc.mint_external_token("key", "secret" * 6, "call_sim-ext-1", "agent-ext-0001", 900)
+    c = sc.token_claims(tok)  # default agent_io: chat
+    video = c["video"]
+    assert c["exp"] - c["nbf"] == 900 and video["room"] == "call_sim-ext-1"
+    assert video["roomJoin"] and video["canSubscribe"] and video["canPublishData"]
+    assert video.get("canPublish") is not True
+    assert "canPublishSources" not in video or not video["canPublishSources"]
+    assert not video.get("roomAdmin") and not video.get("canUpdateOwnMetadata")
+    assert not c.get("kind")
+    # The same grants as scripts/vision-runner/run.py mint_token.
+    true_grants = {k for k, v in video.items() if v is True}
+    assert true_grants == {"roomJoin", "canSubscribe", "canPublishData"}
+    with pytest.raises(sc.SimError, match="agent_io"):
+        sc.mint_external_token("k", "s" * 32, "call_x-1", "agent-ext-1", 60, "video")
+
+
+def test_external_chat_grants_equal_the_vision_runner(monkeypatch) -> None:
+    import importlib.util
+
+    path = Path(__file__).resolve().parent.parent / "vision-runner" / "run.py"
+    spec = importlib.util.spec_from_file_location("vision_runner_run", path)
+    vr = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, vr)  # dataclasses need the module
+    spec.loader.exec_module(vr)
+    cfg = vr.ServerConfig("wss://example.invalid", "key", "secret" * 6)
+    theirs = sc.token_claims(vr.mint_token(cfg, "call_x-1", "agent-vision-0001", 900))["video"]
+    ours = sc.token_claims(sc.mint_external_token("key", "secret" * 6, "call_x-1",
+                                                  "agent-ext-0001", 900, "chat"))["video"]
+    assert ours == theirs
 
 
 def test_external_token_refusals() -> None:
@@ -281,14 +314,28 @@ def _no_run(*_a, **_k):
 def test_main_refuses_two_examples_and_short_settle(tmp_path: Path, capsys, monkeypatch) -> None:
     monkeypatch.setattr(sc, "run_batch", _no_run)
     m = _manifest(tmp_path, 2)
-    assert sc.main(["run", "--mode", "external", "--manifest", str(m), "--no-gpu-hold"]) == 2
+    assert sc.main(["run", "--mode", "external", "--agent-io", "voice", "--manifest", str(m),
+                    "--no-gpu-hold"]) == 2
     assert "exactly 1 example" in capsys.readouterr().err
-    assert sc.main(["run", "--mode", "external", "--manifest", str(m), "--only", "e0",
-                    "--no-gpu-hold", "--settle", "2"]) == 2
+    assert sc.main(["run", "--mode", "external", "--agent-io", "voice", "--manifest", str(m),
+                    "--only", "e0", "--no-gpu-hold", "--settle", "2"]) == 2
     assert "at least 3" in capsys.readouterr().err
-    assert sc.main(["run", "--mode", "external", "--manifest", str(m), "--only", "e0",
-                    "--no-gpu-hold", "--token-ttl", "1200"]) == 2
+    assert sc.main(["run", "--mode", "external", "--agent-io", "voice", "--manifest", str(m),
+                    "--only", "e0", "--no-gpu-hold", "--token-ttl", "1200"]) == 2
     assert "token-ttl" in capsys.readouterr().err
+
+
+def test_main_external_needs_chat_or_clip_by_agent_io(tmp_path: Path, capsys,
+                                                       monkeypatch) -> None:
+    monkeypatch.setattr(sc, "run_batch", _no_run)
+    m = _manifest(tmp_path, 1)  # a voice clip, no chat messages
+    assert sc.main(["run", "--mode", "external", "--manifest", str(m), "--no-gpu-hold"]) == 2
+    assert "needs 'chat' messages" in capsys.readouterr().err
+    c = tmp_path / "c.jsonl"
+    c.write_text(json.dumps({"id": "c", "picture": "a.png", "chat": ["hi"]}) + "\n")
+    assert sc.main(["run", "--mode", "external", "--agent-io", "voice", "--manifest", str(c),
+                    "--no-gpu-hold"]) == 2
+    assert "needs a voice clip" in capsys.readouterr().err
 
 
 def test_main_refuses_external_without_hold(tmp_path: Path, capsys, monkeypatch) -> None:
@@ -301,7 +348,7 @@ def test_main_refuses_external_without_hold(tmp_path: Path, capsys, monkeypatch)
     folder = tmp_path / "run"
     folder.mkdir()
     m = _manifest(tmp_path, 1)
-    assert sc.main(["run", "--mode", "external", "--manifest", str(m),
+    assert sc.main(["run", "--mode", "external", "--agent-io", "voice", "--manifest", str(m),
                     "--run-env-dir", str(folder)]) == 2
     err = capsys.readouterr().err
     assert "lease NOT held" in err and "sim_call.py hold" in err
@@ -384,12 +431,22 @@ class _P:
         self.kind = 0
 
 
+class _FakeLocal:
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+
+    async def publish_data(self, payload, **kw) -> None:
+        self.sent.append({"payload": json.loads(payload), **kw})
+
+
 class _FakeRoom:
     agent_joins = True
+    last: _FakeRoom | None = None
 
     def __init__(self, run_env: Path) -> None:
         self.run_env = run_env
-        self.local_participant = None
+        self.local_participant = _FakeLocal()
+        _FakeRoom.last = self
 
     def on(self, _name):
         return lambda f: f
@@ -453,6 +510,7 @@ def _external_setup(tmp_path: Path, monkeypatch, play):
     monkeypatch.setattr(sc, "join_external", join)
     opt = sc.RunOptions(mode="external", base_url=sc.LOCAL_BASE_URL, out=tmp_path / "out",
                         write=False, run_env_dir=folder, gpu_hold=False, settle_s=0.0,
+                        agent_io="voice", hold_s=0.0, reply_timeout_s=0.5,
                         greeting_wait_s=0.0, max_answer_s=0.2, transcript_grace_s=0.0,
                         agent_wait_s=1.0)
     ex = sc.Example(id="e", pictures=[tmp_path / "a.png"], audio=tmp_path / "q.wav")
@@ -495,6 +553,36 @@ def test_external_run_deletes_run_env_when_no_agent_joins(tmp_path: Path, monkey
     res = asyncio.run(sc.run_agent_example(ex, opt))
     assert "did not join" in res["error"]
     assert not res["ok"] and not (folder / "run.env").exists()
+
+
+def test_external_chat_run_sends_chat_to_the_agent_and_deletes_run_env(
+        tmp_path: Path, monkeypatch) -> None:
+    async def play(self, _pcm) -> None:
+        raise AssertionError("chat flow has no microphone")
+
+    folder, opt, ex, _ = _external_setup(tmp_path, monkeypatch, play)
+    opt.agent_io = "chat"
+    ex.chat = ["What do you see?", "And now?"]
+    ex.pictures = [tmp_path / "a.png", tmp_path / "b.png"]
+    seen: dict = {}
+    real = sc.mint_external_token
+
+    def mint(*a):
+        tok = real(*a)
+        seen["video"] = sc.token_claims(tok)["video"]
+        return tok
+
+    monkeypatch.setattr(sc, "mint_external_token", mint)
+    res = asyncio.run(sc.run_chat_example(ex, opt))
+    assert "error" not in res, res.get("error")
+    assert res["mode"] == "external" and res["agent_io"] == "chat"
+    assert seen["video"].get("canPublish") is not True
+    sent = _FakeRoom.last.local_participant.sent
+    assert [m["payload"]["text"] for m in sent] == ex.chat
+    assert all(m["destination_identities"] == [res["external_identity"]] for m in sent)
+    assert all(m["topic"] == sc.CHAT_TOPIC for m in sent)
+    assert not res["ok"]  # the fake agent does not reply
+    assert res["run_env_removed"] is True and not (folder / "run.env").exists()
 
 
 def test_external_handover_refuses_without_hold(tmp_path: Path, monkeypatch) -> None:

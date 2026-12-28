@@ -11,7 +11,7 @@ The tool runs on gx10. Inputs and results stay on gx10.
 | `gemma` | local stack on gx10 | our standard agent: local Whisper STT, local Kokoro TTS, the LLM endpoint of the stack | pictures as camera, voice clip as microphone | agent voice (wav), agent text, timings |
 | `prod` | production `https://remotesupport.lgitech.net/livekit` | the production agent (LiveKit Cloud Inference) | pictures as camera, voice clip as microphone | agent voice (wav), agent text, timings |
 | `chat` | local stack on gx10 | an agent participant that you start (for example the vision participant, or `echo_participant.py`) | pictures as camera, typed chat | chat replies to the tester, timings |
-| `external` | local stack on gx10 | an external agent (the Gemma job of the model team) that joins with the token in `run.env` | pictures as camera, voice clip as microphone | agent voice (wav), agent text streams and chat, timings |
+| `external` | local stack on gx10 | an external agent (the Gemma job of the model team) that joins with the token in `run.env` | `--agent-io chat` (default): pictures as camera, typed chat. `--agent-io voice`: pictures as camera, voice clip as microphone | chat: chat replies to the tester. voice: agent voice (wav), agent text streams and chat. Timings. |
 
 The results of mode `gemma` show the local-model agent. They do not show the production agent. The production agent uses other STT, LLM and TTS models (LiveKit Cloud Inference).
 
@@ -111,7 +111,8 @@ Steps:
 S=scripts/sim-call/sim_call.py
 $PY $S hold                    # 1. hold the GPU (heavy slot and worklog lease)
 $PY $S hold status             #    "slot and lease held" and the lease end (UTC)
-scripts/sim-call/run.sh --mode external --example ~/rs-sim/ex/kettle   # 2. one run
+scripts/sim-call/run.sh --mode external --keep-up \
+    --manifest ~/rs-sim/fixtures/chat_manifest.jsonl --only synthetic-chat   # 2. one run (chat)
 $PY $S hold renew              #    the lease ends after 3 h; renew it if necessary
 $PY $S release                 # 3. after the exit mail of the model team
 ```
@@ -129,19 +130,28 @@ The hold is separate from the caller run. Only `release` ends it. The caller lea
 
 `run --mode external` refuses to write `run.env` when the slot or the lease is not held. It checks before the run and again before it writes the file. `--no-gpu-hold` skips the check. Use it only for local tests with the stand-in agent.
 
+Use `--keep-up` when other services or jobs use the stack. Without it, `run.sh` stops the stack after the run.
+
+#### Agent input and output (`--agent-io`)
+
+| `--agent-io` | Caller | Agent token | The example needs |
+|---|---|---|---|
+| `chat` (default) | the chat flow of mode `chat`: pictures as camera, the `chat` messages on data topic `chat` to the agent, no microphone. The tool records the chat replies of the agent. | no publish: subscribe and data only (the grants of the vision runner) | `chat` messages |
+| `voice` | the voice flow of mode `gemma`: pictures as camera, the voice clip as microphone. The tool records the agent voice. | subscribe, data, and publish of the microphone source only | a voice clip |
+
 #### What the run does
 
 1. It joins a new open meeting as the tester (`POST /v1/calls/<code>/join`). The backend creates the room. Open meetings have no agent dispatch, so no local support agent joins. `run.sh` starts only the core services (Postgres, LiveKit, backend).
-2. It publishes the camera track and a microphone track with silence.
+2. It publishes the camera track. With `--agent-io voice`, it also publishes a microphone track with silence.
 3. It writes `run.env` (see below). It prints the path and the token claims. It does not print the token.
 4. It waits until the external agent (the identity in `run.env`) is in the room: `--agent-wait`, default 600 s in this mode.
 5. It waits `--settle` seconds (default 3; the tool refuses less than 3). The agent subscribes to our tracks in this time.
-6. It waits for the end of a greeting (`--greeting-wait`, 20 s), plays the voice clip and records the answer, as in mode `gemma`.
+6. `--agent-io chat`: for each message, it shows the picture, waits `--settle` seconds, sends the message to the external agent only, and waits for a chat reply (`--reply-timeout`, 75 s), as in mode `chat`. `--agent-io voice`: it waits for the end of a greeting (`--greeting-wait`, 20 s), plays the voice clip and records the answer, as in mode `gemma`.
 7. It leaves the room and deletes `run.env`. Our caller leaving ends the run. The tool also deletes `run.env` on an error, on Ctrl-C (exit 130) and on SIGTERM (exit 143).
 
 The tool runs exactly one example in this mode. It refuses more (use `--only ID` or one `--example`). It refuses to start when `run.env` exists already (another run, or a run that did not end clean).
 
-An example is `ok` when the agent answered by voice after the clip. The agent text is optional. The tool takes it from the `lk.agent.session` events, the `lk.transcription` text streams, or chat data messages of the agent.
+An example is `ok` when each chat message got a reply (`chat`), or when the agent answered by voice after the clip (`voice`; the agent text is optional). The tool takes it from the `lk.agent.session` events, the `lk.transcription` text streams, or chat data messages of the agent.
 
 #### run.env
 
@@ -180,19 +190,19 @@ The file has these lines (`KEY=VALUE`, in this order):
 
 The token follows the rules of `scripts/vision-runner/run.py` (`mint_token`): it is bound to the one room, the ttl is at most 900 s (`--token-ttl`), it has no kind claim, and it sets a display name ("External agent"). The tool refuses an agent wait longer than the ttl. A connected participant stays connected after the ttl.
 
-| Grant | Value | Why |
-|---|---|---|
-| `roomJoin`, `room` | the one room | the agent joins only this room |
-| `canSubscribe` | yes | the agent hears the caller and sees the camera |
-| `canPublishData` | yes | text streams (transcription), agent session events, chat replies |
-| `canPublish` with `canPublishSources: ["microphone"]` | yes, microphone only | the agent answers by voice. The vision runner has no publish (it answers in chat only). The agent cannot publish camera or screen share. |
-| `canUpdateOwnMetadata` | no | as the backend tokens: no client sets its own metadata or attributes |
-| `roomAdmin`, `roomCreate`, `roomList`, `roomRecord` | no | the agent does not manage rooms |
-| kind | none (standard) | our local agent gets kind `agent` from the agent dispatch of the worker framework (livekit-agents asks the server for the job token). An external job has no dispatch. Our tool finds the agent by its identity (`agent...`). The agent framework does not need the kind: the room input of livekit-agents accepts standard and SIP participants, and our caller is standard. |
+| Grant | `chat` | `voice` | Why |
+|---|---|---|---|
+| `roomJoin`, `room` | the one room | the one room | the agent joins only this room |
+| `canSubscribe` | yes | yes | the agent sees the camera (and hears the caller) |
+| `canPublishData` | yes | yes | chat replies; text streams and agent session events |
+| `canPublish` | no | yes, with `canPublishSources: ["microphone"]` | `chat`: the agent answers in chat only; the grants are exactly those of the vision runner (a unit test compares the claims). `voice`: the agent answers by voice; it cannot publish camera or screen share. |
+| `canUpdateOwnMetadata` | no | no | as the backend tokens: no client sets its own metadata or attributes |
+| `roomAdmin`, `roomCreate`, `roomList`, `roomRecord` | no | no | the agent does not manage rooms |
+| kind | none (standard) | none (standard) | our local agent gets kind `agent` from the agent dispatch of the worker framework (livekit-agents asks the server for the job token). An external job has no dispatch. Our tool finds the agent by its identity (`agent...`). The agent framework does not need the kind: the room input of livekit-agents accepts standard and SIP participants, and our caller is standard. |
 
 Note for livekit-agents users: the agent sets its state as the participant attribute `lk.agent.state`. Without `canUpdateOwnMetadata`, the server drops this change and livekit-agents logs an error. Our tool does not use the attribute. The agent session events give the state.
 
-The live test checked the grants with the stand-in: the microphone track was accepted, a camera track was refused (no publish confirmation), and an attribute change was dropped.
+The live test checked the grants with the stand-in. `chat`: a microphone track and a camera track were refused (no publish confirmation). `voice`: the microphone track was accepted, a camera track was refused, and an attribute change was dropped.
 
 #### Network: no public STUN
 
@@ -201,10 +211,14 @@ The local LiveKit server gives the clients no public STUN or TURN server. Withou
 #### Self-test with a stand-in agent
 
 ```bash
-scripts/sim-call/run.sh --mode external --echo --no-gpu-hold --example ~/rs-sim/ex/kettle
+mkdir -m 700 ~/rs-sim/test-run-env                 # not the folder of the real agent
+scripts/sim-call/run.sh --mode external --echo --no-gpu-hold --keep-up \
+    --run-env-dir ~/rs-sim/test-run-env --manifest ~/rs-sim/fixtures/chat_manifest.jsonl
+scripts/sim-call/run.sh --mode external --agent-io voice --echo --no-gpu-hold --keep-up \
+    --run-env-dir ~/rs-sim/test-run-env --example ~/rs-sim/ex/kettle
 ```
 
-`--echo` starts `echo_participant.py --run-env ~/rs-sim/arnab-run/run.env`. The stand-in waits for `run.env`, joins with its token, and answers each caller turn with a 1.5 s tone (microphone) and a chat reply. It tries a camera track and an attribute change, and prints that the server refuses them. It uses no model.
+`--echo` starts `echo_participant.py --run-env <folder>/run.env`. The stand-in waits for `run.env` and joins with its token. If the token cannot publish, it answers each chat message with the main colour of the newest camera frame, and it checks that a microphone track is refused. If the token can publish, it answers each caller turn with a 1.5 s tone (microphone) and a chat reply. It tries a camera track and an attribute change, and prints that the server refuses them. It uses no model. Use a test folder for `--run-env-dir`: the real external agent can watch `~/rs-sim/arnab-run`.
 
 ## Results
 

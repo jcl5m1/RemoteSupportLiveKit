@@ -11,10 +11,13 @@ It uses no model. Run it with the agent venv of the stack:
         --call sim-1234 --max-seconds 300
 
 With --run-env FILE it is a stand-in for an external agent (mode external,
-#2430): it waits for run.env, joins with LIVEKIT_TOKEN of the file, and
-answers each caller turn with a short tone on its microphone track and a
-chat reply. It also tries a camera track and a metadata change, which the
-token must refuse. It never prints the token.
+#2430): it waits for run.env and joins with LIVEKIT_TOKEN of the file. If
+the token cannot publish (--agent-io chat), it answers each chat message of
+the tester in chat only and checks that a microphone track is refused. If
+the token can publish (--agent-io voice), it answers each caller turn with a
+short tone on its microphone track and a chat reply. It also tries a camera
+track and an attribute change, which the token must refuse. It never prints
+the token.
 
     ~/rs-sim/stack/envs/agent/bin/python scripts/sim-call/echo_participant.py \
         --run-env ~/rs-sim/arnab-run/run.env --max-seconds 300
@@ -24,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import contextlib
 import json
 import os
@@ -144,9 +148,27 @@ async def main() -> None:
         await room.disconnect()
 
 
+def token_video_grants(token: str) -> dict:
+    """The video grants of a JWT (payload only, no signature check)."""
+    payload = token.split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))).get("video", {})
+
+
+async def refused(what: str, coro) -> None:
+    """Report whether the server refused an action (it does not confirm a
+    refused publish, so a timeout counts as refused)."""
+    try:
+        await asyncio.wait_for(coro, 10)
+        print(f"stand-in: {what}: ALLOWED (unexpected)", flush=True)
+    except Exception as exc:  # noqa: BLE001 - we only report the refusal
+        print(f"stand-in: {what}: refused ({type(exc).__name__})", flush=True)
+
+
 async def run_external(args) -> None:
-    """Stand-in for the external agent: join with the token of run.env and
-    answer each caller turn with a tone (publish audio) and a chat reply."""
+    """Stand-in for the external agent: join with the token of run.env.
+    A token that can publish (--agent-io voice): answer each caller turn with
+    a tone on the microphone and a chat reply. A token that cannot publish
+    (--agent-io chat): answer each chat message of the tester in chat only."""
     import numpy as np
     from livekit import rtc
 
@@ -160,9 +182,13 @@ async def run_external(args) -> None:
     print(f"stand-in: read {args.run_env}: keys {sorted(env)}", flush=True)
     if not env["LIVEKIT_URL"].startswith("ws://127.0.0.1:"):
         raise SystemExit("stand-in: local stack only")
+    voice_io = token_video_grants(env["LIVEKIT_TOKEN"]).get("canPublish") is True
+    print(f"stand-in: the token {'can' if voice_io else 'cannot'} publish media: "
+          f"answers in {'voice and chat' if voice_io else 'chat only'}", flush=True)
     room = rtc.Room()
     tester = env["RS_TESTER_IDENTITY"]
     voice = {"last": None, "since": None, "answered": True}
+    latest: dict = {}
     tasks: set[asyncio.Task] = set()
 
     async def read_audio(track) -> None:
@@ -175,29 +201,59 @@ async def run_external(args) -> None:
                 voice["last"] = now
                 voice["answered"] = False
 
+    async def read_video(track) -> None:
+        async for ev in rtc.VideoStream(track):
+            latest["frame"] = ev.frame
+
+    async def say(text: str) -> None:
+        await room.local_participant.publish_data(
+            json.dumps({"text": text, "ts": int(time.time() * 1000)}),
+            reliable=True, topic=CHAT_TOPIC, destination_identities=[tester])
+        print(f"stand-in: replied: {text}", flush=True)
+
     @room.on("track_subscribed")
     def _on_track(track, _pub, participant) -> None:
-        if track.kind == rtc.TrackKind.KIND_AUDIO and participant.identity == tester:
-            t = asyncio.create_task(read_audio(track))
-            tasks.add(t)
+        if participant.identity != tester:
+            return
+        if track.kind == rtc.TrackKind.KIND_AUDIO:
+            tasks.add(asyncio.create_task(read_audio(track)))
+        elif track.kind == rtc.TrackKind.KIND_VIDEO:
+            tasks.add(asyncio.create_task(read_video(track)))
+
+    @room.on("data_received")
+    def _on_data(packet) -> None:
+        if voice_io or packet.topic != CHAT_TOPIC or packet.participant is None:
+            return
+        if packet.participant.identity != tester:
+            return
+        try:
+            question = json.loads(packet.data).get("text", "")
+        except ValueError:
+            return
+
+        async def reply() -> None:
+            await asyncio.sleep(1.0)  # let a few new frames arrive
+            frame = latest.get("frame")
+            seen = describe(frame) if frame is not None else "no camera frame"
+            await say(f"stand-in: {question!r}; I see a {seen}")
+
+        tasks.add(asyncio.create_task(reply()))
 
     await room.connect(env["LIVEKIT_URL"], env["LIVEKIT_TOKEN"])
     print(f"stand-in: {env['RS_PARTICIPANT_IDENTITY']} in {env['RS_ROOM']} "
           f"(tester {tester}, session {env['RS_SESSION_ID']})", flush=True)
     source = rtc.AudioSource(sr, 1)
-    track = rtc.LocalAudioTrack.create_audio_track("agent-voice", source)
-    await room.local_participant.publish_track(
-        track, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE))
-    print("stand-in: microphone track published (allowed)", flush=True)
-    # The token must refuse these. The server does not confirm a refused
-    # camera publish (timeout); it drops a refused attribute change.
-    try:
-        await asyncio.wait_for(room.local_participant.publish_track(
-            rtc.LocalVideoTrack.create_video_track("cam", rtc.VideoSource(64, 64)),
-            rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_CAMERA)), 10)
-        print("stand-in: camera track: ALLOWED (unexpected)", flush=True)
-    except Exception as exc:  # noqa: BLE001 - we only report the refusal
-        print(f"stand-in: camera track: refused ({type(exc).__name__})", flush=True)
+    mic = rtc.LocalAudioTrack.create_audio_track("agent-voice", source)
+    mic_options = rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)
+    if voice_io:
+        await room.local_participant.publish_track(mic, mic_options)
+        print("stand-in: microphone track published (allowed)", flush=True)
+    else:
+        await refused("microphone track", room.local_participant.publish_track(mic, mic_options))
+    # The token must refuse these. The server drops a refused attribute change.
+    await refused("camera track", room.local_participant.publish_track(
+        rtc.LocalVideoTrack.create_video_track("cam", rtc.VideoSource(64, 64)),
+        rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_CAMERA)))
     with contextlib.suppress(Exception):
         await asyncio.wait_for(room.local_participant.set_attributes({"x": "1"}), 5)
     await asyncio.sleep(2)
@@ -207,22 +263,24 @@ async def run_external(args) -> None:
     n = sr // 100
     silence = np.zeros(n, np.int16)
     tone = (8000 * np.sin(2 * np.pi * 440 * np.arange(int(1.5 * sr)) / sr)).astype(np.int16)
+    seen_tester = False
     try:
         while time.monotonic() < deadline:
-            if tester not in room.remote_participants and voice["since"] is not None:
+            present = tester in room.remote_participants
+            seen_tester = seen_tester or present
+            if seen_tester and not present:
                 print("stand-in: the tester left; the run ends", flush=True)
                 break
+            if not voice_io:
+                await asyncio.sleep(0.2)
+                continue
             quiet = voice["last"] is not None and time.monotonic() - voice["last"] > 1.2
             if quiet and not voice["answered"]:
                 heard = voice["last"] - voice["since"]
                 voice.update(answered=True, since=None)
                 for i in range(0, tone.size, n):
                     await source.capture_frame(rtc.AudioFrame(tone[i:i + n].tobytes(), sr, 1, n))
-                text = f"stand-in: I heard {heard:.1f} s of voice and answered with a tone"
-                await room.local_participant.publish_data(
-                    json.dumps({"text": text, "ts": int(time.time() * 1000)}),
-                    reliable=True, topic=CHAT_TOPIC, destination_identities=[tester])
-                print(text, flush=True)
+                await say(f"stand-in: I heard {heard:.1f} s of voice and answered with a tone")
             else:
                 await source.capture_frame(rtc.AudioFrame(silence.tobytes(), sr, 1, n))
     finally:
