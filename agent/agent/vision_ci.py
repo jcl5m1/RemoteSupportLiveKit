@@ -1,0 +1,440 @@
+"""Opt-in typed vision participant using one pre-issued room token."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import os
+import re
+import signal
+import socket
+import sys
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx
+from livekit import rtc
+
+from . import vision_core as core
+from .vision_client import ModelClient
+from .vision_pair import ROOM_LIMIT_S, PairedCall
+
+logger = logging.getLogger(core.AGENT_NAME)
+ROOM_TOKEN_LIMIT_S = 15 * 60
+MODEL_WARMUP_LIMIT_S = 8 * 60
+INFERENCE_LIMIT_S = 25.0
+CAMERA_STALL_S = 2.0
+SID = re.compile(r"PA_[A-Za-z0-9]{1,64}\Z")
+JWT = re.compile(r"[A-Za-z0-9_-]+\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+\Z")
+REQUIRED = (
+    "LIVEKIT_URL",
+    "LIVEKIT_TOKEN",
+    "RS_ROOM",
+    "RS_PARTICIPANT_IDENTITY",
+    "RS_TESTER_IDENTITY",
+    "RS_SESSION_ID",
+    "MODEL_DIR",
+)
+# The managed room server validates token signatures. This is an independent
+# local refusal check: never transmit a token apparently granting wider access.
+ROOM_PERMISSIONS = {
+    "roomJoin": True,
+    "canPublish": False,
+    "canSubscribe": True,
+    "canPublishData": True,
+}
+DISABLED_VIDEO = {
+    "agent",
+    "roomAdmin",
+    "roomList",
+    "roomCreate",
+    "roomRecord",
+    "ingressAdmin",
+    "canManageAgentSession",
+    "canSubscribeMetrics",
+    "canUpdateOwnMetadata",
+    "hidden",
+    "recorder",
+}
+CLAIMS = {
+    "sub",
+    "exp",
+    "iss",
+    "nbf",
+    "iat",
+    "jti",
+    "aud",
+    "video",
+    "name",
+    "metadata",
+    "attributes",
+}
+
+
+class Refused(ValueError):
+    """Sanitized configuration or lifecycle refusal."""
+
+
+def exact_label(value: str) -> bool:
+    return 0 < len(value) <= 255 and value.isprintable() and value == value.strip()
+
+
+def signal_url(value: str) -> str:
+    if not exact_label(value) or any(c.isspace() for c in value):
+        raise Refused("invalid signaling URL")
+    parsed = urlsplit(value)
+    if (
+        parsed.scheme not in {"ws", "wss"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in {"", "/"}
+        or "?" in value
+        or "#" in value
+        or "\\" in value
+        or parsed.port == 0
+    ):
+        raise Refused("invalid signaling URL")
+    if parsed.scheme == "ws":
+        return core.loopback_url(value, {"ws"})
+    return value.rstrip("/")
+
+
+def unique_object(pairs):
+    result = dict(pairs)
+    if len(pairs) != len(result):
+        raise ValueError("duplicate token claim")
+    return result
+
+
+def token_expiry(token: str, room: str, identity: str, now: float) -> int:
+    match = JWT.fullmatch(token) if len(token) <= 8192 else None
+    if not match:
+        raise Refused("invalid room token")
+    payload = match[1]
+    try:
+        claims = json.loads(
+            base64.b64decode(payload + "=" * (-len(payload) % 4), altchars=b"-_", validate=True),
+            object_pairs_hook=unique_object,
+        )
+    except (ValueError, RecursionError):
+        raise Refused("invalid room token") from None
+    if not isinstance(claims, dict) or claims.keys() - CLAIMS or claims.get("sub") != identity:
+        raise Refused("unexpected room token claims")
+    exp = claims.get("exp")
+    if type(exp) is not int or not now < exp <= now + ROOM_TOKEN_LIMIT_S:
+        raise Refused("expected an unexpired short-lived room token")
+    video = claims.get("video")
+    if (
+        not isinstance(video, dict)
+        or video.get("room") != room
+        or any(video.get(k) is not value for k, value in ROOM_PERMISSIONS.items())
+        or any(video.get(k, False) is not False for k in DISABLED_VIDEO)
+        or video.get("canPublishSources", []) != []
+        or video.keys() - (ROOM_PERMISSIONS.keys() | DISABLED_VIDEO | {"room", "canPublishSources"})
+    ):
+        raise Refused("unexpected room permissions")
+    return exp
+
+
+@dataclass(frozen=True)
+class Settings:
+    url: str
+    token: str = field(repr=False)
+    room: str
+    identity: str
+    tester: str
+    session_id: str = field(repr=False)
+    model_dir: Path
+    expires_at: int
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> Settings:
+        url, token, room, identity, tester, session_id, model = (
+            env.get(name, "") for name in REQUIRED
+        )
+        if not all(exact_label(value) for value in (room, identity, tester, session_id)):
+            raise Refused("missing or invalid room/session settings")
+        # Agent prefix is used by the call UI when the last human hangs up.
+        if not identity.startswith("agent") or tester.startswith("agent"):
+            raise Refused("expected distinct agent and tester identities")
+        parsed_url = signal_url(url)
+        model_dir = Path(model)
+        if not model_dir.is_absolute() or not model_dir.is_dir():
+            raise Refused("MODEL_DIR must be an absolute local directory")
+        expires = token_expiry(token, room, identity, time.time())
+        return cls(parsed_url, token, room, identity, tester, session_id, model_dir, expires)
+
+
+@dataclass
+class IdentityPin:
+    identity: str
+    sid: str | None = None
+
+    def observe(self, participant: rtc.RemoteParticipant) -> bool:
+        if (
+            participant.identity != self.identity
+            or participant.kind != rtc.ParticipantKind.PARTICIPANT_KIND_STANDARD
+            or not SID.fullmatch(participant.sid)
+        ):
+            return False
+        if self.sid is None:
+            self.sid = participant.sid
+        return self.matches(participant)
+
+    def matches(self, participant: rtc.RemoteParticipant) -> bool:
+        return self.sid is not None and (participant.identity, participant.sid) == (
+            self.identity,
+            self.sid,
+        )
+
+
+class ScopedCall(PairedCall):
+    def __init__(self, room, settings, infer):
+        self.pin = IdentityPin(settings.tester)
+        super().__init__(
+            room,
+            self.pin,
+            infer,
+            inference_timeout_s=INFERENCE_LIMIT_S,
+            camera_stall_s=CAMERA_STALL_S,
+        )
+        self.expected_room = settings.room
+        self.expected_self = settings.identity
+        self.self_sid = None
+        self.camera_sid = None
+
+    def location_matches(self) -> bool:
+        if self.room.connection_state != rtc.ConnectionState.CONN_CONNECTED:
+            return False
+        local = self.room.local_participant
+        return (
+            local.identity == self.expected_self
+            and local.sid == self.self_sid
+            and self.room.name == self.expected_room
+        )
+
+    def activate(self) -> bool:
+        if self.ended.is_set() or self.self_sid is not None:
+            return False
+        if self.room.connection_state != rtc.ConnectionState.CONN_CONNECTED:
+            self.stop("room_scope_mismatch")
+            return False
+        self.self_sid = self.room.local_participant.sid
+        if not SID.fullmatch(self.self_sid) or not self.location_matches():
+            self.stop("room_scope_mismatch")
+            return False
+        self.refresh()
+        return not self.ended.is_set()
+
+    def refresh(self, *_) -> None:
+        # Callbacks are armed before connecting, but don't subscribe before
+        # the actual room and local participant have been verified.
+        if self.self_sid is None or self.ended.is_set():
+            return
+        if not self.location_matches():
+            self.stop("room_scope_changed")
+            return
+        if (
+            self.ring
+            and self.ring.frames
+            and time.monotonic() - self.ring.frames[-1][0] > (CAMERA_STALL_S + core.SAMPLE_PERIOD)
+        ):
+            self.stop("camera_stream_stalled")
+            return
+        others = list(self.room.remote_participants.values())
+        if others:
+            if len(others) != 1 or not self.pin.observe(others[0]):
+                self.stop("unexpected_participant")
+                return
+            cameras = [
+                pub
+                for pub in others[0].track_publications.values()
+                if pub.source == rtc.TrackSource.SOURCE_CAMERA
+            ]
+            if len(cameras) == 1:
+                camera = cameras[0]
+                if (
+                    not camera.sid
+                    or camera.muted
+                    or camera.kind != rtc.TrackKind.KIND_VIDEO
+                    or (self.camera_sid is not None and self.camera_sid != camera.sid)
+                ):
+                    self.stop("camera_changed")
+                    return
+                self.camera_sid = camera.sid
+        super().refresh()
+
+    def on_subscribed(self, track, publication, participant) -> None:
+        if self.ended.is_set() or publication is not self.selected:
+            return
+        if not self.location_matches() or track.kind != rtc.TrackKind.KIND_VIDEO:
+            self.stop("camera_changed")
+            return
+        super().on_subscribed(track, publication, participant)
+
+
+def model_env() -> dict[str, str]:
+    # Deliberately not a filtered copy of os.environ. No room inputs, token,
+    # proxy, cloud credentials or provider configuration reach the model child.
+    return {
+        "PATH": os.defpath,
+        "HOME": "/tmp",
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HUB_DISABLE_TELEMETRY": "1",
+        "TOKENIZERS_PARALLELISM": "false",
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+
+
+async def start_model(model_dir: Path, module: str) -> tuple[asyncio.subprocess.Process, str]:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        fd = listener.fileno()
+        child = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-B",
+            "-m",
+            module,
+            "--listen-fd",
+            str(fd),
+            "--model-dir",
+            str(model_dir),
+            env=model_env(),
+            pass_fds=(fd,),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+    return child, f"http://127.0.0.1:{port}"
+
+
+async def wait_ready(http: httpx.AsyncClient, url: str, child, expires_at: int) -> None:
+    until = min(MODEL_WARMUP_LIMIT_S, expires_at - time.time())
+    try:
+        async with asyncio.timeout(until):
+            while child.returncode is None:
+                try:
+                    answer = await http.get(f"{url}/health", timeout=1.0)
+                    if answer.status_code == 200 and answer.json() == {"ready": True}:
+                        return
+                except (httpx.HTTPError, ValueError):
+                    pass
+                await asyncio.sleep(0.25)
+    except TimeoutError:
+        raise Refused("model warmup or token expired") from None
+    raise Refused("local model exited during startup")
+
+
+async def stop_model(child) -> None:
+    if child.returncode is None:
+        try:
+            child.terminate()
+        except ProcessLookupError:
+            pass
+        try:
+            await asyncio.wait_for(child.wait(), 3)
+        except TimeoutError:
+            try:
+                child.kill()
+            except ProcessLookupError:
+                pass
+    await child.wait()
+
+
+async def join(settings: Settings, infer, child, *, room_factory=rtc.Room) -> None:
+    room = room_factory()
+    pair = ScopedCall(room, settings, infer)
+    pair.attach()
+    tasks = []
+    try:
+        if settings.expires_at <= time.time() or child.returncode is not None:
+            raise Refused("model or room token unavailable")
+        async with asyncio.timeout(min(15, settings.expires_at - time.time())):
+            await room.connect(
+                settings.url, settings.token, options=rtc.RoomOptions(auto_subscribe=False)
+            )
+        if settings.expires_at <= time.time() or child.returncode is not None:
+            raise Refused("model or room token unavailable")
+        if not pair.activate():
+            raise Refused("room or participant did not match pairing")
+        logger.info("room_joined")
+        tasks = [
+            asyncio.create_task(
+                pair.wait(room_s=min(ROOM_LIMIT_S, settings.expires_at - time.time()))
+            ),
+            asyncio.create_task(child.wait()),
+        ]
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        if tasks[1] in done:
+            pair.stop("model_exited")
+            raise Refused("local model exited")
+        tasks[0].result()
+    finally:
+        pair.stop("room_exit")
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            async with asyncio.timeout(5):
+                await room.disconnect()
+        finally:
+            await pair.close()
+
+
+async def run(settings: Settings, *, model_module: str = "agent.vision_ci_model") -> None:
+    child, url = await start_model(settings.model_dir, model_module)
+    try:
+        async with httpx.AsyncClient(trust_env=False, follow_redirects=False) as http:
+            await wait_ready(http, url, child, settings.expires_at)
+            logger.info("model_warmup_complete")
+            await join(settings, ModelClient(http, url, INFERENCE_LIMIT_S).answer, child)
+    finally:
+        await stop_model(child)
+
+
+async def run_interruptible(settings: Settings) -> None:
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    loop.add_signal_handler(signal.SIGTERM, task.cancel)
+    try:
+        await run(settings)
+    finally:
+        loop.remove_signal_handler(signal.SIGTERM)
+
+
+def main() -> int:
+    os.umask(0o077)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    for name in ("livekit", "httpx", "httpcore"):
+        logging.getLogger(name).handlers = [logging.NullHandler()]
+        logging.getLogger(name).propagate = False
+    # Don't forward the launch environment to any child or print it in errors.
+    token = os.environ.pop("LIVEKIT_TOKEN", "")
+    try:
+        if len(sys.argv) != 1:
+            raise Refused("the token launcher takes no arguments")
+        env = {name: os.environ.get(name, "") for name in REQUIRED if name != "LIVEKIT_TOKEN"}
+        settings = Settings.from_env(env | {"LIVEKIT_TOKEN": token})
+        asyncio.run(run_interruptible(settings))
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        return 130
+    except Refused as exc:
+        logger.error("startup_or_session_refused: %s", exc)
+        return 1
+    except Exception as exc:  # noqa: BLE001 — SDK and runtime errors may contain secrets.
+        logger.error("startup_or_session_failed type=%s", type(exc).__name__)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

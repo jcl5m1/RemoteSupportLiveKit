@@ -1,0 +1,9 @@
+FROM python:3.13.15-slim-bookworm
+
+WORKDIR /opt/vision-ci
+COPY requirements.vision-ci.txt ./
+RUN python -m pip install --no-cache-dir -r requirements.vision-ci.txt
+COPY agent/__init__.py agent/vision_ci.py agent/vision_ci_model.py agent/vision_client.py agent/vision_core.py agent/vision_model.py agent/vision_pair.py ./agent/
+
+USER 65532:65532
+ENTRYPOINT ["python", "-B", "-u", "-m", "agent.vision_ci"]

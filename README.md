@@ -222,6 +222,16 @@ The recording test is skipped when `BACKEND_URL` is `localhost` because LiveKit
 Cloud cannot deliver webhooks to a local URL. Run it against the deployed backend
 to verify egress end-to-end.
 
+### Typed vision demo
+
+The optional vision participant pairs with one tester and answers typed
+questions about their camera using a local Gemma model. It does not run as a
+support/translation worker or call LiveKit Inference. See the
+[standalone container with a single-room token](agent/README.vision-ci.md)
+or the [local development and browser smoke instructions](agent/README.vision.md).
+Use synthetic scenes only: the host application may log typed messages even
+when recording is off.
+
 ### Validate environment / configuration
 
 ```bash
