@@ -172,6 +172,102 @@ async def test_checks_join_result_before_subscription(tmp_path, bad):
     infer.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("scenario", "reason", "confirmed"),
+    [
+        ("leave_first", "participant_left", True),
+        ("unsubscribe_first", "camera_unsubscribed", True),
+        ("unpublish_first", "camera_unpublished", True),
+        ("stream_end_first", "camera_stream_ended", True),
+        ("unsubscribe_only", "camera_unsubscribed", False),
+        ("wrong_sid", "camera_unsubscribed", False),
+        ("reconnect", "camera_unsubscribed", False),
+        ("replacement", "camera_unsubscribed", False),
+        ("mute_then_leave", "camera_changed", False),
+        ("roster_empty_without_event", "participant_left", False),
+        ("room_limit", "camera_unsubscribed", False),
+    ],
+)
+async def test_join_hangup_requires_confirmed_pinned_departure(
+    tmp_path, monkeypatch, caplog, scenario, reason, confirmed
+):
+    caplog.set_level("INFO", logger=core.AGENT_NAME)
+    cam = camera()
+    tester = peer(camera=cam)
+    room = Room(guest=tester)
+    settings = ci.Settings.from_env(inputs(tmp_path))
+    loop = asyncio.get_running_loop()
+    handles = []
+
+    def leave(participant=tester):
+        room.remote_participants.clear()  # SDK removes the peer before emitting the event.
+        room.handlers["participant_disconnected"](participant)
+
+    class EmptyStream:
+        aclose = AsyncMock()
+
+        async def __aiter__(self):
+            for frame in ():
+                yield frame
+
+    def emit_events():
+        if scenario == "leave_first":
+            leave()
+            return
+        if scenario == "roster_empty_without_event":
+            room.remote_participants.clear()
+            room.handlers["track_unpublished"]()
+            return
+        if scenario == "unpublish_first":
+            tester.track_publications.clear()
+            room.handlers["track_unpublished"]()
+        elif scenario == "stream_end_first":
+            cam.subscribed = True
+            cam.track = NS(kind=rtc.TrackKind.KIND_VIDEO)
+            room.handlers["track_subscribed"](cam.track, cam, tester)
+        elif scenario == "mute_then_leave":
+            cam.muted = True
+            room.handlers["track_muted"]()
+            leave()
+            return
+        else:
+            room.handlers["track_unsubscribed"](None, cam, tester)
+        if scenario == "wrong_sid":
+            leave(peer(sid="PA_Replacement"))
+        elif scenario == "reconnect":
+            room.handlers["reconnecting"]()
+            leave()
+        elif scenario == "replacement":
+            other = peer(sid="PA_Replacement")
+            room.remote_participants = {other.identity: other}
+            room.handlers["participant_connected"]()
+            leave()
+        elif scenario in {"unsubscribe_first", "unpublish_first", "stream_end_first", "room_limit"}:
+            handles.append(loop.call_later(0.2 if scenario == "room_limit" else 0.01, leave))
+
+    cam.set_subscribed.side_effect = lambda _: loop.call_soon(emit_events)
+    if scenario == "stream_end_first":
+        monkeypatch.setattr(rtc.VideoStream, "from_track", lambda **_: EmptyStream())
+    if scenario in {"unsubscribe_only", "roster_empty_without_event"}:
+        monkeypatch.setattr(ci, "HANGUP_GRACE_S", 0.03)
+    if scenario == "room_limit":
+        monkeypatch.setattr(ci, "ROOM_LIMIT_S", 0.03)
+    infer = AsyncMock()
+    try:
+        if confirmed:
+            await ci.join(settings, infer, Child(), room_factory=lambda: room)
+        else:
+            with pytest.raises(ci.Refused, match="^tester departure not confirmed$"):
+                await ci.join(settings, infer, Child(), room_factory=lambda: room)
+    finally:
+        for handle in handles:
+            handle.cancel()
+    assert f"pair_closed reason={reason}" in caplog.messages
+    assert ("tester_departure_confirmed" in caplog.messages) is confirmed
+    assert room.calls[-1] == "disconnect"
+    infer.assert_not_called()
+
+
 async def test_join_refuses_original_token_if_expired_after_warmup(tmp_path, monkeypatch):
     settings = ci.Settings.from_env(inputs(tmp_path))
     monkeypatch.setattr(ci.time, "time", lambda: settings.expires_at + 0.1)

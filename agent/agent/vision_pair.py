@@ -61,6 +61,7 @@ class PairedCall:
         self.stream_task: asyncio.Task[None] | None = None
         self.ended = asyncio.Event()
         self.ready_or_ended = asyncio.Event()
+        self.close_reason: str | None = None
         self.conversation = core.Conversation(
             infer, self.publish, inference_timeout_s=inference_timeout_s
         )
@@ -74,7 +75,7 @@ class PairedCall:
             "track_unmuted",
         ):
             self.room.on(event, self.refresh)
-        self.room.on("participant_disconnected", lambda *_: self.stop("participant_left"))
+        self.room.on("participant_disconnected", self.on_participant_disconnected)
         self.room.on("track_subscribed", self.on_subscribed)
         self.room.on("track_unsubscribed", self.on_unsubscribed)
         self.room.on("reconnecting", lambda *_: self.stop("rtc_reconnect"))
@@ -82,9 +83,13 @@ class PairedCall:
         self.room.on("disconnected", lambda *_: self.stop("room_disconnected"))
         self.room.on("data_received", self.on_data)
 
+    def on_participant_disconnected(self, *_) -> None:
+        self.stop("participant_left")
+
     def stop(self, reason: str) -> None:
         if self.ended.is_set():
             return
+        self.close_reason = reason
         # Invalidate synchronously during the RTC callback, before yielding to any
         # pending answer. The main task disconnects even if HTTP is still unwinding.
         self.ended.set()

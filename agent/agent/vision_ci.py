@@ -13,7 +13,7 @@ import socket
 import sys
 import time
 from collections.abc import Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -31,6 +31,16 @@ ROOM_TOKEN_LIMIT_S = 15 * 60
 MODEL_WARMUP_LIMIT_S = 8 * 60
 INFERENCE_LIMIT_S = 45.0
 CAMERA_STALL_S = 2.0
+HANGUP_GRACE_S = 3.0
+# These stop the call immediately; only the accounting of its exit may wait.
+HANGUP_PRELUDES = frozenset(
+    {
+        "camera_unpublished",
+        "camera_unsubscribed",
+        "camera_stream_ended",
+        "participant_left",
+    }
+)
 DIAGNOSTIC_LINE_BYTES = 128
 DIAGNOSTIC_READ_BYTES = 4096
 DIAGNOSTIC_FLUSH_S = 0.5
@@ -214,6 +224,27 @@ class ScopedCall(PairedCall):
         self.expected_self = settings.identity
         self.self_sid = None
         self.camera_sid = None
+        self.tester_departed = False
+        self.departure_resolved = asyncio.Event()
+
+    def stop(self, reason: str) -> None:
+        if reason not in HANGUP_PRELUDES:
+            self.departure_resolved.set()
+        super().stop(reason)
+
+    def on_participant_disconnected(self, participant=None) -> None:
+        if (
+            not self.departure_resolved.is_set()
+            and participant is not None
+            and self.pin.matches(participant)
+            and self.location_matches()
+            and not self.room.remote_participants  # SDK removes the departing peer before the callback.
+        ):
+            self.tester_departed = True
+            self.departure_resolved.set()
+            self.stop("participant_left")
+        else:
+            self.stop("unexpected_participant")
 
     def location_matches(self) -> bool:
         if self.room.connection_state != rtc.ConnectionState.CONN_CONNECTED:
@@ -241,7 +272,16 @@ class ScopedCall(PairedCall):
     def refresh(self, *_) -> None:
         # Callbacks are armed before connecting, but don't subscribe before
         # the actual room and local participant have been verified.
-        if self.self_sid is None or self.ended.is_set():
+        if self.self_sid is None:
+            return
+        if self.ended.is_set():
+            # A replacement or room change during the grace window cannot
+            # turn an earlier camera failure into a confirmed hang-up.
+            if not self.departure_resolved.is_set() and (
+                not self.location_matches()
+                or any(not self.pin.matches(p) for p in self.room.remote_participants.values())
+            ):
+                self.stop("room_scope_changed")
             return
         if not self.location_matches():
             self.stop("room_scope_changed")
@@ -263,6 +303,9 @@ class ScopedCall(PairedCall):
                 for pub in others[0].track_publications.values()
                 if pub.source == rtc.TrackSource.SOURCE_CAMERA
             ]
+            if self.selected is not None and not cameras:
+                self.stop("camera_unpublished")
+                return
             if len(cameras) == 1:
                 camera = cameras[0]
                 if (
@@ -432,10 +475,10 @@ async def join(settings: Settings, infer, child, *, room_factory=rtc.Room) -> No
         if not pair.activate():
             raise Refused("room or participant did not match pairing")
         logger.info("room_joined")
+        room_s = min(ROOM_LIMIT_S, settings.expires_at - time.time())
+        room_deadline = time.monotonic() + room_s
         tasks = [
-            asyncio.create_task(
-                pair.wait(room_s=min(ROOM_LIMIT_S, settings.expires_at - time.time()))
-            ),
+            asyncio.create_task(pair.wait(room_s=room_s)),
             asyncio.create_task(child.wait()),
         ]
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -443,6 +486,25 @@ async def join(settings: Settings, infer, child, *, room_factory=rtc.Room) -> No
             pair.stop("model_exited")
             raise Refused("local model exited")
         tasks[0].result()
+        if pair.close_reason in HANGUP_PRELUDES and not pair.departure_resolved.is_set():
+            # SDK media teardown can arrive before the pinned tester's departure.
+            # stop() already invalidated chat, frames and any pending answer.
+            remaining = min(
+                HANGUP_GRACE_S, room_deadline - time.monotonic(), settings.expires_at - time.time()
+            )
+            if remaining > 0:
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(remaining):
+                        await pair.departure_resolved.wait()
+        if (
+            not pair.tester_departed
+            or child.returncode is not None
+            or tasks[1].done()
+            or time.monotonic() >= room_deadline
+            or settings.expires_at <= time.time()
+        ):
+            raise Refused("tester departure not confirmed")
+        logger.info("tester_departure_confirmed")
     finally:
         pair.stop("room_exit")
         for task in tasks:
