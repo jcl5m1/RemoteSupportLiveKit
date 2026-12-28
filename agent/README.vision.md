@@ -1,5 +1,7 @@
 # Typed vision demo
 
+These are development entrypoints. **Do not use keyed mode or supply API keys for the hosted phone test.** Use the [isolated participant with a single-room token](README.vision-ci.md) instead.
+
 `agent-vision-demo` is an opt-in participant for **one named open call and one explicitly paired tester**. It is not a support or translation worker, does not auto-dispatch, and never calls LiveKit Inference or publishes audio/video. This is a team demo, not a caller-facing or evaluated system. For the separate pre-issued-token container, see [the standalone launcher](README.vision-ci.md).
 
 The agent accepts only the paired browser session's chat, uses only its one unmuted camera, and sends replies only to that tester. It samples the newest frame at or before each of 0, 1, 2, 3, 4 and 5 seconds after chat arrival, with up to 0.5 s of backoff. It uses all six stills and up to four successful exchanges from that pairing. No missing frame is replaced with a later one. While an answer is pending, wait before typing again. Move the selected camera to change the view; switching or muting the camera ends the pairing.

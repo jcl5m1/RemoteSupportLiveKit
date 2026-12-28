@@ -73,12 +73,20 @@ async def exercise(base, port, key, secret):
     ready = asyncio.Event()
     replies = asyncio.Queue()
     order = []
+    diagnostics = []
 
     class Events(logging.Handler):
         def emit(self, record):
-            if record.getMessage() in ("model_warmup_complete", "room_joined", "camera_ready"):
-                order.append(record.getMessage())
-                if order[-1] == "camera_ready":
+            message = record.getMessage()
+            assert "synthetic-stderr-must-not-escape" not in message
+            if message.startswith("model_runtime "):
+                diagnostics.append(message)
+            if message.startswith("model_warmup_complete token_remaining_s="):
+                assert 0 < int(message.split("=", 1)[1]) <= 180
+                message = "model_warmup_complete"
+            if message in ("model_warmup_complete", "room_joined", "camera_ready"):
+                order.append(message)
+                if message == "camera_ready":
                     ready.set()
 
     observer = Events()
@@ -124,6 +132,9 @@ async def exercise(base, port, key, secret):
             assert await replies.get() == "Blue."
             await tester.disconnect()
             await asyncio.wait_for(task, 8)
+            assert diagnostics == [
+                "model_runtime torch=unavailable cuda=unavailable capability=unavailable"
+            ]
     finally:
         for running in (task, feed):
             if running is not None:

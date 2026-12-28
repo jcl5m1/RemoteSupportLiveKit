@@ -229,8 +229,8 @@ questions about their camera using a local Gemma model. It does not run as a
 support/translation worker or call LiveKit Inference. See the
 [standalone container with a single-room token](agent/README.vision-ci.md)
 or the [local development and browser smoke instructions](agent/README.vision.md).
-Use synthetic scenes only: the host application may log typed messages even
-when recording is off.
+Use synthetic scenes only: both the phone app and the web client log the
+tester's own typed messages to the backend even when recording is off.
 
 ### Validate environment / configuration
 

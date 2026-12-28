@@ -13,6 +13,7 @@ import socket
 import sys
 import time
 from collections.abc import Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -20,6 +21,7 @@ from urllib.parse import urlsplit
 import httpx
 from livekit import rtc
 
+from . import vision_ci_model as diagnostics
 from . import vision_core as core
 from .vision_client import ModelClient
 from .vision_pair import ROOM_LIMIT_S, PairedCall
@@ -27,8 +29,11 @@ from .vision_pair import ROOM_LIMIT_S, PairedCall
 logger = logging.getLogger(core.AGENT_NAME)
 ROOM_TOKEN_LIMIT_S = 15 * 60
 MODEL_WARMUP_LIMIT_S = 8 * 60
-INFERENCE_LIMIT_S = 25.0
+INFERENCE_LIMIT_S = 45.0
 CAMERA_STALL_S = 2.0
+DIAGNOSTIC_LINE_BYTES = 128
+DIAGNOSTIC_READ_BYTES = 4096
+DIAGNOSTIC_FLUSH_S = 0.5
 SID = re.compile(r"PA_[A-Za-z0-9]{1,64}\Z")
 JWT = re.compile(r"[A-Za-z0-9_-]+\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+\Z")
 REQUIRED = (
@@ -161,7 +166,7 @@ class Settings:
         if not all(exact_label(value) for value in (room, identity, tester, session_id)):
             raise Refused("missing or invalid room/session settings")
         # Agent prefix is used by the call UI when the last human hangs up.
-        if not identity.startswith("agent") or tester.startswith("agent"):
+        if identity == "agent" or not identity.startswith("agent") or tester.startswith("agent"):
             raise Refused("expected distinct agent and tester identities")
         parsed_url = signal_url(url)
         model_dir = Path(model)
@@ -294,7 +299,66 @@ def model_env() -> dict[str, str]:
     }
 
 
-async def start_model(model_dir: Path, module: str) -> tuple[asyncio.subprocess.Process, str]:
+async def drain_model_stderr(reader: asyncio.StreamReader) -> None:
+    pending = b""
+    discard = False
+    seen_runtime = seen_failure = False
+    while block := await reader.read(DIAGNOSTIC_READ_BYTES):
+        for index, part in enumerate(block.split(b"\n")):
+            if index:
+                # Newline terminated the previous piece. Never treat a suffix of
+                # an oversized line (or an unterminated tail at EOF) as a record.
+                if not discard:
+                    if not seen_runtime and (match := diagnostics.RUNTIME_LINE.fullmatch(pending)):
+                        seen_runtime = True
+                        logger.info(
+                            "model_runtime torch=%s cuda=%s capability=%s",
+                            *(value.decode("ascii") for value in match.groups()),
+                        )
+                    elif not seen_failure and (
+                        match := diagnostics.FAILURE_LINE.fullmatch(pending)
+                    ):
+                        seen_failure = True
+                        logger.error(
+                            "model_startup_failed reason=%s exception=%s",
+                            *(value.decode("ascii") for value in match.groups()),
+                        )
+                pending, discard = b"", False
+            if not discard:
+                if len(pending) + len(part) > DIAGNOSTIC_LINE_BYTES:
+                    pending, discard = b"", True
+                else:
+                    pending += part
+        # Keep connect, warmup timeout, and cancellation responsive under noise.
+        await asyncio.sleep(0)
+
+
+@asynccontextmanager
+async def model_diagnostics():
+    # Use a separate transport so child.wait() does not depend on stderr EOF
+    # (e.g. a library descendant holding a copy of the writer open).
+    rfd, wfd = os.pipe()
+    with os.fdopen(rfd, "rb", buffering=0) as read, os.fdopen(wfd, "wb", buffering=0) as write:
+        reader = asyncio.StreamReader(limit=DIAGNOSTIC_READ_BYTES)
+        transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+            lambda: asyncio.StreamReaderProtocol(reader), read
+        )
+        draining = asyncio.create_task(drain_model_stderr(reader))
+        try:
+            yield write
+        finally:
+            write.close()
+            try:
+                await asyncio.wait({draining}, timeout=DIAGNOSTIC_FLUSH_S)
+            finally:
+                transport.close()
+                draining.cancel()
+                await asyncio.gather(draining, return_exceptions=True)
+
+
+async def start_model(
+    model_dir: Path, module: str, *, stderr: int
+) -> tuple[asyncio.subprocess.Process, str]:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -312,7 +376,7 @@ async def start_model(model_dir: Path, module: str) -> tuple[asyncio.subprocess.
             pass_fds=(fd,),
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
+            stderr=stderr,
         )
     return child, f"http://127.0.0.1:{port}"
 
@@ -391,14 +455,17 @@ async def join(settings: Settings, infer, child, *, room_factory=rtc.Room) -> No
 
 
 async def run(settings: Settings, *, model_module: str = "agent.vision_ci_model") -> None:
-    child, url = await start_model(settings.model_dir, model_module)
-    try:
-        async with httpx.AsyncClient(trust_env=False, follow_redirects=False) as http:
-            await wait_ready(http, url, child, settings.expires_at)
-            logger.info("model_warmup_complete")
-            await join(settings, ModelClient(http, url, INFERENCE_LIMIT_S).answer, child)
-    finally:
-        await stop_model(child)
+    async with model_diagnostics() as stderr:
+        child, url = await start_model(settings.model_dir, model_module, stderr=stderr.fileno())
+        try:
+            stderr.close()
+            async with httpx.AsyncClient(trust_env=False, follow_redirects=False) as http:
+                await wait_ready(http, url, child, settings.expires_at)
+                remaining_s = max(0, int(settings.expires_at - time.time()))
+                logger.info("model_warmup_complete token_remaining_s=%d", remaining_s)
+                await join(settings, ModelClient(http, url, INFERENCE_LIMIT_S).answer, child)
+        finally:
+            await stop_model(child)
 
 
 async def run_interruptible(settings: Settings) -> None:
@@ -431,7 +498,7 @@ def main() -> int:
         logger.error("startup_or_session_refused: %s", exc)
         return 1
     except Exception as exc:  # noqa: BLE001 — SDK and runtime errors may contain secrets.
-        logger.error("startup_or_session_failed type=%s", type(exc).__name__)
+        logger.error("startup_or_session_failed type=%s", diagnostics.safe_exception_name(exc))
         return 1
     return 0
 

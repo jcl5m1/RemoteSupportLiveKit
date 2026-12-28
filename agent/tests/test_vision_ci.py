@@ -13,9 +13,9 @@ import pytest
 from livekit import rtc
 
 from agent import vision_ci as ci
+from agent import vision_ci_model as ci_model
 from agent import vision_core as core
-from agent.vision_ci_model import PUBLIC_INSTRUCTION
-from agent.vision_model import MAX_SOFT_TOKENS, Gemma
+from agent.vision_model import MAX_REPLY_TOKENS, MAX_SOFT_TOKENS, Gemma
 
 
 def jwt_shape(claims):
@@ -101,6 +101,12 @@ def test_url_refuses_insecure_or_credentialed_signaling(url):
         ci.signal_url(url)
 
 
+def test_reserved_agent_identity_refused_even_with_matching_token(tmp_path):
+    env = inputs(tmp_path, sub="agent") | {"RS_PARTICIPANT_IDENTITY": "agent"}
+    with pytest.raises(ci.Refused):
+        ci.Settings.from_env(env)
+
+
 def test_secure_url_is_valid():
     assert ci.signal_url("wss://example.invalid:443/") == "wss://example.invalid:443"
 
@@ -164,6 +170,15 @@ async def test_checks_join_result_before_subscription(tmp_path, bad):
     assert room.calls == [(settings.url, True, False), "disconnect"]
     c.set_subscribed.assert_not_called()
     infer.assert_not_called()
+
+
+async def test_join_refuses_original_token_if_expired_after_warmup(tmp_path, monkeypatch):
+    settings = ci.Settings.from_env(inputs(tmp_path))
+    monkeypatch.setattr(ci.time, "time", lambda: settings.expires_at + 0.1)
+    room = Room()
+    with pytest.raises(ci.Refused, match="token unavailable"):
+        await ci.join(settings, AsyncMock(), Child(), room_factory=lambda: room)
+    assert room.calls == ["disconnect"]
 
 
 async def test_pins_observed_rtc_sid_and_directs_replies(tmp_path):
@@ -254,15 +269,19 @@ async def test_stalled_camera_closes_without_rtc_track_event(tmp_path, monkeypat
     stream.aclose.assert_awaited_once()
 
 
-def test_launcher_redacts_exception_text(tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize("known", [True, False])
+def test_launcher_redacts_exception_text(tmp_path, monkeypatch, caplog, known):
     env = inputs(tmp_path)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(sys, "argv", ["vision_ci"])
 
+    class PrivateClassName(RuntimeError):
+        pass
+
     async def fail(settings):
         assert "LIVEKIT_TOKEN" not in os.environ
-        raise RuntimeError(settings.token)
+        raise (RuntimeError if known else PrivateClassName)(settings.token)
 
     monkeypatch.setattr(ci, "run_interruptible", fail)
     # main changes the process-wide umask; restore it after the isolated call.
@@ -271,7 +290,8 @@ def test_launcher_redacts_exception_text(tmp_path, monkeypatch, caplog):
         assert ci.main() == 1
     finally:
         os.umask(prior)
-    assert "type=RuntimeError" in caplog.text
+    assert ("type=RuntimeError" if known else "type=other") in caplog.text
+    assert "PrivateClassName" not in caplog.text
     assert env["LIVEKIT_TOKEN"] not in caplog.text
 
 
@@ -280,14 +300,18 @@ async def test_model_exec_is_token_free_and_has_only_the_bound_fd(tmp_path, monk
         monkeypatch.setenv(k, v)
     started = AsyncMock(return_value=Child())
     monkeypatch.setattr(asyncio, "create_subprocess_exec", started)
-    _, url = await ci.start_model(tmp_path, "agent.vision_ci_model")
+    async with ci.model_diagnostics() as stderr:
+        fd = stderr.fileno()
+        _, url = await ci.start_model(tmp_path, "agent.vision_ci_model", stderr=fd)
     call = started.await_args
     assert url.startswith("http://127.0.0.1:")
     assert len(call.kwargs["pass_fds"]) == 1
     assert not (set(call.kwargs["env"]) & set(ci.REQUIRED))
     assert call.kwargs["env"]["HF_HUB_OFFLINE"] == "1"
     assert all(os.environ[k] not in call.args for k in ci.REQUIRED if k != "MODEL_DIR")
-    assert call.kwargs["stdout"] == call.kwargs["stderr"] == asyncio.subprocess.DEVNULL
+    assert call.kwargs["stdout"] == asyncio.subprocess.DEVNULL
+    assert call.kwargs["stderr"] == fd
+    assert fd not in call.kwargs["pass_fds"]
 
 
 async def test_never_joins_before_health(tmp_path, monkeypatch):
@@ -295,7 +319,7 @@ async def test_never_joins_before_health(tmp_path, monkeypatch):
     child = Child()
     settings = ci.Settings.from_env(inputs(tmp_path))
 
-    async def start(*_):
+    async def start(*_, **__):
         order.append("spawn")
         return child, "http://127.0.0.1:7771"
 
@@ -346,9 +370,9 @@ def test_ci_model_loader_is_local_bf16_and_rejects_offload(tmp_path, monkeypatch
     )
     if device == "cpu":
         with pytest.raises(ValueError, match="placement"):
-            Gemma(tmp_path, system_prompt=PUBLIC_INSTRUCTION, local_safetensors_only=True)
+            Gemma(tmp_path, system_prompt=ci_model.PUBLIC_INSTRUCTION, local_safetensors_only=True)
     else:
-        Gemma(tmp_path, system_prompt=PUBLIC_INSTRUCTION, local_safetensors_only=True)
+        Gemma(tmp_path, system_prompt=ci_model.PUBLIC_INSTRUCTION, local_safetensors_only=True)
         cuda.synchronize.assert_called_once()
     cuda.is_bf16_supported.assert_called_once_with(including_emulation=False)
     proc_load.assert_called_once_with(tmp_path, local_files_only=True, trust_remote_code=False)
@@ -361,3 +385,189 @@ def test_ci_model_loader_is_local_bf16_and_rejects_offload(tmp_path, monkeypatch
         low_cpu_mem_usage=True,
         device_map={"": 0},
     )
+
+
+async def test_stderr_drops_noisy_partial_oversize_and_duplicate_lines(caplog):
+    caplog.set_level("INFO", logger=core.AGENT_NAME)
+
+    class Reader:
+        def __init__(self):
+            runtime = b"VISION_MODEL_RUNTIME torch=2.14.0 cuda=13.0 capability=12.1"
+            failure = b"VISION_MODEL_FAILURE reason=warmup exception=RuntimeError"
+            self.chunks = iter(
+                [
+                    b"raw auth=SECRET /private/model\n" + b"x" * ci.DIAGNOSTIC_READ_BYTES,
+                    runtime + b"\n" + b"prefix " + runtime + b"\n" + runtime + b" suffix\n",
+                    runtime + b"\r\n" + runtime + b"\x1b[0m\n" + runtime[:16],
+                    runtime[16:] + b"\n" + runtime + b"\n",
+                    b"VISION_MODEL_FAILURE reason=SECRET exception=RuntimeError\n",
+                    b"VISION_MODEL_FAILURE reason=warmup exception=PathIsSECRET\n",
+                    b"VISION_MODEL_FAILURE reason=warmup exception=RuntimeError SECRET\n",
+                    failure + b"\n" + failure + b"\n",
+                    b"VISION_MODEL_FAILURE reason=oom exception=OutOfMemoryError",
+                    b"",
+                ]
+            )
+
+        async def read(self, limit):
+            assert limit == ci.DIAGNOSTIC_READ_BYTES
+            return next(self.chunks)
+
+    await ci.drain_model_stderr(Reader())
+    assert caplog.messages == [
+        "model_runtime torch=2.14.0 cuda=13.0 capability=12.1",
+        "model_startup_failed reason=warmup exception=RuntimeError",
+    ]
+
+
+async def test_stderr_eof_does_not_accept_unterminated_record(caplog):
+    reader = asyncio.StreamReader()
+    reader.feed_data(b"VISION_MODEL_FAILURE reason=oom exception=OutOfMemoryError")
+    reader.feed_eof()
+    await ci.drain_model_stderr(reader)
+    assert not caplog.messages
+
+
+async def test_stderr_eof_cannot_block_cleanup_and_cancellation(monkeypatch):
+    monkeypatch.setattr(ci, "DIAGNOSTIC_FLUSH_S", 0.01)
+    started, done = asyncio.Event(), asyncio.Event()
+    original = ci.drain_model_stderr
+
+    async def drain(reader):
+        started.set()
+        try:
+            await original(reader)
+        finally:
+            done.set()
+
+    monkeypatch.setattr(ci, "drain_model_stderr", drain)
+    extra_writer = None
+
+    async def run():
+        nonlocal extra_writer
+        async with ci.model_diagnostics() as writer:
+            # Simulate a library keeping the child stderr descriptor open past
+            # the launcher's cancellation and cleanup.
+            extra_writer = os.dup(writer.fileno())
+            await asyncio.Future()
+
+    task = asyncio.create_task(run())
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 1)
+        assert done.is_set()
+        with pytest.raises(BrokenPipeError):
+            os.write(extra_writer, b"ignored")
+    finally:
+        if extra_writer is not None:
+            os.close(extra_writer)
+
+
+@pytest.mark.parametrize(("remaining", "logged"), [(120.9, 120), (-0.1, 0)])
+async def test_warmup_logs_floored_remaining_lifetime_without_extending_scope(
+    tmp_path, monkeypatch, caplog, remaining, logged
+):
+    settings = ci.Settings.from_env(inputs(tmp_path))
+    child = Child()
+    url = "http://127.0.0.1:7771"
+    monkeypatch.setattr(ci.time, "time", lambda: settings.expires_at - remaining)
+    monkeypatch.setattr(ci, "start_model", AsyncMock(return_value=(child, url)))
+    ready = AsyncMock()
+    join = AsyncMock()
+    stop = AsyncMock()
+    monkeypatch.setattr(ci, "wait_ready", ready)
+    monkeypatch.setattr(ci, "join", join)
+    monkeypatch.setattr(ci, "stop_model", stop)
+    caplog.set_level("INFO", logger=core.AGENT_NAME)
+
+    await ci.run(settings)
+
+    ready.assert_awaited_once()
+    assert ready.await_args.args[-1] == settings.expires_at
+    admitted, infer, model_child = join.await_args.args
+    assert admitted is settings and model_child is child
+    assert infer.__self__.timeout_s == 45
+    assert ci.ScopedCall(Room(), settings, infer).conversation.inference_timeout_s == 45
+    assert MAX_REPLY_TOKENS == 96
+    assert caplog.messages == [f"model_warmup_complete token_remaining_s={logged}"]
+    stop.assert_awaited_once_with(child)
+
+
+def test_driver_library_import_error_has_fixed_code():
+    assert ci_model.classify_failure(
+        "runtime_import", ImportError("libcuda.so.1: /private/library"), None
+    ) == ("cuda_arch_or_driver", "ImportError")
+
+
+@pytest.mark.parametrize(
+    ("condition", "reason", "exception"),
+    [
+        ("mount", "model_not_read_only", "none"),
+        ("missing", "model_missing", "none"),
+        ("missing_shard", "model_missing", "FileNotFoundError"),
+        ("driver", "cuda_arch_or_driver", "RuntimeError"),
+        ("arch_warmup", "cuda_arch_or_driver", "RuntimeError"),
+        ("oom", "oom", "OutOfMemoryError"),
+        ("oom_runtime", "oom", "RuntimeError"),
+        ("warmup", "warmup", "TimeoutError"),
+        ("unknown", "warmup", "other"),
+    ],
+)
+def test_model_start_emits_only_safe_runtime_and_classified_failure(
+    tmp_path, monkeypatch, capsys, condition, reason, exception
+):
+    from agent import vision_model
+
+    class CudaOOM(RuntimeError):
+        pass
+
+    class UnexpectedSecret(RuntimeError):
+        pass
+
+    message = "/private/model token=SECRET chat=private"
+    readonly = 0 if condition == "mount" else os.ST_RDONLY
+    monkeypatch.setattr(ci_model.os, "statvfs", lambda _: NS(f_flag=readonly))
+    if condition != "missing":
+        (tmp_path / "config.json").touch()
+    cap = Mock(return_value=(12, 1))
+    if condition == "driver":
+        cap.side_effect = RuntimeError(f"CUDA driver version is insufficient: {message}")
+    cuda = NS(
+        is_available=lambda: True,
+        device_count=lambda: 1,
+        get_device_capability=cap,
+        is_bf16_supported=lambda **_: True,
+        OutOfMemoryError=CudaOOM,
+    )
+    torch = NS(__version__="2.14.0+private_suffix", version=NS(cuda="13.0"), cuda=cuda)
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    load = Mock()
+    warmup = load.return_value.warmup
+    monkeypatch.setattr(vision_model, "Gemma", load)
+    if condition == "missing_shard":
+        load.side_effect = FileNotFoundError(message)
+    warmup.side_effect = {
+        "arch_warmup": RuntimeError(f"CUDA error: no kernel image is available: {message}"),
+        "oom": CudaOOM(message),
+        "oom_runtime": RuntimeError(f"CUDA out of memory: {message}"),
+        "warmup": TimeoutError(message),
+        "unknown": UnexpectedSecret(message),
+    }.get(condition)
+
+    assert ci_model.start(tmp_path, -1) == 1
+
+    captured = capsys.readouterr()
+    assert not captured.out
+    lines = captured.err.splitlines()
+    if condition in {"mount", "missing"}:
+        assert len(lines) == 1
+    else:
+        capability = "unavailable" if condition == "driver" else "12.1"
+        assert lines[:-1] == [
+            f"VISION_MODEL_RUNTIME torch=2.14.0 cuda=13.0 capability={capability}"
+        ]
+    assert lines[-1] == f"VISION_MODEL_FAILURE reason={reason} exception={exception}"
+    if condition in {"mount", "missing", "driver"}:
+        load.assert_not_called()
