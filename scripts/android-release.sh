@@ -7,10 +7,14 @@
 #   scripts/android-release.sh find <mobile-tree> [release|debug]
 #       Print the tag of a build of this mobile/ tree. With "debug", a
 #       release-signed build also matches. Prints nothing if there is none.
-#   scripts/android-release.sh publish <version> <commit> <tree> <signing> <apk> <notes-file>
-#       Create the prerelease android-<version> with the APK as remotesupport.apk.
-#   scripts/android-release.sh latest <version> <commit> <apk>
-#       Move the prerelease android-latest to this build (asset remotesupport-latest.apk).
+#   scripts/android-release.sh publish <version> <commit> <tree> <signing> <notes-file> <apk>...
+#       Create the prerelease android-<version> with the APKs. The file name of
+#       each APK is its asset name: remotesupport.apk (arm64-v8a) and
+#       remotesupport-x86_64.apk (emulator) (#2478).
+#   scripts/android-release.sh latest <version> <commit> <apk>...
+#       Move the prerelease android-latest to this build. remotesupport.apk
+#       becomes remotesupport-latest.apk, remotesupport-<abi>.apk becomes
+#       remotesupport-latest-<abi>.apk.
 #   scripts/android-release.sh mark <tree> <deployed-commit>
 #       Make the build of this mobile/ tree the release (not prerelease, latest).
 #       Other releases become prereleases again, so that prune can remove them.
@@ -47,33 +51,52 @@ cmd_find() {
 }
 
 cmd_publish() {
-  local version=$1 commit=$2 tree=$3 signing=$4 apk=$5 notes=$6
+  local version=$1 commit=$2 tree=$3 signing=$4 notes=$5
+  shift 5
+  [ $# -gt 0 ] || { echo "publish: no APK" >&2; exit 2; }
   local dir; dir=$(mktemp -d)
-  cp "$apk" "$dir/remotesupport.apk"
   { cat "$notes"; echo; echo "build-key: $tree-$signing"; } > "$dir/notes.md"
-  gh release create "android-$version" "$dir/remotesupport.apk" \
+  gh release create "android-$version" "$@" \
     --target "$commit" --prerelease --latest=false \
     --title "Android $version" --notes-file "$dir/notes.md"
   rm -rf "$dir"
 }
 
+# Asset name on android-latest: remotesupport.apk -> remotesupport-latest.apk,
+# remotesupport-<abi>.apk -> remotesupport-latest-<abi>.apk.
+latest_name() {
+  local base; base=$(basename "$1" .apk)
+  echo "remotesupport-latest${base#remotesupport}.apk"
+}
+
 cmd_latest() {
-  local version=$1 commit=$2 apk=$3
+  local version=$1 commit=$2
+  shift 2
+  [ $# -gt 0 ] || { echo "latest: no APK" >&2; exit 2; }
   local dir; dir=$(mktemp -d)
-  cp "$apk" "$dir/remotesupport-latest.apk"
+  local apk name assets=() links=""
+  for apk in "$@"; do
+    name=$(latest_name "$apk")
+    cp "$apk" "$dir/$name"
+    assets+=("$dir/$name")
+    links+="- https://github.com/$GH_REPO/releases/download/android-latest/$name"$'\n'
+  done
   cat > "$dir/notes.md" <<EOF
 This prerelease always has the newest Android build from main.
-It is the same APK as [android-$version](https://github.com/$GH_REPO/releases/tag/android-$version) (commit $commit).
+It has the same APKs as [android-$version](https://github.com/$GH_REPO/releases/tag/android-$version) (commit $commit).
+remotesupport-latest.apk is for phones (arm64-v8a). remotesupport-latest-x86_64.apk is for the Android emulator.
 
-Stable download link: https://github.com/$GH_REPO/releases/download/android-latest/remotesupport-latest.apk
+Stable download links:
+
+$links
 EOF
   if gh release view android-latest >/dev/null 2>&1; then
     gh api -X PATCH "repos/$GH_REPO/git/refs/tags/android-latest" -f sha="$commit" -F force=true >/dev/null
-    gh release upload android-latest "$dir/remotesupport-latest.apk" --clobber
+    gh release upload android-latest "${assets[@]}" --clobber
     gh release edit android-latest --prerelease --latest=false \
       --title "Android latest build ($version)" --notes-file "$dir/notes.md"
   else
-    gh release create android-latest "$dir/remotesupport-latest.apk" \
+    gh release create android-latest "${assets[@]}" \
       --target "$commit" --prerelease --latest=false \
       --title "Android latest build ($version)" --notes-file "$dir/notes.md"
   fi
@@ -119,5 +142,5 @@ case "${1:-}" in
   latest) shift; cmd_latest "$@" ;;
   mark) shift; cmd_mark "$@" ;;
   prune) shift; cmd_prune "$@" ;;
-  *) sed -n '2,25p' "$0"; exit 2 ;;
+  *) sed -n '2,29p' "$0"; exit 2 ;;
 esac

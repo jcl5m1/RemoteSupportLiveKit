@@ -6,7 +6,9 @@ backend makes the LiveKit tokens for each participant.
 
 ## What you need
 
-- One Android phone (Android 7 or later).
+- One Android phone (Android 7 or later) with a 64-bit ARM CPU
+  (arm64-v8a). All current phones have one. Phones that run only 32-bit
+  code (armeabi-v7a) are not supported: there is no APK for them.
 - One computer with Chrome.
 - The APK. Get it from the GitHub Releases page (see "Android builds"
   below):
@@ -14,6 +16,9 @@ backend makes the LiveKit tokens for each participant.
     https://github.com/jcl5m1/RemoteSupportLiveKit/releases/latest/download/remotesupport.apk
   - Latest build (the newest app code on main):
     https://github.com/jcl5m1/RemoteSupportLiveKit/releases/download/android-latest/remotesupport-latest.apk
+  - These APKs are for phones (arm64-v8a). For the Android emulator
+    (x86_64), use `remotesupport-x86_64.apk` (release) or
+    `remotesupport-latest-x86_64.apk` (android-latest).
 - For test B only: a Google account in the `lgitech.net` domain.
 
 ## Two tests
@@ -72,6 +77,9 @@ code. Thus test B needs two phones.
 5. Caller phone: read the consent text. Tap **I agree — start the call**.
    This step starts the AI agent.
 6. Support phone: type the code (or tap **Scan QR code**). Tap **Join call**.
+   The QR scanner uses the ML Kit barcode model from Google Play services.
+   Play services downloads the model after the install. Until then the
+   scanner finds no code. Then type the code.
 7. Make sure that each side sees and hears the other side.
 8. End the call on both phones.
 
@@ -108,8 +116,26 @@ The workflow `.github/workflows/android-build.yml` makes them (#2409).
 
 - Each push to main that changes `mobile/` starts a build. The build makes
   the prerelease `android-YYMMDD_HHMMSS` and moves `android-latest` to it.
-- The release notes give the commit, the signing key, the APK size and its
-  SHA-256. The app version name is `YYMMDD_HHMMSS`.
+- Each build has one APK per ABI (#2478):
+
+  | Asset | Asset on `android-latest` | ABI | For |
+  |-------|---------------------------|-----|-----|
+  | `remotesupport.apk` | `remotesupport-latest.apk` | arm64-v8a | Phones |
+  | `remotesupport-x86_64.apk` | `remotesupport-latest-x86_64.apk` | x86_64 | Android emulator |
+
+  There is no armeabi-v7a APK and no universal APK. The universal APK was
+  112 MB.
+- The release notes give the commit, the signing key, and the size,
+  versionCode and SHA-256 of each APK. The app version name is
+  `YYMMDD_HHMMSS`.
+- The versionCode is the build time in minutes since 1970 plus an ABI
+  offset from Flutter: arm64-v8a +2000, x86_64 +4000. Thus each new APK
+  installs over an older build, also over the older universal APKs.
+- Size: the native libraries in the APK are compressed. Android extracts
+  them at install time, so the installed app is larger than the APK. The
+  Dart code is obfuscated. The workflow keeps the Dart symbols as the
+  artifact `android-debug-symbols-<version>` (90 days) for
+  `flutter symbolize`.
 - `scripts/deploy-backend-gcp.sh backend` writes the deployed commit to
   `deployed-backend.txt` in the deploy folder on the VM. Then it starts the
   workflow with `release=true` for that commit. The build of the same

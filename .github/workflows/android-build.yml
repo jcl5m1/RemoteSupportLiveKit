@@ -139,10 +139,29 @@ jobs:
         working-directory: src/mobile
         run: |
           flutter pub get
-          flutter build apk --release \
+          # One APK per ABI (#2478). A universal APK with 3 ABIs is 112 MB.
+          # arm64-v8a: all current phones. x86_64: the Android emulator.
+          # No armeabi-v7a: phones that run only 32-bit code are not supported.
+          # Flutter adds an ABI offset to the versionCode: arm64-v8a +2000,
+          # x86_64 +4000. Thus the arm64 versionCode is higher than the
+          # versionCode of each older universal APK, and it installs over it.
+          # --obfuscate and --split-debug-info make libapp.so smaller. The Dart
+          # symbols go to the workflow artifact android-debug-symbols-<version>,
+          # not to the release. Use them with `flutter symbolize`.
+          flutter build apk --release --split-per-abi \
+            --target-platform android-arm64,android-x64 \
+            --obfuscate --split-debug-info=build/debug-info \
             --build-name="${{ steps.v.outputs.version }}" \
             --build-number="${{ steps.v.outputs.build_number }}"
           rm -f android/key.properties android/remotesupport-release.keystore
+
+      - name: Keep Dart debug symbols
+        if: steps.v.outputs.existing == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-debug-symbols-${{ steps.v.outputs.version }}
+          path: src/mobile/build/debug-info/
+          retention-days: 90
 
       - name: Publish prerelease
         if: steps.v.outputs.existing == ''
@@ -155,11 +174,29 @@ jobs:
           EVENT: ${{ github.event_name }}
           INPUT_COMMIT: ${{ inputs.commit }}
         run: |
-          apk=src/mobile/build/app/outputs/flutter-apk/app-release.apk
-          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
-          cert_sha1=$("$apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-1 digest: //p' | head -1)
-          sha256=$(sha256sum "$apk" | cut -d' ' -f1)
-          size=$(stat -c %s "$apk")
+          out=src/mobile/build/app/outputs/flutter-apk
+          mkdir -p dist
+          cp "$out/app-arm64-v8a-release.apk" dist/remotesupport.apk
+          cp "$out/app-x86_64-release.apk" dist/remotesupport-x86_64.apk
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          cert_sha1=$("$tools/apksigner" verify --print-certs dist/remotesupport.apk | sed -n 's/.*certificate SHA-1 digest: //p' | head -1)
+          apk_lines=""
+          for f in dist/remotesupport.apk:arm64-v8a dist/remotesupport-x86_64.apk:x86_64; do
+            apk=${f%%:*} abi=${f##*:}
+            # Each APK must have the native libraries of its ABI only.
+            abis=$(unzip -Z1 "$apk" 'lib/*' | cut -d/ -f2 | sort -u | tr '\n' ' ')
+            if [ "$abis" != "$abi " ]; then
+              echo "::error::$apk has the native library ABIs '$abis'. Expected '$abi'."
+              exit 1
+            fi
+            version_code=$("$tools/aapt2" dump badging "$apk" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
+            size=$(stat -c %s "$apk")
+            mb=$(awk -v b="$size" 'BEGIN { printf "%.1f", b / 1048576 }')
+            sha256=$(sha256sum "$apk" | cut -d' ' -f1)
+            echo "$(basename "$apk"): $abi, versionCode $version_code, $size bytes"
+            unzip -v "$apk" 'lib/*'
+            apk_lines+="- \`$(basename "$apk")\` ($abi): $mb MB ($size bytes), versionCode $version_code, SHA-256 \`$sha256\`"$'\n'
+          done
           if [ "$SIGNING" = release ]; then
             signing_text="release key (certificate SHA-1 $cert_sha1)"
           else
@@ -177,14 +214,18 @@ jobs:
           - Built (UTC): $V
           - Signing: $signing_text
           - Firebase config: $firebase_text
-          - APK: remotesupport.apk, $size bytes, SHA-256 $sha256
           - Server: production (https://remotesupport.lgitech.net)
+
+          APKs:
+
+          ${apk_lines}
+          Phones: install \`remotesupport.apk\` (arm64-v8a). The Android emulator: install \`remotesupport-x86_64.apk\`. Phones that run only 32-bit code (armeabi-v7a) are not supported.
 
           Install: open the APK on the phone. See docs/runbooks/phone-test.md.
           EOF
-          scripts/android-release.sh publish "$V" "$COMMIT" "$TREE" "$SIGNING" "$apk" notes.md
+          scripts/android-release.sh publish "$V" "$COMMIT" "$TREE" "$SIGNING" notes.md dist/remotesupport.apk dist/remotesupport-x86_64.apk
           if [ "$EVENT" = push ] || [ -z "$INPUT_COMMIT" ]; then
-            scripts/android-release.sh latest "$V" "$COMMIT" "$apk"
+            scripts/android-release.sh latest "$V" "$COMMIT" dist/remotesupport.apk dist/remotesupport-x86_64.apk
           fi
 
       - name: Mark as release

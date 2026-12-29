@@ -46,6 +46,17 @@ android {
         }
     }
 
+    // Compress the native libraries in the APK (#2478). The download is
+    // about 40% smaller. Android extracts the libraries at install time, so
+    // the installed size is larger. Phone users download on mobile networks.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
+    // R8 (minify) and resource shrinking are on for release builds: the
+    // Flutter Gradle plugin sets them, with the Flutter keep rules.
     buildTypes {
         release {
             // Falls back to debug signing if key.properties is missing, so
