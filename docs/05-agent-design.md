@@ -90,6 +90,23 @@ not clear, for example "Disconnect", the agent asks "Do you want to end the call
 yes." The agent then calls `POST /v1/sessions/{id}/end`, or closes the room itself if
 the backend fails.
 
+The answer to that question (`answer_to_question`, #2751):
+
+| The caller says | What happens |
+|---|---|
+| a clear yes: "Yes", "Yes, I don't know him" | the call ends |
+| a clear no: "No", "Don't hang up" | "The call goes on." |
+| not clear: "Yes, I know him", "What?" | the question again, at most 3 times |
+| noise, or the question itself from the speaker of the phone | the question stays open |
+| all other words: "There is a fire", "Yes, he is in my house", another language | the question stops, and the words are a normal turn for the AI |
+
+An answer must consist only of phrases about the question. So there is no list of
+emergencies, and a sentence that no rule knows goes to the AI. The question plays without
+interruption, and the SDK drops a turn in that time, so these words stop it at once. This
+is also true for "Ending the call." after a yes: "Yes ... there is a fire" does not end
+the call. With the AI off, or while a support person leads, the AI gets no request, as for
+each other turn.
+
 `start_options` in `agent/main.py` makes the caller's audio the only input.
 
 The name is untrusted. It is never in the prompt, the chat context or the
