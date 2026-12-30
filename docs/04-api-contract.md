@@ -239,7 +239,8 @@ without web push.
 ### `POST /v1/support/duty`
 
 Auth: support user. Body: `{"on_duty": true, "push_endpoint": "https://…"}`. The
-endpoint can be `null`. `400 push_not_supported`: not a known push service.
+endpoint can be `null`. With `"on_duty": null`, the duty stays as it is, and the server
+only stores the browser. Response: `{"on_duty"}`. `400 push_not_supported`: not a known push service.
 
 ### `POST /v1/support/push-test`
 

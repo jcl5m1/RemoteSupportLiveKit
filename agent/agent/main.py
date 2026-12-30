@@ -366,6 +366,7 @@ async def _run_session(
         say=agent.join_notice.say_fixed,
         remember=remember,
         on_error=lambda exc: reporter.error("person_request", exc),
+        end_question_open=agent.join_notice.question_open,
     )
     agent.person_request.attach()
     ctx.add_shutdown_callback(agent.person_request.aclose)

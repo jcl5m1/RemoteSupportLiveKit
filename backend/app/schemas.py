@@ -511,7 +511,8 @@ class WaitingList(BaseModel):
 
 
 class DutyIn(BaseModel):
-    on_duty: bool
+    # None: no change, only store this browser.
+    on_duty: bool | None = None
     # This browser at its push service; None if it has no push.
     push_endpoint: str | None = Field(default=None, max_length=2000)
 

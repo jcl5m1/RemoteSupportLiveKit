@@ -3312,7 +3312,14 @@
       "DutyIn": {
         "properties": {
           "on_duty": {
-            "type": "boolean",
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "On Duty"
           },
           "push_endpoint": {
@@ -3329,9 +3336,6 @@
           }
         },
         "type": "object",
-        "required": [
-          "on_duty"
-        ],
         "title": "DutyIn"
       },
       "DutyOut": {

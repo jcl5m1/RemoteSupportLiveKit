@@ -115,10 +115,10 @@ async def set_duty(
     if body.push_endpoint is not None and not web_push.endpoint_allowed(body.push_endpoint):
         _error("push_not_supported", "This browser has an unknown push service",
                status.HTTP_400_BAD_REQUEST)
-    await support_requests.set_duty(
+    on_duty = await support_requests.set_duty(
         support.user_id, support.email, body.on_duty, body.push_endpoint
     )
-    return schemas.DutyOut(on_duty=body.on_duty)
+    return schemas.DutyOut(on_duty=on_duty)
 
 
 @support_router.post("/push-test", response_model=schemas.PushTestResult)

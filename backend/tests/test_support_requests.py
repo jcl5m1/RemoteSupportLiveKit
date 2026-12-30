@@ -564,3 +564,15 @@ async def test_the_connection_pool_stays_free(client, push, monkeypatch, calls, 
     await engine.dispose()
     assert {a.status_code for a in answers} == {200}
     assert waited < 2
+
+
+async def test_storing_a_browser_does_not_change_the_duty(client, push):
+    async def store(name: str, endpoint: str):
+        body = {"on_duty": None, "push_endpoint": endpoint}
+        return (await client.post("/v1/support/duty", json=body, headers=_as(name))).json()
+
+    assert await store("dana", PUSH + "1") == {"on_duty": False}
+    await _duty(client, "dana")
+    assert await store("dana", PUSH + "2") == {"on_duty": True}
+    await _duty(client, "dana", on=False)
+    assert await store("dana", PUSH + "3") == {"on_duty": False}

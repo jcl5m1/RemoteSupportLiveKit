@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Self
@@ -161,6 +162,16 @@ I need a person my chest hurts
 Get me a human I smell gas
 Can I talk to a person, I am bleeding
 call an operator my chest hurts
+I want to talk to a person now, 我心脏病发作了
+I need a human, я не могу дышать
+I need a human, él no respira
+It is not good, I need a human
+not good, I need a person
+I need a human. SOS
+Get me a human now, stop it
+Get me a person 911
+I need a human, help
+I can't speak, I need a human
 Ask for a person. My baby does not wake up.
 """
 
@@ -288,6 +299,7 @@ class _Call:
         self.asked = PersonRequest(
             state=self.state, session=self.session, room=self.room, say=notice.say_fixed,
             remember=self._remember, on_error=self.errors.append,
+            end_question_open=notice.question_open,
         )
         self.asked.attach()
         notice.attach()
@@ -502,7 +514,6 @@ async def test_the_question_about_the_end_does_not_eat_the_request(text, llm, mo
             while (question := call.session.current_speech) is None:
                 await asyncio.sleep(0.01)
         assert not question.allow_interruptions
-        assert call.agent.join_notice.claims("maybe") and not call.agent.join_notice.claims(text)
         assert await call.says(text) is llm
         async with asyncio.timeout(2):
             await question.wait_for_playout()
@@ -510,7 +521,7 @@ async def test_the_question_about_the_end_does_not_eat_the_request(text, llm, mo
         call.session.output.audio.hold = False
         await asyncio.sleep(0.1)
         assert len(call.requests) == 1
-        assert not call.agent.join_notice.claims("What is this?")  # the question is over
+        assert not call.agent.join_notice.question_open()
         assert call.errors == []
 
 
@@ -531,7 +542,51 @@ async def test_with_a_supporter_the_question_about_the_end_stays():
     async with _Call(mode=AgentMode.ASSISTED) as call:
         await call.says("cut off the call")
         await asyncio.sleep(0.1)
-        assert call.agent.join_notice.claims("I want to talk to a person")
+        assert call.agent.join_notice.question_open()
+
+
+@pytest.mark.parametrize("state", ["waiting", "sending", "limit", "nobody_on_duty", "unknown"])
+async def test_the_old_timer_does_not_replace_a_new_result(state, monkeypatch):
+    """The time of the first alert ends while the text of the second waits."""
+    monkeypatch.setattr("agent.main.get_agent_settings", _settings)
+    async with _Call(("alerted", 1, 1.0), (state, 1)) as call:
+        await call.says("Ask for a person.")
+        await call.heard(1)
+        await asyncio.sleep(0.6)
+        assert await call.says("My chest hurts, I need a human")
+        await asyncio.sleep(0.7)  # the time is over, the LLM has not answered yet
+        assert len(call.spoken()) == 1
+        await _reply(call, "x")
+        assert (await call.heard(3))[2] == answer(state, 1)
+        await asyncio.sleep(1.5)
+        later = [NO_ANSWER] if state in ("waiting", "sending") else []
+        assert call.spoken()[3:] == later
+
+
+async def test_the_timer_waits_for_the_backend():
+    async with _Call(("alerted", 1, 0.8), ("nobody_on_duty", 0)) as call:
+        await call.says("Ask for a person.")
+        await call.heard(1)
+        call.gate.clear()
+        await call.says("Ask for a person.")
+        await asyncio.sleep(1.2)
+        assert len(call.spoken()) == 1
+        call.gate.set()
+        await asyncio.sleep(1.2)
+        assert call.spoken()[1:] == [answer("nobody_on_duty", 0)]
+
+
+async def test_one_question_at_a_time(monkeypatch):
+    """A "yes" must not be for the other question."""
+    monkeypatch.setattr("agent.main.get_agent_settings", _settings)
+    monkeypatch.setattr(person_request, "LLM_SECONDS", 0.2)
+    async with _Call(("alerted", 1)) as call:
+        assert await call.says("I want to get support for my phone")
+        await call.says("cut off the call")
+        await asyncio.sleep(1.5)
+        assert QUESTION not in call.spoken()
+        call.asked._confirm_until = time.monotonic() + 9  # the other order
+        assert not call.asked.claims("Yes.")
 
 
 async def test_only_the_newest_text_of_the_button():
@@ -564,7 +619,7 @@ async def test_a_supporter_who_joins_before_the_answer():
 
 async def test_the_caller_was_away_at_the_end_of_the_wait(monkeypatch):
     """Review 11."""
-    monkeypatch.setattr(person_request, "CALLER_BACK_SECONDS", 0.05)
+    monkeypatch.setattr(person_request, "WAIT_SECONDS", 0.05)
     async with _Call(("alerted", 1, 0.3)) as call:
         await call.says("Ask for a person.")
         await call.heard(1)

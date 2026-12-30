@@ -357,8 +357,8 @@ class CallController extends StateNotifier<CallState> {
     try {
       _onPersonRequest(PersonRequest.fromJson(await _apiClient.requestSupport(sessionId)));
     } on ApiException catch (e) {
-      // Without an answer, the server can still have sent it.
-      error = (e.statusCode ?? 500) >= 500 ? PersonRequest.unknownText : e.message;
+      // Without a clear answer, the server can still have sent it.
+      error = e.code == 'network' || (e.statusCode ?? 500) >= 500 ? PersonRequest.unknownText : e.message;
     } catch (_) {
       error = PersonRequest.unknownText;
     }

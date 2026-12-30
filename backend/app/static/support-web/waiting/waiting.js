@@ -13,6 +13,7 @@ const $ = (id) => document.getElementById(id);
 let token = null; // gives the ID token of the signed-in supporter
 let pushKey = null;
 let onDuty = false;
+let changes = 0; // of the duty, on this page: an older answer of the server does not count
 let pushReady = false; // this browser gets alerts when the page is closed
 let audio = null;
 let timer = null;
@@ -25,6 +26,7 @@ async function api(path, body) {
     method: body === undefined ? 'GET' : 'POST',
     headers: { Authorization: `Bearer ${await token()}`, 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(10000),
   });
   if (resp.status === 401) throw new Error('Sign in again.');
   if (resp.status === 403) throw new Error('This account cannot see callers. Sign in with your lgitech.net account.');
@@ -102,17 +104,23 @@ async function pushEndpoint() {
   return subscription.endpoint;
 }
 
+/** ``on``: true, false, or null to keep the duty and only store this browser. */
 async function setDuty(on) {
+  changes += 1;
   let endpoint = null;
   let problem = '';
-  if (on) {
+  if (on !== false) {
     try {
       endpoint = await pushEndpoint();
     } catch (err) {
       problem = ` (${err.message})`;
     }
   }
-  onDuty = (await api('/v1/support/duty', { on_duty: on, push_endpoint: endpoint })).on_duty;
+  const change = changes;
+  const answer = await api('/v1/support/duty', { on_duty: on, push_endpoint: endpoint });
+  if (change !== changes) return; // a newer change is on its way
+  changes += 1;
+  onDuty = answer.on_duty;
   pushReady = Boolean(endpoint);
   showDuty(problem);
 }
@@ -179,12 +187,14 @@ async function closeOldNotifications() {
 async function poll() {
   clearTimeout(timer);
   await guarded(async () => {
+    const before = changes;
     const page = await api(`/v1/support/waiting?rings=${soundOn()}`);
+    if (before !== changes) return; // made before the last change of the duty
     pushKey = page.push_public_key;
     showSound();
     if (page.on_duty !== onDuty) {
       onDuty = page.on_duty; // the first answer, or a change on another device
-      if (onDuty && !pushReady) await setDuty(true);
+      if (onDuty && !pushReady) await setDuty(null);
       else showDuty();
     }
     showCallers(page.waiting);
@@ -248,10 +258,17 @@ async function start() {
   });
   $('signOut').onclick = () => guarded(async () => {
     // Else this person still gets alerts, on a computer that others use.
-    await setDuty(false);
-    const registration = await navigator.serviceWorker?.getRegistration('./');
-    await (await registration?.pushManager?.getSubscription())?.unsubscribe();
+    let dutyEnded = true;
+    await setDuty(false).catch(() => { dutyEnded = false; });
+    try {
+      const registration = await navigator.serviceWorker?.getRegistration('./');
+      await (await registration?.pushManager?.getSubscription())?.unsubscribe();
+    } catch { /* the sign-out is more important */ }
+    changes += 1;
     await authMod.signOut(auth);
+    if (!dutyEnded) {
+      throw new Error('You are signed out. The server did not confirm the end of your duty, so your other browsers can still get alerts.');
+    }
   });
   authMod.onAuthStateChanged(auth, (user) => {
     clearTimeout(timer);

@@ -224,17 +224,23 @@ async def waiting(db: AsyncSession) -> list[WaitingCaller]:
     ]
 
 
-async def set_duty(user_id: str, email: str, on_duty: bool, endpoint: str | None) -> None:
+async def set_duty(
+    user_id: str, email: str, on_duty: bool | None, endpoint: str | None
+) -> bool:
+    """Change the duty (None: keep it) and store the browser. Returns the duty."""
     now = datetime.now(UTC)
     async with AsyncSessionLocal() as db:
         duty = await db.get(SupportDuty, user_id, with_for_update=True)
         if duty is None:
-            duty = SupportDuty(user_id=user_id, email=email, on_duty=on_duty, changed_at=now)
+            duty = SupportDuty(
+                user_id=user_id, email=email, on_duty=bool(on_duty), changed_at=now
+            )
             db.add(duty)
-        elif duty.on_duty != on_duty:
+        elif on_duty is not None and duty.on_duty != on_duty:
             duty.changed_at = now
+            duty.on_duty = on_duty
         duty.email = email
-        duty.on_duty = on_duty
+        now_on_duty = duty.on_duty
         duty.page_seen_at = now
         await db.flush()
         if endpoint is not None:
@@ -254,6 +260,7 @@ async def set_duty(user_id: str, email: str, on_duty: bool, endpoint: str | None
                 )
             )
         await db.commit()
+    return now_on_duty
 
 
 async def page_seen(db: AsyncSession, user_id: str, rings: bool) -> bool:

@@ -40,7 +40,7 @@ CONFIRM_SECONDS = 12.0
 QUIET_SECONDS = 0.6
 QUIET_MAX_SECONDS = 60.0
 LLM_SECONDS = 20.0
-CALLER_BACK_SECONDS = 1.0
+WAIT_SECONDS = 0.5
 
 # --- the words of the caller --------------------------------------------
 
@@ -91,7 +91,7 @@ _BEFORE = re.compile(
 # else ("the operator manual", "support for my bank"): ask the caller.
 _AFTER = re.compile(
     r" (?:please|now|right|here|instead|again|today|quickly|fast|immediately|soon|thanks|thank|and|or|but|not"
-    r"|because|since|about|who|that|then|so|i|i'm|i've|my|there|there's|help|hurry"
+    r"|because|since|about|who|that|then|so|i|i'm|i've|my|there|there's|help|hurry|[0-9]+"
     r"|to (?:help|talk|speak|look|come|assist|see|me)|for (?:help|this|me|that)"
     r"|(?:from|at|with) (?:support|your|the support)|in this call|on the (?:phone|line))\b"
 )
@@ -101,14 +101,13 @@ _OTHER = re.compile(
     r"|website|manual|licen[sc]e|body|voice)\b"
 )
 _FILLER = re.compile(r",?\s*\b(?:um+|uh+|er+|erm|like,)\b,?", re.IGNORECASE)
-# Words that carry no message of their own. "Help" is not one of them.
-_EMPTY = frozenset(
-    re.findall(
-        r"\S+",
-        "a again agent ai and assistant can could dear do good hello hey hi i i'd it just like me my need no not"
-        " now ok okay please right robot so thank thanks the then to um want will would yeah yes you your"
-        " morning evening afternoon speak talk is there why",
-    )
+# Phrases that carry no message of their own. All other words, also in another language,
+# are for the LLM. If in doubt, leave a phrase out: then the LLM answers too.
+_EMPTY = re.compile(
+    r"(?:(?:hey|hi|hello|good (?:morning|afternoon|evening)|assistant|agent|ai|yes|yeah|no|ok|okay"
+    r"|please|now|right now|again|so|and|then|just|thanks|thank you|can you|could you|will you"
+    r"|would you|why|is there|i'm|a|the|i (?:do not|don't) want to (?:talk|speak)(?: to you)?|not a robot"
+    r")(?: |$))*"
 )
 
 
@@ -116,8 +115,17 @@ def _tokens(text: str) -> str:
     return " ".join(re.findall(r"[a-z0-9']+", text.lower().replace("’", "'")))
 
 
+def _is_empty(words: str) -> bool:
+    return _EMPTY.fullmatch(words) is not None
+
+
+def _has_other_letters(text: str) -> bool:
+    return any(ch.isalpha() and not ch.isascii() for ch in text)
+
+
 def find_wish(text: str) -> tuple[Wish, bool]:
     """Does the caller want a person, and are there other words that need an answer?"""
+    foreign = _has_other_letters(text)
     text = _FILLER.sub(" ", text.lower().replace("’", "'").replace("say:", "say"))
     found, rest = Wish.NO, []
     for clause in re.split(r"[.!?;,:]+", text):
@@ -135,8 +143,8 @@ def find_wish(text: str) -> tuple[Wish, bool]:
                 left = left.replace(match[0], " ", 1)
             elif not _OTHER.match(after):
                 found = max(found, Wish.ASK)
-        rest += left.split()
-    return found, any(word not in _EMPTY for word in rest)
+        rest.append(" ".join(left.split()))
+    return found, foreign or not all(map(_is_empty, rest))
 
 
 # --- the answers ---------------------------------------------------------
@@ -188,6 +196,7 @@ class PersonRequest:
         say: Callable[[str], Awaitable[object]],
         remember: Callable[[str], Awaitable[object]],
         on_error: Callable[[BaseException], None],
+        end_question_open: Callable[[], bool] = lambda: False,
     ) -> None:
         self._state = state
         self._session = session
@@ -195,6 +204,7 @@ class PersonRequest:
         self._say = say
         self._remember = remember
         self._on_error = on_error
+        self._end_question_open = end_question_open
         self._asking: asyncio.Task | None = None
         self._timer: asyncio.Task | None = None
         self._speech: asyncio.Task | None = None
@@ -231,12 +241,12 @@ class PersonRequest:
         wish, more = find_wish(text)
         if wish is Wish.YES:
             return wish, more
-        if time.monotonic() < self._confirm_until:
-            words = _tokens(text).split()
-            others = any(w not in _EMPTY | _SAY_YES | _SAY_NO for w in words)
-            if words and words[0] in _SAY_NO:
+        if time.monotonic() < self._confirm_until and not self._end_question_open():
+            first, _, rest = _tokens(text).partition(" ")
+            others = _has_other_letters(text) or not _is_empty(rest)
+            if first in _SAY_NO:
                 return Wish.NO, others
-            if words and words[0] in _SAY_YES:
+            if first in _SAY_YES:
                 return Wish.YES, others
         return (wish, True) if wish is Wish.ASK else (None, True)
 
@@ -318,6 +328,8 @@ class PersonRequest:
 
     def _result(self, result: dict, *, gate: bool = False, after: int | None = None) -> None:
         text = answer(result["state"], result["people"])
+        if result["state"] not in ("waiting", "sending"):  # these are about the old alert
+            self._stop_timer()
         if result["state"] == "alerted" and not self._supporter_here():
             self._start_timer(result["answer_seconds"])
         self._tell(text, gate=gate, after=after)
@@ -347,6 +359,8 @@ class PersonRequest:
             return
         if self._supporter_here():
             return
+        if text == QUESTION and self._end_question_open():
+            return  # the "yes" to that question must not be for this one, or the reverse
         if text == QUESTION:
             self._confirm_until = time.monotonic() + CONFIRM_SECONDS
         # Before the speech. The SDK stores an interrupted text after the words that
@@ -373,13 +387,19 @@ class PersonRequest:
             await asyncio.sleep(0.05)
         return False
 
-    def _start_timer(self, seconds: float) -> None:
+    def _stop_timer(self) -> None:
         if self._timer is not None:
             self._timer.cancel()
+
+    def _start_timer(self, seconds: float) -> None:
+        self._stop_timer()
         self._timer = self._spawn(self._no_answer(seconds))
 
     async def _no_answer(self, seconds: float) -> None:
         await asyncio.sleep(seconds)
-        while self._state.caller_identity not in self._room.remote_participants:
-            await asyncio.sleep(CALLER_BACK_SECONDS)  # say it when the caller is back
+        # Say it when the caller is back, and never in place of a newer text.
+        while self._state.caller_identity not in self._room.remote_participants or any(
+            task is not None and not task.done() for task in (self._asking, self._speech)
+        ):
+            await asyncio.sleep(WAIT_SECONDS)
         self._tell(NO_ANSWER, gate=True)

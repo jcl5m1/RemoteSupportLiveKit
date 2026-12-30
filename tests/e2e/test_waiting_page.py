@@ -54,7 +54,8 @@ class _Api:
         elif route.request.url.endswith("/duty"):
             body = json.loads(route.request.post_data)
             self.duty_requests.append(body)
-            self.on_duty = body["on_duty"]
+            if body["on_duty"] is not None:
+                self.on_duty = body["on_duty"]
             route.fulfill(json={"on_duty": self.on_duty})
         else:
             self.rings = route.request.url.partition("rings=")[2]
@@ -161,6 +162,49 @@ def test_sign_out_ends_the_duty(opened) -> None:
     expect(page.get_by_role("button", name="Sign in with Google")).to_be_visible()
     expect(page.locator("#view")).to_be_hidden()
     assert api.duty_requests[-1] == {"on_duty": False, "push_endpoint": None}
+
+
+@pytest.mark.parametrize("change", ["On duty", "Sign out"])
+def test_an_old_answer_does_not_switch_the_duty_on(opened, change) -> None:
+    """The list was asked before the change, and its answer comes after it."""
+    page, api = opened
+    held = []
+
+    def hold(route) -> None:
+        if held:
+            route.fallback()
+        else:
+            held.append(route)
+
+    _sign_in(page)
+    duty = page.get_by_role("switch", name="On duty")
+    duty.click()
+    expect(duty).to_have_attribute("aria-checked", "true")
+    page.wait_for_timeout(500)
+    page.route(re.compile(r"/v1/support/waiting"), hold)
+    for _ in range(80):
+        page.wait_for_timeout(100)
+        if held:
+            break
+    page.evaluate(
+        "id => document.getElementById(id).click()", "duty" if change == "On duty" else "signOut"
+    )
+    page.wait_for_timeout(300)
+    held[0].fulfill(json={"on_duty": True, "push_public_key": None, "waiting": []})
+    page.wait_for_timeout(1_000)
+    assert api.on_duty is False
+    assert [r["on_duty"] for r in api.duty_requests] == [True, False]
+
+
+def test_sign_out_also_after_an_error(opened) -> None:
+    page, api = opened
+    _sign_in(page)
+    expect(page.locator("#count")).to_have_text("Nobody waits.")
+    api.status = 403
+    page.get_by_role("button", name="Sign out").click()
+    expect(page.get_by_role("button", name="Sign in with Google")).to_be_visible()
+    expect(page.locator("#view")).to_be_hidden()
+    expect(page.get_by_role("alert")).to_contain_text("did not confirm the end of your duty")
 
 
 def test_the_name_is_text_and_join_uses_the_normal_page(opened) -> None:
