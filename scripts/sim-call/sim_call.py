@@ -975,6 +975,8 @@ class RunOptions:
     silence_s: float = 4.0
     max_answer_s: float = 60.0
     transcript_grace_s: float = 4.0
+    max_call_s: float | None = None
+    then_audio: Path | None = None
     alias: str | None = None
     call: str | None = None
     agent_wait_s: float = 60.0
@@ -988,6 +990,16 @@ class RunOptions:
     token_ttl_s: int = EXTERNAL_TOKEN_TTL_LIMIT_S
     gpu_hold: bool = True
     agent_io: str = "chat"
+
+
+PROD_MAX_CALL_S = 60.0
+THEN_MIN_S = 8.0  # time for an answer to the second clip
+
+
+def max_call_s(mode: str, wanted: float | None) -> float | None:
+    if mode != "prod":
+        return wanted
+    return min(wanted or PROD_MAX_CALL_S, PROD_MAX_CALL_S)
 
 
 def _data_text(d: dict) -> str:
@@ -1027,6 +1039,20 @@ async def join_session(room, backend: Backend, result: dict, now, creds: dict) -
     result["recording_enabled"] = consent.get("recording_enabled")
     await room.connect(lk["ws_url"], lk["token"])
     result["t_connected"] = now()
+
+
+async def end_session(backend: Backend, creds: dict) -> bool:
+    """End the call for everyone (the backend deletes the room)."""
+    for _ in range(4):
+        try:
+            await backend.call("POST", f"/v1/sessions/{creds['session_id']}/end",
+                               token=creds["token"], rate_wait_s=0)
+            return True
+        except Exception as exc:  # noqa: BLE001 -- try again
+            log.warning("end call: %s", exc)
+            await asyncio.sleep(1)
+    log.error("the call %s did NOT end; end it by hand", creds["session_id"])
+    return False
 
 
 async def join_external(room, backend: Backend, opt: RunOptions, result: dict, now) -> None:
@@ -1097,7 +1123,9 @@ async def run_agent_example(ex: Example, opt: RunOptions) -> dict:
     room = rtc.Room()
     camera = Camera(ex.pictures, opt.fps)
     mic = Microphone()
+    then_clip = decode_audio(opt.then_audio) if opt.then_audio else b""
     t0 = time.monotonic()
+    result["t0_utc"] = dt.datetime.now(dt.UTC).isoformat()  # zero of all times here
     rec = Recorder(t0)
     texts: dict[str, dict] = {}
     creds: dict[str, str] = {}  # caller session id and token (never in the results)
@@ -1164,61 +1192,83 @@ async def run_agent_example(ex: Example, opt: RunOptions) -> dict:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop.wait(), 1.0)
 
+    async def answered(since: float) -> bool:
+        end_by = now() + opt.max_answer_s
+        while now() < end_by:
+            last = rec.last_voice_t
+            if last is not None and last > since and now() - last > opt.silence_s:
+                return True
+            await asyncio.sleep(0.2)
+        return False
+
     stop = asyncio.Event()
     poller: asyncio.Task | None = None
+    limit: asyncio.Timeout | None = None
+    t_call = now()
     try:
-        if opt.mode == "external":
-            result["agent_io"] = "voice"
-            await join_external(room, backend, opt, result, now)
-            await camera.publish(room)
-            camera.show(0, now())
-            await mic.publish(room)
-            run_env = await external_handover(room, opt, result, now)
-            await asyncio.sleep(opt.settle_s)  # the agent subscribes to our tracks
-        else:
-            await join_session(room, backend, result, now, creds)
-            await camera.publish(room)
-            camera.show(0, now())
-            await mic.publish(room)
-            poller = asyncio.create_task(poll_transcript(stop))
+        # The limit is for the whole call. The finally block ends the call.
+        async with asyncio.timeout(opt.max_call_s) as limit:
+            if opt.mode == "external":
+                result["agent_io"] = "voice"
+                await join_external(room, backend, opt, result, now)
+                await camera.publish(room)
+                camera.show(0, now())
+                await mic.publish(room)
+                run_env = await external_handover(room, opt, result, now)
+                await asyncio.sleep(opt.settle_s)  # the agent subscribes to our tracks
+            else:
+                await join_session(room, backend, result, now, creds)
+                await camera.publish(room)
+                camera.show(0, now())
+                await mic.publish(room)
+                poller = asyncio.create_task(poll_transcript(stop))
 
-        # The agent greets first in SOLO mode. Wait until the greeting ends, so
-        # the clip does not interrupt it.
-        deadline = time.monotonic() + opt.greeting_wait_s
-        while time.monotonic() < deadline:
-            if rec.last_voice_t is not None and now() - rec.last_voice_t > 1.5:
-                break
-            await asyncio.sleep(0.2)
-        result["t_greeting_end"] = rec.last_voice_t
-        result["agent_joined"] = result.get("agent_joined") or "agent_identity" in result
+            # The agent greets first in SOLO mode. Wait until the greeting ends, so
+            # the clip does not interrupt it.
+            deadline = time.monotonic() + opt.greeting_wait_s
+            while time.monotonic() < deadline:
+                if rec.last_voice_t is not None and now() - rec.last_voice_t > 1.5:
+                    break
+                await asyncio.sleep(0.2)
+            result["t_greeting_end"] = rec.last_voice_t
+            result["agent_joined"] = result.get("agent_joined") or "agent_identity" in result
 
-        schedule = picture_schedule(ex, clip_s)
-        clip_start = now()
-        result["t_clip_start"] = clip_start
+            schedule = picture_schedule(ex, clip_s)
+            clip_start = now()
+            result["t_clip_start"] = clip_start
 
-        async def switch_pictures() -> None:
-            for start, idx in schedule[1:]:
-                await asyncio.sleep(max(0.0, clip_start + start - now()))
-                camera.show(idx, now())
+            async def switch_pictures() -> None:
+                for start, idx in schedule[1:]:
+                    await asyncio.sleep(max(0.0, clip_start + start - now()))
+                    camera.show(idx, now())
 
-        switcher = asyncio.create_task(switch_pictures())
-        await mic.play(clip)
-        clip_end = now()
-        result["t_clip_end"] = clip_end
+            switcher = asyncio.create_task(switch_pictures())
+            await mic.play(clip)
+            clip_end = now()
+            result["t_clip_end"] = clip_end
 
-        # Listen until the agent answered and has been quiet for silence_s, or
-        # max_answer_s passed.
-        end_by = clip_end + opt.max_answer_s
-        while now() < end_by:
-            spoke = rec.last_voice_t is not None and rec.last_voice_t > clip_end
-            if spoke and now() - rec.last_voice_t > opt.silence_s:  # type: ignore[operator]
-                break
-            await asyncio.sleep(0.2)
-        result["timed_out"] = now() >= end_by
-        await asyncio.sleep(opt.transcript_grace_s)  # transcript batches every 2 s
-        switcher.cancel()
+            # Listen until the agent answered and has been quiet for silence_s, or
+            # max_answer_s passed.
+            result["timed_out"] = not await answered(clip_end)
+            if then_clip:
+                # Skip it when the call has no time left for it and an answer.
+                need = len(then_clip) / 2 / SR + THEN_MIN_S
+                if opt.max_call_s is None or t_call + opt.max_call_s - now() > need:
+                    result["t_then_start"] = now()
+                    await mic.play(then_clip)
+                    result["t_then_end"] = now()
+                    result["then_answered"] = await answered(result["t_then_end"])
+                else:
+                    result["then_skipped"] = "no time left"
+            await asyncio.sleep(opt.transcript_grace_s)  # transcript batches every 2 s
+            switcher.cancel()
     except SimError as exc:
         result["error"] = str(exc)
+    except TimeoutError as exc:
+        if limit is not None and limit.expired():
+            result["call_limit_reached"] = True
+        else:
+            result["error"] = f"TimeoutError: {exc}"
     except Exception as exc:
         log.exception("example %s failed", ex.id)
         result["error"] = f"{type(exc).__name__}: {exc}"
@@ -1226,13 +1276,12 @@ async def run_agent_example(ex: Example, opt: RunOptions) -> dict:
         # Our caller leaving ends the run: the external agent gets no new token.
         result["run_env_removed"] = remove_run_env(run_env) if run_env else None
         stop.set()
+        if creds:  # first: a call that stays open costs LiveKit minutes
+            result["call_ended"] = await end_session(backend, creds)
+            result["t_end"] = now()
         if poller:
             with contextlib.suppress(Exception):
                 await poller
-        if creds:
-            with contextlib.suppress(Exception):
-                await backend.call("POST", f"/v1/sessions/{creds['session_id']}/end",
-                                   token=creds["token"])
         await camera.aclose()
         await mic.aclose()
         await rec.aclose()
@@ -1792,6 +1841,11 @@ def build_parser() -> argparse.ArgumentParser:
                      help="agent modes: stop this many seconds after the agent stops talking")
     run.add_argument("--max-answer", type=float, default=60.0,
                      help="agent modes: stop this many seconds after the clip at the latest")
+    run.add_argument("--max-call", type=float,
+                     help="agent modes: end the call after this many seconds in all cases "
+                          f"(prod: default and maximum {PROD_MAX_CALL_S:.0f})")
+    run.add_argument("--then-audio", type=Path,
+                     help="agent modes: a second voice clip after the answer")
     run.add_argument("--greeting-wait", type=float, default=20.0,
                      help="agent modes: wait at most this long for the greeting to end")
     run.add_argument("--allow-cloud-inference", action="store_true",
@@ -1930,6 +1984,7 @@ def main(argv: list[str] | None = None) -> int:
             silence_s=args.silence, max_answer_s=args.max_answer,
             greeting_wait_s=args.greeting_wait, alias=args.alias, call=args.call,
             agent_wait_s=agent_wait, reply_timeout_s=args.reply_timeout, settle_s=settle,
+            max_call_s=max_call_s(args.mode, args.max_call), then_audio=args.then_audio,
             write=not args.print_only, run_env_dir=args.run_env_dir,
             run_env_user=args.run_env_user, token_ttl_s=args.token_ttl,
             gpu_hold=not args.no_gpu_hold, agent_io=args.agent_io,

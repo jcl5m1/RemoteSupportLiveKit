@@ -85,6 +85,8 @@ A manifest is JSONL (one object on each line) or JSON (a list, or `{"examples": 
 3. It waits until the agent greeting ends (at most `--greeting-wait`, 20 s).
 4. It plays the voice clip on the microphone in real time. It changes the pictures on the schedule.
 5. It records the agent audio. It stops when the agent has answered and is silent for `--silence` (4 s), or `--max-answer` (60 s) after the clip.
+
+With `--then-audio FILE`, the caller says a second clip after the answer (for example spoken feedback). `--max-call S` ends the call after S seconds in all cases. In mode `prod`, the limit is always 60 s or less. The tool also ends the call after an error, and `call_ended` in `result.json` shows that the backend accepted the end.
 6. It ends the session (`POST /v1/sessions/<id>/end`).
 
 The agent sees the pictures only when vision is on (`AGENT_VISION=true`, see below). The stack turns it on. Production has vision off.
