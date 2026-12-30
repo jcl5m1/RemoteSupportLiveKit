@@ -1,6 +1,6 @@
 """Speed test of the Gemma server with the prompt of the support agent (#2634).
 
-    ~/rs-gemma/venv/bin/python scripts/gemma/bench.py [--n 10] [--image a.jpg]
+    agent/.venv/bin/python scripts/gemma/bench.py [--n 10] [--image a.jpg]
 
 Reports, as median and slowest of N calls:
   first token      time to the first text

@@ -18,6 +18,7 @@ MODEL=${GEMMA_MODEL:-nvidia/Gemma-4-26B-A4B-NVFP4}
 REVISION=${GEMMA_REVISION:-a19cfe00be84}
 VLLM_VERSION=${GEMMA_VLLM_VERSION:-0.34.0}
 KV_CACHE=${GEMMA_KV_CACHE:-3G}
+FRACTION=${GEMMA_GPU_FRACTION:-0.25}        # vLLM checks at the start that this much is free
 MEM=${GEMMA_MEM:-28G}                      # memory limit for heavy
 CONTEXT=${GEMMA_CONTEXT:-16384}
 KEY_FILE=$HOME_DIR/api-key.env             # VLLM_API_KEY=..., mode 600
@@ -52,7 +53,7 @@ cmd_run() {
   export HF_HOME=$HOME_DIR/hf HF_HUB_OFFLINE=1 VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
   exec "$HOME_DIR/venv/bin/vllm" serve "$MODEL" --revision "$REVISION" \
     --served-model-name gemma --host 127.0.0.1 --port "$PORT" \
-    --kv-cache-memory-bytes "$KV_CACHE" --max-model-len "$CONTEXT" --max-num-seqs 4 \
+    --gpu-memory-utilization "$FRACTION" --kv-cache-memory-bytes "$KV_CACHE" --max-model-len "$CONTEXT" --max-num-seqs 4 \
     --limit-mm-per-prompt '{"image": 2, "video": 0, "audio": 0}' \
     --reasoning-parser gemma4 --disable-log-requests
 }

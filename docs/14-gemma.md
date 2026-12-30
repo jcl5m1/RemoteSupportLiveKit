@@ -63,7 +63,7 @@ scripts/gemma/gemma.sh setup      # environment, weights, key; no GPU use
 scripts/gemma/gemma.sh install    # systemd user units
 scripts/gemma/gemma.sh start      # server and tunnel, also after a reboot
 scripts/gemma/gemma.sh status
-~/rs-gemma/venv/bin/python scripts/gemma/bench.py --image picture.jpg
+agent/.venv/bin/python scripts/gemma/bench.py --image picture.jpg
 scripts/gemma/golive.sh check     # no change
 scripts/gemma/golive.sh on
 scripts/gemma/golive.sh rollback
