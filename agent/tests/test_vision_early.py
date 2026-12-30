@@ -76,14 +76,16 @@ def _pictures(ctx: llm.ChatContext) -> int:
 
 
 class _Call:
-    def __init__(self, *, mode=AgentMode.SOLO, ai=True, frame=True) -> None:
+    def __init__(self, *, mode=AgentMode.SOLO, ai=True, vision=True) -> None:
         self.state = SimpleNamespace(mode=mode, ai_enabled=ai, caller_identity="caller")
         self.camera = CallerCamera("caller")
-        self.camera.latest = _frame() if frame else None
+        self.camera.latest = _frame()
         self.llm = _Recorder()
         self.session = AgentSession(llm=self.llm)
         self.agent = SupportAgent(
-            self.state, sink=SimpleNamespace(emit=lambda **_: None), camera=self.camera
+            self.state,
+            sink=SimpleNamespace(emit=lambda **_: None),
+            camera=self.camera if vision else None,
         )
 
     async def __aenter__(self) -> Self:
@@ -93,8 +95,13 @@ class _Call:
     async def __aexit__(self, *_) -> None:
         await self.session.aclose()
 
-    async def turn(self, text: str, *, early: bool) -> None:
-        """What the SDK does with one spoken turn."""
+    def answers(self) -> int:
+        items = self.agent.chat_ctx.items
+        return sum(getattr(i, "role", "") == "assistant" for i in items)
+
+    async def turn(self, text: str, *, early: bool, between=None) -> None:
+        """What the SDK does with one spoken turn. ``between`` runs after the
+        early request and before the end of the turn."""
         activity = self.session._activity
         if early:
             activity.on_preemptive_generation(
@@ -103,6 +110,8 @@ class _Call:
                 )
             )
             await asyncio.sleep(0.05)
+        if between is not None:
+            between()
         activity.on_end_of_turn(_end_of_turn(text))
         await asyncio.sleep(0.2)
 
@@ -129,11 +138,11 @@ async def test_the_used_answer_has_the_picture(early) -> None:
         assert _pictures(call.llm.requests[0]) == 1
 
 
-async def test_no_frame_is_said_in_the_early_request_too() -> None:
-    async with _Call(frame=False) as call:
-        await call.turn("What do you see?", early=True)
-        assert len(call.llm.requests) == 1
-        assert NO_FRAME in call.llm.requests[0].items[-1].content
+async def test_without_vision_the_early_answer_is_used() -> None:
+    async with _Call(vision=False) as call:
+        await call.turn("Which button is it?", early=True)
+        assert [_pictures(r) for r in call.llm.requests] == [0]
+        assert call.answers() == 1
 
 
 async def test_only_the_newest_turn_gets_a_picture_and_the_history_keeps_none() -> None:
@@ -167,3 +176,61 @@ async def test_a_direct_question_with_a_support_person_has_the_picture() -> None
     async with _Call(mode=AgentMode.ASSISTED) as call:
         await call.turn("Hey assistant, which button is it?", early=True)
         assert [_pictures(r) for r in call.llm.requests] == [1]
+
+
+def _set(call, **values):
+    return lambda: call.state.__dict__.update(values)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ({"ai_enabled": False}, {"ai_enabled": True}),
+        ({"mode": AgentMode.ASSISTED}, {"mode": AgentMode.SOLO}),
+    ],
+)
+async def test_the_agent_may_answer_from_the_middle_of_a_turn(before, after) -> None:
+    """Nothing is sent before the change. The turn then gets a real answer, not
+    the empty early one."""
+    async with _Call() as call:
+        call.state.__dict__.update(before)
+        seen = []
+
+        def change() -> None:
+            seen.append(len(call.llm.requests))
+            call.state.__dict__.update(after)
+
+        await call.turn("Which button is it?", early=True, between=change)
+        assert seen == [0]
+        assert len(call.llm.requests) == 1
+        assert _pictures(call.llm.requests[0]) == 1
+        assert call.answers() == 1
+        # The next turn is normal again: its early answer is used.
+        await call.turn("And now?", early=True)
+        assert len(call.llm.requests) == 2 and call.answers() == 2
+
+
+@pytest.mark.parametrize("after", [{"ai_enabled": False}, {"mode": AgentMode.ASSISTED}])
+async def test_the_agent_must_be_silent_from_the_middle_of_a_turn(after) -> None:
+    """The early request was made while the AI answered. No other one follows."""
+    async with _Call() as call:
+        await call.turn("Which button is it?", early=True, between=_set(call, **after))
+        assert len(call.llm.requests) == 1
+        assert call.answers() == 0
+        await call.turn("Is it the red one?", early=True)
+        assert len(call.llm.requests) == 1
+        assert call.answers() == 0
+
+
+async def test_ai_off_stops_a_greeting_too() -> None:
+    async with _Call(ai=False) as call:
+        await asyncio.wait_for(call.session.generate_reply(instructions="Greet."), timeout=5)
+        assert call.llm.requests == []
+
+
+async def test_no_frame_is_said_in_the_early_request_too() -> None:
+    async with _Call() as call:
+        call.camera.latest = None
+        await call.turn("What do you see?", early=True)
+        assert len(call.llm.requests) == 1
+        assert NO_FRAME in call.llm.requests[0].items[-1].content

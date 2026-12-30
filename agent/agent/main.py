@@ -28,6 +28,7 @@ import sys
 
 from livekit import agents, rtc
 from livekit.agents import Agent, AgentSession, llm, room_io
+from ulid import ULID
 
 from . import gemma, models, voice_tap
 from .config import get_agent_settings
@@ -64,6 +65,7 @@ class SupportAgent(Agent):
         self._state = state
         self._sink = sink
         self._camera = camera
+        self._early_refused = False  # the last request for a turn was not made
         self.feedback: FeedbackFlow | None = None  # set when the session exists
         super().__init__(instructions=self._with_vision(compose_instructions(state.mode)))
 
@@ -90,9 +92,8 @@ class SupportAgent(Agent):
         """The gate and the picture, at the time of the LLM request.
 
         The SDK can start the request before ``on_user_turn_completed`` (early
-        answer generation, #2668). Without the gate here, the words of a caller
-        go to the LLM also when the AI is off or a support person leads, and a
-        picture that is added in the hook comes too late.
+        answer generation, #2668), so both belong here, not only in the hook.
+        No request goes out while the AI is off or a support person leads.
         """
         last = next(
             (
@@ -102,9 +103,13 @@ class SupportAgent(Agent):
             ),
             None,
         )
-        # Without a caller turn that waits (the greeting), there is nothing to check.
+        if not self._state.ai_enabled:
+            self._early_refused = True
+            return
+        # Without a caller turn that waits (the greeting), nobody spoke to answer.
         if last is not None and last.role == "user":
-            if not self._may_answer(last.text_content or ""):
+            self._early_refused = not self._may_answer(last.text_content or "")
+            if self._early_refused:
                 return
             if self._camera is not None:
                 chat_ctx = self._camera.with_picture(chat_ctx)
@@ -132,6 +137,15 @@ class SupportAgent(Agent):
 
         if not self._may_answer(new_message.text_content or ""):
             raise agents.StopResponse()
+        if self._early_refused:
+            # The AI may answer since a moment ago (AI switched on, or the support
+            # person left). The SDK would use the early answer, which is empty. It
+            # makes a new request when the context changes: a new id is enough.
+            self._early_refused = False
+            if turn_ctx.items:
+                turn_ctx.items[-1] = turn_ctx.items[-1].model_copy(
+                    update={"id": f"item_{ULID()}"}
+                )
         if self._watch is not None:
             self._watch.expect_answer()
 
@@ -270,7 +284,7 @@ async def _run_session(
 
     # In SOLO mode the instructions tell the agent to greet; because the input
     # pipeline is waiting on caller speech, prompt a proactive greeting now.
-    if state.mode is AgentMode.SOLO:
+    if state.mode is AgentMode.SOLO and state.ai_enabled:
         logger.info("generating proactive greeting")
         watch.expect_answer()
         try:
