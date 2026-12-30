@@ -39,6 +39,7 @@ from agent.prompts import (
 from agent.replay import build_context
 from agent.state import AgentMode, SessionState
 from agent.support_transcriber import SupportTranscriber
+from agent.vision_input import NO_CAMERA_NOTE
 
 from .end_phrases import END, MAYBE, OTHER
 from .test_agent_core import _FakeSink, _turn
@@ -922,4 +923,6 @@ async def test_the_mode_when_the_caller_comes_back(supporter):
     room.join(_person("caller-1", "Sam"))
     await asyncio.sleep(0.01)
     assert state.mode is (AgentMode.ASSISTED if supporter else AgentMode.SOLO)
-    assert agent.instructions == compose_instructions(state.mode, support_unverified=supporter)
+    # Without a camera, the agent adds its note to each mode text (#2634).
+    mode_text = compose_instructions(state.mode, support_unverified=supporter)
+    assert agent.instructions == mode_text + NO_CAMERA_NOTE

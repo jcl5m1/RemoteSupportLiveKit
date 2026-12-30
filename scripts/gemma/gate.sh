@@ -51,6 +51,11 @@ part() { local name=$1; shift; echo; echo "=== $name ($(date -u +%T))"; "$@" || 
 call_stack() {
   env SIM_HOME="$WORK" SIM_STACK="$WORK/stack" REPO="${GATE_REPO:-$ROOT}" SIM_LLM_ENV="$WORK/llm.env" bash "$WORK/stack.sh" "$@"
 }
+free_port() {  # the first port from $1 that nobody uses (other tests start databases too)
+  local p=$1
+  while [ -n "$(ss -Hltn "sport = :$p")" ] || docker ps --format '{{.Ports}}' | grep ":$p->" >/dev/null; do p=$((p + 1)); done
+  echo "$p"
+}
 call_setup() {
   mkdir -p "$WORK"/stack/{bin,logs,storage} "$WORK/clip"; chmod 700 "$WORK" "$WORK/stack"
   ln -sfn "$HOME/rs-sim/stack/envs" "$WORK/stack/envs"
@@ -59,7 +64,7 @@ call_setup() {
   # Whisper model does not fit in that (it swaps, and answers come too late).
   sed -e 's/^STT_MODEL=${SIM_STT_MODEL.*/STT_MODEL=whisper-small/' \
     -e 's/rs-sim-/rs-gemmacall-/g; s/rs-sim=/rs-gemmacall=/g; s/--class ml-cpu \(--disk none \)\{0,1\}--mem 8G/--class ml-cpu --disk none --mem 3900M/' \
-    -e 's/^PG_PORT=.*/PG_PORT=5472/; s/^LIVEKIT_PORT=.*/LIVEKIT_PORT=7995/; s/^UDP_START=.*/UDP_START=50700/' \
+    -e "s/^PG_PORT=.*/PG_PORT=$(free_port 5472)/" -e 's/^LIVEKIT_PORT=.*/LIVEKIT_PORT=7995/; s/^UDP_START=.*/UDP_START=50700/' \
     -e 's/^UDP_END=.*/UDP_END=50800/; s/^BACKEND_PORT=.*/BACKEND_PORT=8140/; s/^SPEECH_PORT=.*/SPEECH_PORT=8440/' \
     "$ROOT/scripts/sim-call/stack.sh" >"$WORK/stack.sh"
   ( umask 077
