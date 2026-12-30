@@ -27,7 +27,7 @@ from ..db import AsyncSessionLocal
 from ..models import ParticipantRole, Session, SessionParticipant, SessionState
 from ..schemas import FailureDetail
 from . import dispatch, failures, room_people
-from .livekit_tokens import UNVERIFIED_SUPPORT_PREFIX, is_agent_identity, room_name_for
+from .livekit_tokens import UNVERIFIED_SUPPORT_PREFIX, is_agent_identity
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -170,9 +170,11 @@ _silenced: dict[uuid.UUID, bool] = {}  # True: the change is done, tell the agen
 
 async def _is_newest_agent(lkapi: api.LiveKitAPI, session_id: uuid.UUID, identity: str) -> bool:
     """An agent that hung can come back after the next one is in the call."""
-    resp = await lkapi.room.list_participants(
-        api.ListParticipantsRequest(room=room_name_for(session_id))
-    )
+    async with AsyncSessionLocal() as db:
+        room = await db.scalar(select(Session.room_name).where(Session.id == session_id))
+    if room is None:
+        return False
+    resp = await lkapi.room.list_participants(api.ListParticipantsRequest(room=room))
     agents = [p for p in resp.participants if is_agent_identity(p.identity)]
     newest = max(agents, key=lambda p: (p.joined_at, p.joined_at_ms), default=None)
     return newest is not None and newest.identity == identity

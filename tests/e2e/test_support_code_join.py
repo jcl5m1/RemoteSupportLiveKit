@@ -193,6 +193,97 @@ def test_mute_at_the_moment_of_the_permission(browser: Browser) -> None:
     _end(call)
 
 
+# The microphone needs 2.5 s to start, and the camera can be missing.
+SLOW_DEVICES = """([noCamera]) => {
+    const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    window.started = [];
+    navigator.mediaDevices.getUserMedia = async (c) => {
+        window.started.push(c.video ? 'video' : 'audio');
+        if (c.audio && !c.video) await new Promise((r) => setTimeout(r, 2500));
+        if (c.video && noCamera) throw new DOMException('no device', 'NotFoundError');
+        return real(c);
+    }; }"""
+MIC_STARTS = "(window.started || []).includes('audio')"
+MIC_ON = "window.testState.room.localParticipant.isMicrophoneEnabled"
+
+
+def _switch(page: Page, toggle: str) -> None:
+    page.evaluate("id => document.getElementById(id).click()", toggle)
+
+
+@pytest.mark.parametrize("no_camera", [False, True])
+@pytest.mark.parametrize("control", ["micEnabledToggle", "muteAllBtn"])
+def test_microphone_off_while_the_devices_start(
+    browser: Browser, no_camera: bool, control: str
+) -> None:
+    """What the page shows is what the devices do, also if the camera fails."""
+    if not BACKEND_URL.startswith(("https:", "http://127.0.0.1")):
+        pytest.skip("a browser gives no camera to a page without HTTPS")
+    page = browser.new_context(permissions=["camera", "microphone"]).new_page()
+    page.goto(f"{BACKEND_URL}/?call=e2e-{uuid.uuid4().hex[:8]}")
+    page.fill("#nameInput", "Bo")
+    page.evaluate(SLOW_DEVICES, [no_camera])
+    page.click("#joinCallBtn")
+    page.click("#consentYes")
+    page.wait_for_function(MIC_STARTS, timeout=30_000)
+    page.wait_for_timeout(300)
+    _switch(page, control)
+    page.wait_for_timeout(6000)
+    assert page.evaluate(MIC_ON) is False
+    cameras = page.evaluate("window.started.filter(x => x === 'video').length")
+    assert cameras <= 2  # a missing camera is not asked again and again
+    _switch(page, control)
+    page.wait_for_function(MIC_ON, timeout=20_000)
+
+
+def test_microphone_off_and_on_quickly_in_settings(browser: Browser) -> None:
+    """The last choice counts, not the device that is ready last."""
+    if not BACKEND_URL.startswith(("https:", "http://127.0.0.1")):
+        pytest.skip("a browser gives no camera to a page without HTTPS")
+    page = browser.new_context(permissions=["camera", "microphone"]).new_page()
+    page.add_init_script("localStorage.setItem('media.mic', 'off')")
+    page.goto(f"{BACKEND_URL}/?call=e2e-{uuid.uuid4().hex[:8]}")
+    page.fill("#nameInput", "Bo")
+    page.evaluate(SLOW_DEVICES, [False])
+    page.click("#joinCallBtn")
+    page.click("#consentYes")
+    _connected(page)
+    page.wait_for_timeout(2000)
+    _switch(page, "micEnabledToggle")
+    page.wait_for_function(MIC_STARTS, timeout=10_000)
+    page.wait_for_timeout(300)
+    _switch(page, "micEnabledToggle")
+    page.wait_for_timeout(5000)
+    assert page.evaluate(MIC_ON) is False
+
+
+def test_supporter_switches_the_microphone_off_without_a_camera(browser: Browser) -> None:
+    if not BACKEND_URL.startswith(("https:", "http://127.0.0.1")):
+        pytest.skip("a browser gives no camera to a page without HTTPS")
+    call, caller = _caller(browser)
+    page = _support_page(browser, call["join_code"], synthetic=False)
+    page.evaluate(SLOW_DEVICES, [True])
+    _join(page, "Dana")
+    page.get_by_role("button", name="Agree and join").click()
+    page.wait_for_function(MIC_STARTS, timeout=90_000)
+    page.wait_for_timeout(300)
+    _switch(page, "micEnabledToggle")
+    page.wait_for_timeout(8000)
+    assert caller.evaluate(SENDS % 0)
+    _switch(page, "micEnabledToggle")
+    caller.wait_for_function(SENDS % 1, timeout=20_000)
+    # Muted, and the page loads again: still muted.
+    page.locator("#muteAllBtn").click()
+    caller.wait_for_function(SENDS % 0, timeout=20_000)
+    page.reload()
+    page.get_by_role("button", name="Reconnect to your last call").click()
+    _connected(page)
+    _spoken(page, 1)
+    page.wait_for_timeout(2500)
+    assert caller.evaluate(SENDS % 0)
+    _end(call)
+
+
 def test_wrong_code_and_refused_consent(browser: Browser) -> None:
     call, _caller_page = _caller(browser)
     page = _support_page(browser, "")

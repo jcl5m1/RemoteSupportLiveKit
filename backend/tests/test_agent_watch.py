@@ -66,8 +66,9 @@ async def _call(
     now = datetime.now(UTC)  # not at the import: the suite takes a minute
     sid = uuid.uuid4()
     fields.setdefault("state", SessionState.ACTIVE)
+    fields.setdefault("room_name", room_name_for(sid))
     async with agent_watch.AsyncSessionLocal() as db:
-        db.add(Session(id=sid, room_name=room_name_for(sid), caller_identity="caller-1", **fields))
+        db.add(Session(id=sid, caller_identity="caller-1", **fields))
         await db.flush()
         for role, identity, left in (
             (ParticipantRole.CALLER, "caller-1", caller_left),
@@ -196,7 +197,7 @@ async def test_a_late_end_of_the_old_agent_does_not_remove_the_new_one(app) -> N
 
 # --- without a working agent, an unverified supporter is silent (#2716) ---
 
-GUEST = "support-guest-1"
+GUEST, ROOM = "support-guest-1", "rs_another-id"
 
 
 class _Room(_LiveKit):
@@ -210,6 +211,10 @@ class _Room(_LiveKit):
         self.down = False
 
     async def list_participants(self, request):
+        async with agent_watch.AsyncSessionLocal() as db:
+            rooms = (await db.execute(select(Session.room_name))).scalars().all()
+        if request.room not in rooms:
+            return api.ListParticipantsResponse()
         if self.down:
             raise RuntimeError("LiveKit is down")
         return api.ListParticipantsResponse(
@@ -242,7 +247,8 @@ def clock(monkeypatch):
 
 
 async def _with_supporter(identity: str = GUEST) -> uuid.UUID:
-    return await _call(agent_left=None, support_identity=identity)
+    # As in a real call: the room name does not have the id of the session.
+    return await _call(agent_left=None, support_identity=identity, room_name=ROOM)
 
 
 async def test_a_supporter_is_silent_soon_after_the_last_beat(app, clock) -> None:
@@ -365,7 +371,7 @@ async def test_the_supporter_is_silent_when_the_agent_leaves(app, clock, others,
     app.state.lkapi = lk
     event = api.WebhookEvent(
         event="participant_left",
-        room=api.Room(name=room_name_for(sid)),
+        room=api.Room(name=ROOM),
         participant=api.ParticipantInfo(identity="agent-AJ_1", sid="PA_1"),
     )
     await _handle_participant_left(type("Req", (), {"app": app})(), event)
