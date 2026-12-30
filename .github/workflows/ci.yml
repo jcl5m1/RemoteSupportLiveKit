@@ -77,6 +77,26 @@ jobs:
       - run: ruff check ../scripts/sim-call
       - run: pytest -q ../scripts/sim-call
 
+  recorder:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: recorder
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: recorder/go.mod
+          cache-dependency-path: recorder/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: test -z "$(gofmt -l .)" && go vet ./... && go test ./...
+      - run: CGO_ENABLED=0 go build -o bin/recorder . && docker build -q -f ../infra/Dockerfile.recorder .
+      - run: pip install -r requirements.txt numpy pytest ruff
+      - run: ruff check . ../scripts/recorder-e2e
+      - run: pytest -q
+
   flutter:
     runs-on: ubuntu-latest
     defaults:

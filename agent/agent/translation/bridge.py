@@ -222,8 +222,9 @@ class TranslationBridge:
             logger.debug("dropping duplicate final from %s", identity)
             return
         self._last_finals[identity] = alt.text.strip().lower()
+        # Never the words: the consent text says that we do not save them (#2641).
         logger.info(
-            "final from %s (stt lang=%s): %r", identity, alt.language, alt.text[:80]
+            "final from %s (stt lang=%s): %d chars", identity, alt.language, len(alt.text)
         )
         event = await self._core.handle_turn(
             speaker=identity, text=alt.text, detected_language=alt.language

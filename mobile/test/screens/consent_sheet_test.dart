@@ -28,8 +28,8 @@ void main() {
       );
 
       expect(find.text('This call will be recorded and transcribed.'), findsOneWidget);
-      expect(find.text('I agree — start the call'), findsOneWidget);
-      expect(find.text('I decline'), findsOneWidget);
+      expect(find.text('Agree and join'), findsOneWidget);
+      expect(find.text('Do not agree'), findsOneWidget);
     });
 
     testWidgets('accept records consent and stores caller token', (tester) async {
@@ -45,7 +45,7 @@ void main() {
 
       expect(fake.callerToken, 'caller-jwt');
 
-      await tester.tap(find.text('I agree — start the call'));
+      await tester.tap(find.text('Agree and join'));
       await tester.pump();
 
       expect(fake.consentRecorded, true);
@@ -64,11 +64,13 @@ void main() {
         ),
       );
 
-      await tester.tap(find.text('I decline'));
+      await tester.tap(find.text('Do not agree'));
       await tester.pump();
 
       expect(fake.consentRecorded, true);
       expect(fake.lastConsentAccepted, false);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('You declined'), findsOneWidget);
     });
   });
 }

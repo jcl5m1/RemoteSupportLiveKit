@@ -17,8 +17,10 @@ How to use the RemoteSupportLiveKit system as a caller or support operator.
 1. Open the app and choose **"I need help"**.
 2. Enter your display name (optional) and tap **Start**.
 3. Read the consent screen carefully. The call is recorded and transcribed.
-   - Tap **Agree** to continue.
-   - Tap **Decline** to end the session.
+   We use recordings to help you, to fix problems, and to develop and train our
+   products. Support and open-call guests see the same question on each connect.
+   - Tap **Agree and join** to continue.
+   - Tap **Do not agree** to end the attempt.
 4. You land in the **Waiting Room**. You see your own camera preview and a
    6-character join code (for example `K7R2XM`) plus a QR code.
 5. Share the code or QR with support. You can also tap the share button to send
@@ -34,6 +36,9 @@ How to use the RemoteSupportLiveKit system as a caller or support operator.
   joins, the agent goes silent by default unless support turns it back on.
 - A "REC" indicator appears when the call is being recorded.
 - Live captions appear at the bottom of the screen.
+- Say "feedback" to leave feedback by voice. The assistant asks for your comment
+  and says when it is saved. You can also say it in one sentence: "Feedback, the
+  answer was too slow." Say "cancel" to stop.
 
 ### Ending the call
 
@@ -107,8 +112,9 @@ page shows the same errors as the app ("Support session not found", etc.).
 ### After the call
 
 After hanging up, admins can download recordings and exports from the session
-summary. Recordings and transcripts are retained according to the configured
-lifecycle policy (default 30 days) and can be purged early by an admin.
+summary. Calls under the present consent text (v2.0) are kept for 5 years. An
+admin can delete them earlier. See
+[08](08-security-compliance.md#retention--deletion).
 
 ## Open group calls
 
@@ -188,8 +194,8 @@ call's recordings. The phone shows a white flash and a notice whenever someone
 takes a photo, switches its camera, or turns its light on or off.
 
 To watch recordings, use **View recordings** on the join screen or in the gear
-(settings) menu during the call. Anyone with the call link can view and
-download them, so treat the link as private if recordings are sensitive.
+(settings) menu during the call. You must sign in with a support account
+(lgitech.net). The call link alone does not open them.
 
 Alongside the videos, each call keeps an **Interaction log** (listed in the same
 viewer): a timestamped record of chat messages and `/show` links, pointer

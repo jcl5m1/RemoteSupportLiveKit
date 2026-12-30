@@ -8,8 +8,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/call_state.dart';
+import '../models/consent.dart';
 import '../providers.dart';
 import '../services/api_client.dart';
+import '../widgets/consent_dialog.dart';
 import 'waiting_room.dart';
 
 class ConsentSheetScreen extends ConsumerStatefulWidget {
@@ -26,8 +28,8 @@ class _ConsentSheetScreenState extends ConsumerState<ConsentSheetScreen> {
   String? _error;
 
   String get _sessionId => widget.session['session_id'] as String;
-  String get _consentText => widget.session['consent_text'] as String? ?? '';
-  String get _consentVersion => widget.session['consent_text_version'] as String? ?? '';
+  late String _consentText = widget.session['consent_text'] as String? ?? '';
+  late String _consentVersion = widget.session['consent_text_version'] as String? ?? '';
   String get _callerToken => widget.session['caller_session_token'] as String? ?? '';
 
   @override
@@ -35,10 +37,6 @@ class _ConsentSheetScreenState extends ConsumerState<ConsentSheetScreen> {
     super.initState();
     ref.read(apiClientProvider).setCallerToken(_callerToken);
   }
-
-  Future<void> _accept() async => _submit(true);
-
-  Future<void> _decline() async => _submit(false);
 
   Future<void> _submit(bool accepted) async {
     setState(() {
@@ -78,44 +76,24 @@ class _ConsentSheetScreenState extends ConsumerState<ConsentSheetScreen> {
           (_) => false,
         );
       } else {
-        final recordingEnabled = widget.session['recording_enabled'] as bool? ?? true;
-        if (recordingEnabled) {
-          // Without the fallback flag the session ends here.
-          Navigator.of(context).pushAndRemoveUntil(
-            MaterialPageRoute(
-              builder: (_) => const _DeclinedSummaryScreen(),
-            ),
-            (_) => false,
-          );
-        } else {
-          // Fallback: proceed unrecorded. The server still creates a room but
-          // disables egress. Live path identical to accepted for the caller.
-          final livekit = response['livekit'] as Map<String, dynamic>?;
-          if (livekit != null) {
-            final controller = ref.read(callControllerProvider.notifier);
-            await controller.connect(
-              wsUrl: livekit['ws_url'] as String,
-              token: livekit['token'] as String,
-              role: Role.caller,
-              sessionId: _sessionId,
-              tokenExpiresAt: _parseIso(livekit['expires_at'] as String?),
-              joinCode: widget.session['join_code'] as String?,
-            );
-          }
-          if (!mounted) return;
-          Navigator.of(context).pushAndRemoveUntil(
-            MaterialPageRoute(
-              builder: (_) => WaitingRoomScreen(
-                joinCode: widget.session['join_code'] as String? ?? '',
-                unrecorded: true,
-              ),
-            ),
-            (_) => false,
-          );
-        }
+        // "Do not agree" ends the attempt; the start screen stays below.
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const _DeclinedSummaryScreen()),
+          (route) => route.isFirst,
+        );
       }
     } on ApiException catch (e) {
-      setState(() => _error = e.message);
+      final question = consentQuestion(e.code, e.details);
+      setState(() {
+        if (question == null) {
+          _error = e.message;
+        } else {
+          // The text changed after this session was created: ask again.
+          _consentText = question.text;
+          _consentVersion = question.version;
+          _error = 'The text changed. Please read it again.';
+        }
+      });
     } catch (e) {
       setState(() => _error = 'Could not record consent. Please try again.');
     } finally {
@@ -136,47 +114,52 @@ class _ConsentSheetScreenState extends ConsumerState<ConsentSheetScreen> {
   Widget build(BuildContext context) {
     return PopScope(
       canPop: false,
-      child: Scaffold(
-        appBar: AppBar(
-          title: const Text('Consent to record'),
-          automaticallyImplyLeading: false,
-        ),
-        body: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(24.0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(
-                  child: SingleChildScrollView(
-                    child: Text(
-                      _consentText,
-                      style: Theme.of(context).textTheme.bodyLarge,
-                    ),
+      // The screen reader speaks this label when the screen opens, so the full
+      // text is read without a search on the screen.
+      child: Semantics(
+        scopesRoute: true,
+        namesRoute: true,
+        explicitChildNodes: true,
+        label: '$consentTitle. $_consentText',
+        child: _page(context),
+      ),
+    );
+  }
+
+  Widget _page(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(consentTitle),
+        automaticallyImplyLeading: false,
+      ),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(24.0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  child: Text(
+                    _consentText,
+                    style: Theme.of(context).textTheme.bodyLarge,
                   ),
                 ),
-                if (_error != null) ...[
-                  const SizedBox(height: 16),
-                  Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-                ],
+              ),
+              if (_error != null) ...[
                 const SizedBox(height: 16),
-                FilledButton(
-                  onPressed: _loading ? null : _accept,
-                  child: _loading
-                      ? const SizedBox(
-                          height: 20,
-                          width: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                        )
-                      : const Text('I agree — start the call'),
-                ),
-                const SizedBox(height: 12),
-                OutlinedButton(
-                  onPressed: _loading ? null : _decline,
-                  child: const Text('I decline'),
+                Semantics(
+                  liveRegion: true,
+                  child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
                 ),
               ],
-            ),
+              const SizedBox(height: 16),
+              if (_loading) ...[
+                const LinearProgressIndicator(semanticsLabel: 'Starting the call'),
+                const SizedBox(height: 12),
+              ],
+              ConsentButtons(onAnswer: _loading ? null : _submit),
+            ],
           ),
         ),
       ),

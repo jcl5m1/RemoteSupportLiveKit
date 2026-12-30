@@ -36,6 +36,8 @@ services:
       BACKEND_URL: http://backend:8000
       # ALLOW_DEGRADED_START is read from agent/.env. Set it to true there if
       # you are developing without LiveKit/GCS credentials.
+      AGENT_VOICE_DIR: /data/agent-voice
+    volumes: ["agent_voice:/data/agent-voice"]
     depends_on: [backend]
     command: python -m agent.main start
 
@@ -60,4 +62,5 @@ services:
   # work locally — track egress is webhook-driven.
 
 volumes:
+  agent_voice:
   pgdata:

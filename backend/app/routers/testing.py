@@ -22,7 +22,7 @@ from ..config import get_settings
 from ..db import AsyncSessionLocal
 from ..deps import require_service_key
 from ..models import Recording, RecordingState, Session, SessionParticipant, SessionState
-from ..services import dispatch, storage
+from ..services import consent, dispatch, storage
 from ..services.livekit_tokens import (
     ParticipantRole,
     build_token,
@@ -172,6 +172,19 @@ async def test_support_token(
             joined_at=datetime.now(UTC),
         )
         db.add(participant)
+        # The harness publishes synthetic media as this supporter, so there is
+        # no person to ask; the row says so and lets the recording tests run.
+        consent.add_event(
+            db,
+            request,
+            accepted=True,
+            version=consent.CONSENT_TEXT_VERSION,
+            role=consent.SUPPORT,
+            session_id=session.id,
+            identity=support_identity,
+            display_name="Test Support",
+            user_agent="test harness: synthetic media, no person",
+        )
 
         expires_at = datetime.now(UTC) + timedelta(
             seconds=settings.livekit_token_ttl_seconds

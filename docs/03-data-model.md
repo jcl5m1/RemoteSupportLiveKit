@@ -23,7 +23,8 @@ CREATE TYPE recording_kind AS ENUM (
   'track_video',     -- legacy: one Track Egress per track (before #2318)
   'track_audio',     -- legacy
   'room_composite',
-  'participant'      -- one Participant Egress per person (#2318)
+  'participant',     -- one Participant Egress per person (#2318)
+  'agent_voice'      -- the agent's own voice, saved by the worker (#2632)
 );
 
 CREATE TYPE recording_state AS ENUM (
@@ -90,8 +91,10 @@ CREATE UNIQUE INDEX ux_participants_session_role
 
 ### `recordings`
 
-One row per egress. Three rows in the happy path: one `participant` row per
-human (caller, support) and one `room_composite` row. A rejoin adds a
+One row per egress, one `participant` row per file of our own recorder (#2635,
+`egress_id` = `own:<file id>`), plus one `agent_voice` row (no egress, `egress_id` =
+`agent-voice:<recording id>`). In the happy path: one `participant` row per
+human (caller, support), one `room_composite` row and one `agent_voice` row. A rejoin adds a
 `participant` row. Sessions recorded before #2318 have four `track_*` rows
 plus the composite instead.
 
@@ -186,14 +189,39 @@ worker write it. Types and conditions: [06](06-recording-transcripts.md#failure-
 | `occurred_at` | `timestamptz` NOT NULL | |
 | `created_at` | `timestamptz` NOT NULL | |
 
+### `session_feedback`
+
+What a caller said after the word "feedback" (#2617, [05](05-agent-design.md#spoken-feedback)).
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `bigserial` PK | |
+| `session_id` | `uuid` FK NOT NULL | `ON DELETE CASCADE`; a purge deletes the rows |
+| `client_feedback_id` | `text` NOT NULL | from the agent; unique with `session_id` |
+| `comment` | `text` NOT NULL | |
+| `status` | `text` NOT NULL | `complete`, or `partial` if the call ended in the comment |
+| `start_ms`, `end_ms` | `bigint` | from `sessions.started_at`, as the transcript |
+| `occurred_at` | `timestamptz` NOT NULL | time in a recording: `occurred_at - recordings.started_at` |
+| `last_question`, `last_answer` | `text` | the caller turn and the AI reply before the feedback |
+| `agent_mode`, `ai_enabled` | `text`, `boolean` | at the start of the feedback |
+| `consent_text_version` | `text` | the text that the caller accepted; written once |
+| `training_allowed` | `boolean` NOT NULL default `false` | true only if that text names training. Never for `v1.0` |
+| `created_at` | `timestamptz` NOT NULL | |
+
+`sessions.app_version` and `sessions.app_platform` hold the version of the
+caller's app. They are null for older apps.
+
 ### `consent_events`
 
 | Column | Type | Notes |
 |---|---|---|
 | `id` | `bigserial` PK | |
-| `session_id` | `uuid` FK NOT NULL | |
+| `session_id` | `uuid` FK | null for open calls |
 | `accepted` | `boolean` NOT NULL | |
-| `consent_text_version` | `text` NOT NULL | e.g. `v1.0` |
+| `role` | `text` NOT NULL | `caller`, `support` or `guest` |
+| `call_id` | `text` | open calls: the code; translation calls: the room name `tr_<code>`; `session_id` is then null |
+| `identity`, `display_name` | `text` | the person who answered |
+| `consent_text_version` | `text` NOT NULL | e.g. `v2.0`, see `services/consent.py` |
 | `ip_address` | `inet` | |
 | `user_agent` | `text` | |
 | `occurred_at` | `timestamptz` NOT NULL | |

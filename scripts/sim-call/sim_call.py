@@ -31,6 +31,8 @@ Commands:
   sim_call.py make-fixtures --out DIR [--speech-url URL]
   sim_call.py share RUN_DIR --user USER      USER gets read access (ACL, #2421)
   sim_call.py unshare RUN_DIR --user USER
+  sim_call.py check-local                    refuse if the stack is not local-only (#2628)
+  sim_call.py delete RUN_DIR --yes           delete all data of one local run (#2628)
 """
 
 from __future__ import annotations
@@ -57,6 +59,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import local_run
+
 log = logging.getLogger("sim-call")
 
 MODES = ("gemma", "prod", "chat", "external")
@@ -73,6 +77,10 @@ DEFAULT_OUT = Path.home() / "rs-sim" / "results"
 
 class SimError(Exception):
     pass
+
+
+def stack_dir() -> Path:
+    return Path(os.environ.get("SIM_STACK", Path.home() / "rs-sim" / "stack"))
 
 
 # ---------------------------------------------------------------- examples
@@ -740,6 +748,17 @@ def summarize_session_events(events: list[dict], after: float) -> dict:
 # ---------------------------------------------------------------- http
 
 
+def transcript_service_key(base_url: str) -> str | None:
+    """Transcripts need a support sign-in or the service key (#2628). The local
+    stack has its key in backend.env; for another backend, set SIM_SERVICE_KEY."""
+    if key := os.environ.get("SIM_SERVICE_KEY"):
+        return key
+    env = stack_dir() / "backend.env"
+    if base_url != LOCAL_BASE_URL or not env.is_file():
+        return None
+    return local_run.parse_env(env.read_text()).get("SERVICE_API_KEY")
+
+
 class Backend:
     def __init__(self, base_url: str) -> None:
         import httpx
@@ -751,8 +770,11 @@ class Backend:
         await self.http.aclose()
 
     async def call(self, method: str, path: str, *, token: str | None = None,
-                   body: dict | None = None, rate_wait_s: float = 75.0) -> dict:
+                   service_key: str | None = None, body: dict | None = None,
+                   rate_wait_s: float = 75.0) -> dict:
         headers = {"Authorization": f"Bearer {token}"} if token else {}
+        if service_key:
+            headers["X-Service-Key"] = service_key
         deadline = time.monotonic() + rate_wait_s
         while True:
             r = await self.http.request(method, self.base + path, json=body, headers=headers)
@@ -953,6 +975,8 @@ class RunOptions:
     silence_s: float = 4.0
     max_answer_s: float = 60.0
     transcript_grace_s: float = 4.0
+    max_call_s: float | None = None
+    then_audio: Path | None = None
     alias: str | None = None
     call: str | None = None
     agent_wait_s: float = 60.0
@@ -968,6 +992,16 @@ class RunOptions:
     agent_io: str = "chat"
 
 
+PROD_MAX_CALL_S = 60.0
+THEN_MIN_S = 8.0  # time for an answer to the second clip
+
+
+def max_call_s(mode: str, wanted: float | None) -> float | None:
+    if mode != "prod":
+        return wanted
+    return min(wanted or PROD_MAX_CALL_S, PROD_MAX_CALL_S)
+
+
 def _data_text(d: dict) -> str:
     """The text of a chat data message ({"text": ...}) or of a text stream."""
     if d["topic"] == CHAT_TOPIC:
@@ -976,6 +1010,16 @@ def _data_text(d: dict) -> str:
             if isinstance(text, str):
                 return text
     return d["text"]
+
+
+async def join_open_call(backend: Backend, call: str, alias: str) -> dict:
+    """Join an open meeting. The simulated caller publishes synthetic media, so
+    it answers the recording question (#2619) itself; a real client asks."""
+    info = await backend.call("GET", f"/v1/calls/{call}")
+    body: dict = {"display_name": alias}
+    if info.get("consent_text_version"):
+        body["consent"] = {"accepted": True, "consent_text_version": info["consent_text_version"]}
+    return await backend.call("POST", f"/v1/calls/{call}/join", body=body)
 
 
 async def join_session(room, backend: Backend, result: dict, now, creds: dict) -> None:
@@ -997,12 +1041,26 @@ async def join_session(room, backend: Backend, result: dict, now, creds: dict) -
     result["t_connected"] = now()
 
 
+async def end_session(backend: Backend, creds: dict) -> bool:
+    """End the call for everyone (the backend deletes the room)."""
+    for _ in range(4):
+        try:
+            await backend.call("POST", f"/v1/sessions/{creds['session_id']}/end",
+                               token=creds["token"], rate_wait_s=0)
+            return True
+        except Exception as exc:  # noqa: BLE001 -- try again
+            log.warning("end call: %s", exc)
+            await asyncio.sleep(1)
+    log.error("the call %s did NOT end; end it by hand", creds["session_id"])
+    return False
+
+
 async def join_external(room, backend: Backend, opt: RunOptions, result: dict, now) -> None:
     """Mode external: an open meeting as the tester. Open meetings have no agent
     dispatch, so no local support agent joins."""
     alias = opt.alias or f"sim-{secrets.token_hex(3)}"
     call = opt.call or f"sim-ext-{secrets.token_hex(4)}"
-    joined = await backend.call("POST", f"/v1/calls/{call}/join", body={"display_name": alias})
+    joined = await join_open_call(backend, call, alias)
     lk = joined["livekit"]
     if not LOCAL_WS_RE.match(lk["ws_url"]):
         raise SimError(f"the backend gave {lk['ws_url']}; mode external needs ws://127.0.0.1:<port>")
@@ -1065,7 +1123,9 @@ async def run_agent_example(ex: Example, opt: RunOptions) -> dict:
     room = rtc.Room()
     camera = Camera(ex.pictures, opt.fps)
     mic = Microphone()
+    then_clip = decode_audio(opt.then_audio) if opt.then_audio else b""
     t0 = time.monotonic()
+    result["t0_utc"] = dt.datetime.now(dt.UTC).isoformat()  # zero of all times here
     rec = Recorder(t0)
     texts: dict[str, dict] = {}
     creds: dict[str, str] = {}  # caller session id and token (never in the results)
@@ -1112,12 +1172,17 @@ async def run_agent_example(ex: Example, opt: RunOptions) -> dict:
 
     room.register_byte_stream_handler("lk.agent.session", _on_session_bytes)
 
+    service_key = transcript_service_key(opt.base_url)
+
     async def poll_transcript(stop: asyncio.Event) -> None:
+        if service_key is None:
+            log.warning("no transcript: set SIM_SERVICE_KEY to read it from %s", opt.base_url)
+            return
         while not stop.is_set():
             with contextlib.suppress(Exception):
                 page = await backend.call(
                     "GET", f"/v1/sessions/{creds['session_id']}/transcript?limit=1000",
-                    token=creds["token"])
+                    service_key=service_key)
                 for u in page.get("utterances", []):
                     key = u.get("client_utterance_id") or f"{u.get('seq')}"
                     if key not in texts:
@@ -1127,61 +1192,83 @@ async def run_agent_example(ex: Example, opt: RunOptions) -> dict:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop.wait(), 1.0)
 
+    async def answered(since: float) -> bool:
+        end_by = now() + opt.max_answer_s
+        while now() < end_by:
+            last = rec.last_voice_t
+            if last is not None and last > since and now() - last > opt.silence_s:
+                return True
+            await asyncio.sleep(0.2)
+        return False
+
     stop = asyncio.Event()
     poller: asyncio.Task | None = None
+    limit: asyncio.Timeout | None = None
+    t_call = now()
     try:
-        if opt.mode == "external":
-            result["agent_io"] = "voice"
-            await join_external(room, backend, opt, result, now)
-            await camera.publish(room)
-            camera.show(0, now())
-            await mic.publish(room)
-            run_env = await external_handover(room, opt, result, now)
-            await asyncio.sleep(opt.settle_s)  # the agent subscribes to our tracks
-        else:
-            await join_session(room, backend, result, now, creds)
-            await camera.publish(room)
-            camera.show(0, now())
-            await mic.publish(room)
-            poller = asyncio.create_task(poll_transcript(stop))
+        # The limit is for the whole call. The finally block ends the call.
+        async with asyncio.timeout(opt.max_call_s) as limit:
+            if opt.mode == "external":
+                result["agent_io"] = "voice"
+                await join_external(room, backend, opt, result, now)
+                await camera.publish(room)
+                camera.show(0, now())
+                await mic.publish(room)
+                run_env = await external_handover(room, opt, result, now)
+                await asyncio.sleep(opt.settle_s)  # the agent subscribes to our tracks
+            else:
+                await join_session(room, backend, result, now, creds)
+                await camera.publish(room)
+                camera.show(0, now())
+                await mic.publish(room)
+                poller = asyncio.create_task(poll_transcript(stop))
 
-        # The agent greets first in SOLO mode. Wait until the greeting ends, so
-        # the clip does not interrupt it.
-        deadline = time.monotonic() + opt.greeting_wait_s
-        while time.monotonic() < deadline:
-            if rec.last_voice_t is not None and now() - rec.last_voice_t > 1.5:
-                break
-            await asyncio.sleep(0.2)
-        result["t_greeting_end"] = rec.last_voice_t
-        result["agent_joined"] = result.get("agent_joined") or "agent_identity" in result
+            # The agent greets first in SOLO mode. Wait until the greeting ends, so
+            # the clip does not interrupt it.
+            deadline = time.monotonic() + opt.greeting_wait_s
+            while time.monotonic() < deadline:
+                if rec.last_voice_t is not None and now() - rec.last_voice_t > 1.5:
+                    break
+                await asyncio.sleep(0.2)
+            result["t_greeting_end"] = rec.last_voice_t
+            result["agent_joined"] = result.get("agent_joined") or "agent_identity" in result
 
-        schedule = picture_schedule(ex, clip_s)
-        clip_start = now()
-        result["t_clip_start"] = clip_start
+            schedule = picture_schedule(ex, clip_s)
+            clip_start = now()
+            result["t_clip_start"] = clip_start
 
-        async def switch_pictures() -> None:
-            for start, idx in schedule[1:]:
-                await asyncio.sleep(max(0.0, clip_start + start - now()))
-                camera.show(idx, now())
+            async def switch_pictures() -> None:
+                for start, idx in schedule[1:]:
+                    await asyncio.sleep(max(0.0, clip_start + start - now()))
+                    camera.show(idx, now())
 
-        switcher = asyncio.create_task(switch_pictures())
-        await mic.play(clip)
-        clip_end = now()
-        result["t_clip_end"] = clip_end
+            switcher = asyncio.create_task(switch_pictures())
+            await mic.play(clip)
+            clip_end = now()
+            result["t_clip_end"] = clip_end
 
-        # Listen until the agent answered and has been quiet for silence_s, or
-        # max_answer_s passed.
-        end_by = clip_end + opt.max_answer_s
-        while now() < end_by:
-            spoke = rec.last_voice_t is not None and rec.last_voice_t > clip_end
-            if spoke and now() - rec.last_voice_t > opt.silence_s:  # type: ignore[operator]
-                break
-            await asyncio.sleep(0.2)
-        result["timed_out"] = now() >= end_by
-        await asyncio.sleep(opt.transcript_grace_s)  # transcript batches every 2 s
-        switcher.cancel()
+            # Listen until the agent answered and has been quiet for silence_s, or
+            # max_answer_s passed.
+            result["timed_out"] = not await answered(clip_end)
+            if then_clip:
+                # Skip it when the call has no time left for it and an answer.
+                need = len(then_clip) / 2 / SR + THEN_MIN_S
+                if opt.max_call_s is None or t_call + opt.max_call_s - now() > need:
+                    result["t_then_start"] = now()
+                    await mic.play(then_clip)
+                    result["t_then_end"] = now()
+                    result["then_answered"] = await answered(result["t_then_end"])
+                else:
+                    result["then_skipped"] = "no time left"
+            await asyncio.sleep(opt.transcript_grace_s)  # transcript batches every 2 s
+            switcher.cancel()
     except SimError as exc:
         result["error"] = str(exc)
+    except TimeoutError as exc:
+        if limit is not None and limit.expired():
+            result["call_limit_reached"] = True
+        else:
+            result["error"] = f"TimeoutError: {exc}"
     except Exception as exc:
         log.exception("example %s failed", ex.id)
         result["error"] = f"{type(exc).__name__}: {exc}"
@@ -1189,13 +1276,12 @@ async def run_agent_example(ex: Example, opt: RunOptions) -> dict:
         # Our caller leaving ends the run: the external agent gets no new token.
         result["run_env_removed"] = remove_run_env(run_env) if run_env else None
         stop.set()
+        if creds:  # first: a call that stays open costs LiveKit minutes
+            result["call_ended"] = await end_session(backend, creds)
+            result["t_end"] = now()
         if poller:
             with contextlib.suppress(Exception):
                 await poller
-        if creds:
-            with contextlib.suppress(Exception):
-                await backend.call("POST", f"/v1/sessions/{creds['session_id']}/end",
-                                   token=creds["token"])
         await camera.aclose()
         await mic.aclose()
         await rec.aclose()
@@ -1315,8 +1401,7 @@ async def run_chat_example(ex: Example, opt: RunOptions) -> dict:
             await join_external(room, backend, opt, result, now)
             alias = result["alias"]
         else:
-            joined = await backend.call("POST", f"/v1/calls/{call}/join",
-                                        body={"display_name": alias})
+            joined = await join_open_call(backend, call, alias)
             lk = joined["livekit"]
             result["identity"] = lk["identity"]
             result["room"] = lk["room_name"]
@@ -1588,6 +1673,14 @@ def unshare_run(run_dir: Path, user: str) -> None:
     print(f"removed the access of {user} to {run}")
 
 
+def unshare_all(run: Path) -> list[str]:
+    """Remove every share of this run. Returns the users."""
+    users = [u for u, e in _load_shares().items() if str(run) in e["runs"]]
+    for user in users:
+        unshare_run(run, user)
+    return users
+
+
 # ---------------------------------------------------------------- compare
 
 
@@ -1748,6 +1841,11 @@ def build_parser() -> argparse.ArgumentParser:
                      help="agent modes: stop this many seconds after the agent stops talking")
     run.add_argument("--max-answer", type=float, default=60.0,
                      help="agent modes: stop this many seconds after the clip at the latest")
+    run.add_argument("--max-call", type=float,
+                     help="agent modes: end the call after this many seconds in all cases "
+                          f"(prod: default and maximum {PROD_MAX_CALL_S:.0f})")
+    run.add_argument("--then-audio", type=Path,
+                     help="agent modes: a second voice clip after the answer")
     run.add_argument("--greeting-wait", type=float, default=20.0,
                      help="agent modes: wait at most this long for the greeting to end")
     run.add_argument("--allow-cloud-inference", action="store_true",
@@ -1788,6 +1886,11 @@ def build_parser() -> argparse.ArgumentParser:
     cmp = sub.add_parser("compare", help="side-by-side summary of result folders")
     cmp.add_argument("runs", type=Path, nargs="+")
     cmp.add_argument("--out", type=Path, help="folder for compare.json and compare.md")
+    cl = sub.add_parser("check-local", help="check that the local stack uses no other host")
+    cl.add_argument("--no-agent", action="store_true", help="our agent takes no part (chat, external)")
+    dl = sub.add_parser("delete", help="delete all data of one local run")
+    dl.add_argument("run_dir", type=Path)
+    dl.add_argument("--yes", action="store_true")
     hp = sub.add_parser("hold", help="mode external: hold the GPU (heavy slot + worklog lease)")
     hp.add_argument("action", nargs="?", choices=("start", "status", "renew"), default="start")
     hp.add_argument("--gpu-mem", default="90G", help="heavy --mem of the placeholder (default 90G)")
@@ -1828,6 +1931,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "unshare":
             unshare_run(args.run_dir, args.user)
             return 0
+        if args.cmd == "check-local":
+            local_run.check_local_stack(stack_dir(), agent=not args.no_agent)
+            print("local-only: yes")
+            return 0
+        if args.cmd == "delete":
+            if not args.yes:
+                raise SimError("delete removes the run for good: add --yes")
+            for item in local_run.delete_run(args.run_dir, stack_dir(), unshare_all):
+                print(f"deleted: {item}")
+            return 0
         if args.cmd == "hold":
             if args.action == "status":
                 st = hold_status()
@@ -1863,17 +1976,25 @@ def main(argv: list[str] | None = None) -> int:
             EXTERNAL_MIN_SETTLE_S if external else 1.5)
         if external:
             check_external_args(args, agent_wait, settle)
+        if args.mode != "prod":
+            local_run.check_local_stack(stack_dir(), agent=args.mode == "gemma")
         print(notice, flush=True)
         opt = RunOptions(
             mode=args.mode, base_url=base_url, out=args.out or default_out(), fps=args.fps,
             silence_s=args.silence, max_answer_s=args.max_answer,
             greeting_wait_s=args.greeting_wait, alias=args.alias, call=args.call,
             agent_wait_s=agent_wait, reply_timeout_s=args.reply_timeout, settle_s=settle,
+            max_call_s=max_call_s(args.mode, args.max_call), then_audio=args.then_audio,
             write=not args.print_only, run_env_dir=args.run_env_dir,
             run_env_user=args.run_env_user, token_ttl_s=args.token_ttl,
             gpu_hold=not args.no_gpu_hold, agent_io=args.agent_io,
         )
-        results = asyncio.run(run_batch_signals(examples, opt))
+        marks = local_run.log_marks(stack_dir()) if args.mode != "prod" else None
+        try:
+            results = asyncio.run(run_batch_signals(examples, opt))
+        finally:
+            if marks is not None and opt.write:
+                local_run.move_logs(stack_dir(), marks, opt.out)
         if args.print_only:
             print(json.dumps(results, indent=2, ensure_ascii=False))
         else:
@@ -1881,7 +2002,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.share_with:
                 share_run(opt.out, args.share_with)
         return 0 if all(r["ok"] for r in results) else 1
-    except SimError as exc:
+    except (SimError, local_run.LocalRunError) as exc:
         print(f"sim_call: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:

@@ -1,0 +1,36 @@
+# Our own call recorder (#2635). An addition to docker-compose.prod.yml:
+#   docker compose -f docker-compose.prod.yml -f docker-compose.recorder.yml up -d --no-deps recorder
+# scripts/deploy-recorder-gcp.sh does this. RECORDER_MODE is in backend.env.
+services:
+  recorder:
+    image: us-central1-docker.pkg.dev/hermes-458420/remote-support/recorder:latest
+    # Only SERVICE_API_KEY. The recorder has no LiveKit key and no storage key.
+    env_file:
+      - recorder.env
+    environment:
+      BACKEND_URL: http://backend:8000
+      GOMEMLIMIT: 150MiB
+      # With these limits, the recorder stops and LiveKit egress takes over.
+      RECORDER_MAX_SPOOL_MB: "3000"
+      RECORDER_MIN_FREE_MB: "2500"
+    volumes:
+      # Media of live calls, until the upload.
+      - recorder_spool:/data/spool
+    # The VM has 2 shared CPUs and 4 GB, without swap. The calls come first.
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 0.75
+    cpu_shares: 512
+    pids_limit: 100
+    read_only: true
+    tmpfs: ["/tmp:size=16m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 20s
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    restart: unless-stopped
+
+volumes:
+  recorder_spool:

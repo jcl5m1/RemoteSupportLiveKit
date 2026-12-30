@@ -6,12 +6,12 @@ import asyncio
 import logging
 
 import pytest
-from agent.config import AgentSettings
-from agent.dummy_tts import ToneTTS
 from livekit.agents import Agent, AgentSession, APIConnectionError, llm, tts
 from livekit.agents.voice.io import AudioOutput, AudioOutputCapabilities
 
 from agent import models
+from agent.config import AgentSettings
+from agent.dummy_tts import ToneTTS
 
 
 def _settings(**kw) -> AgentSettings:

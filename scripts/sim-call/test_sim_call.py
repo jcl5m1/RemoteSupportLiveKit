@@ -686,3 +686,24 @@ def test_release_leaves_a_lease_of_another_holder(tmp_path: Path, monkeypatch) -
     sc.hold_release()
     assert not any(c[:2] == ["wl", "unlease"] for c in cmds.calls)
     assert ["systemctl", "--user", "stop", sc.HOLD_UNIT] in cmds.calls
+
+
+def test_a_production_call_has_a_limit_of_60_seconds():
+    assert sc.max_call_s("prod", None) == 60
+    assert sc.max_call_s("prod", 300) == 60
+    assert sc.max_call_s("prod", 30) == 30
+    assert sc.max_call_s("gemma", None) is None
+
+
+def test_end_session_tries_again():
+    class FakeBackend:
+        def __init__(self, failures):
+            self.failures, self.calls = failures, 0
+
+        async def call(self, method, path, **kw):
+            self.calls += 1
+            if self.calls <= self.failures:
+                raise sc.SimError("HTTP 502")
+
+    creds = {"session_id": "s", "token": "t"}
+    assert asyncio.run(sc.end_session(FakeBackend(1), creds)) is True

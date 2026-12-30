@@ -9,6 +9,9 @@ from uuid import uuid4
 import pytest
 
 from app.models import Session
+from app.services.consent import CONSENT_TEXT_VERSION
+
+YES = {"accepted": True, "consent_text_version": CONSENT_TEXT_VERSION}
 
 
 @pytest.mark.asyncio
@@ -39,7 +42,7 @@ async def test_consent_acceptance_returns_livekit_credentials(db, client):
 
     consent_resp = await client.post(
         f"/v1/sessions/{session_id}/consent",
-        json={"accepted": True, "consent_text_version": "v1.0"},
+        json=YES,
         headers={"Authorization": f"Bearer {token}"},
     )
     assert consent_resp.status_code == 200
@@ -62,7 +65,7 @@ async def test_consent_decline_without_fallback(db, client):
 
     consent_resp = await client.post(
         f"/v1/sessions/{session_id}/consent",
-        json={"accepted": False, "consent_text_version": "v1.0"},
+        json={"accepted": False, "consent_text_version": CONSENT_TEXT_VERSION},
         headers={"Authorization": f"Bearer {token}"},
     )
     assert consent_resp.status_code == 200
@@ -101,7 +104,7 @@ async def test_support_join_by_code(db, client, monkeypatch):
 
     join_resp = await client.post(
         "/v1/sessions/join",
-        json={"join_code": code, "display_name": "Dana"},
+        json={"consent": YES, "join_code": code, "display_name": "Dana"},
         headers={"Authorization": "Bearer fake-support-token"},
     )
     assert join_resp.status_code == 200
@@ -147,7 +150,7 @@ async def test_support_join_by_session_id(db, client, monkeypatch):
 
     join_resp = await client.post(
         "/v1/sessions/join",
-        json={"session_id": session_id, "display_name": "Dana"},
+        json={"consent": YES, "session_id": session_id, "display_name": "Dana"},
         headers={"Authorization": "Bearer fake-support-token"},
     )
     assert join_resp.status_code == 200
@@ -161,7 +164,7 @@ async def test_support_join_by_session_id_not_found(db, client, monkeypatch):
 
     join_resp = await client.post(
         "/v1/sessions/join",
-        json={"session_id": str(uuid4())},
+        json={"consent": YES, "session_id": str(uuid4())},
         headers={"Authorization": "Bearer fake-support-token"},
     )
     assert join_resp.status_code == 404
@@ -217,14 +220,14 @@ async def test_support_join_role_occupied(db, client, monkeypatch):
 
     first = await client.post(
         "/v1/sessions/join",
-        json={"join_code": code},
+        json={"consent": YES, "join_code": code},
         headers={"Authorization": "Bearer fake-support-token"},
     )
     assert first.status_code == 200
 
     second = await client.post(
         "/v1/sessions/join",
-        json={"join_code": code},
+        json={"consent": YES, "join_code": code},
         headers={"Authorization": "Bearer fake-support-token"},
     )
     assert second.status_code == 409
@@ -263,7 +266,7 @@ async def test_join_expired_code(db, client, monkeypatch):
 
     response = await client.post(
         "/v1/sessions/join",
-        json={"join_code": create_resp.json()["join_code"]},
+        json={"consent": YES, "join_code": create_resp.json()["join_code"]},
         headers={"Authorization": "Bearer fake-support-token"},
     )
     assert response.status_code == 410
@@ -290,9 +293,19 @@ async def test_get_session_requires_auth(db, client):
 
 @pytest.mark.asyncio
 async def test_metrics_endpoint(client):
-    response = await client.get("/metrics")
+    from app.config import get_settings
+
+    assert (await client.get("/metrics")).status_code == 401
+    await client.get("/v1/calls/private-call-name")
+    await client.get("/no-such-path/private-call-name")
+    response = await client.get(
+        "/metrics", headers={"X-Service-Key": get_settings().service_api_key}
+    )
     assert response.status_code == 200
     assert "remote_support_sessions_created_total" in response.text
+    # Labels hold the route, never a call or session id.
+    assert 'path="/v1/calls/{call_id}"' in response.text
+    assert "private-call-name" not in response.text
 
 
 @pytest.mark.asyncio
@@ -346,7 +359,7 @@ async def test_test_sessions_can_skip_agent_and_recording(db, client, monkeypatc
         created = (await client.post("/v1/sessions", json={"device_id": device})).json()
         r = await client.post(
             f"/v1/sessions/{created['session_id']}/consent",
-            json={"accepted": True, "consent_text_version": "v1.0"},
+            json=YES,
             headers={"Authorization": f"Bearer {created['caller_session_token']}", **headers},
         )
         assert r.status_code == 200

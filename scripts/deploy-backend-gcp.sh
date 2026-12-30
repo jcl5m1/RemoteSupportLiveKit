@@ -6,8 +6,9 @@
 # then only the backend container is recreated. Postgres, Caddy, and the agent
 # workers are left running.
 #
-# Also ensures backend.env on the VM has the open-call settings:
-#   OPEN_CALLS_ENABLED=true, OPEN_CALL_RECORDING_ENABLED=true, PUBLIC_BASE_PATH=/livekit
+# Also ensures backend.env on the VM has these settings:
+#   OPEN_CALLS_ENABLED=true, OPEN_CALL_RECORDING_ENABLED=true, PUBLIC_BASE_PATH=/livekit,
+#   ENVIRONMENT=production (no SQL statements in the log)
 #
 # Usage: scripts/deploy-backend-gcp.sh [backend|agent]   (default: backend)
 #   GOOGLE_MAPS_API_KEY / GOOGLE_MAPS_MAP_ID in the environment are written to
@@ -29,6 +30,8 @@
 #   android-build with release=true for that commit. The Android build of that
 #   mobile/ tree becomes the GitHub release (/releases/latest). ANDROID_RELEASE=0
 #   skips this step. The step needs the gh CLI and a commit that is on GitHub.
+# Database backup (#2633): a backend deploy first makes a dump on the VM and in the
+#   bucket (scripts/db-backup/). DB_BACKUP=0 skips it.
 set -euo pipefail
 
 COMPONENT=${1:-backend}
@@ -111,7 +114,7 @@ rm -rf /tmp/rs-src && mkdir -p /tmp/rs-src && tar -C /tmp/rs-src -xzf /tmp/rs-sr
 sudo docker tag $IMAGE ${IMAGE%:*}:rollback
 sudo cp "\$DEPLOY_DIR/$COMPONENT.env" "\$DEPLOY_DIR/$COMPONENT.env.rollback"
 sudo docker build -q -t $IMAGE -f /tmp/rs-src/infra/Dockerfile.$COMPONENT /tmp/rs-src/$COMPONENT
-[ "$COMPONENT" = backend ] && for kv in OPEN_CALLS_ENABLED=true OPEN_CALL_RECORDING_ENABLED=true PUBLIC_BASE_PATH=/livekit $EXTRA_ENV; do
+[ "$COMPONENT" = backend ] && for kv in OPEN_CALLS_ENABLED=true OPEN_CALL_RECORDING_ENABLED=true PUBLIC_BASE_PATH=/livekit ENVIRONMENT=production $EXTRA_ENV; do
   key=\${kv%%=*}
   if sudo grep -q "^\$key=" "\$DEPLOY_DIR/backend.env"; then
     sudo sed -i "s|^\$key=.*|\$kv|" "\$DEPLOY_DIR/backend.env"
@@ -120,6 +123,11 @@ sudo docker build -q -t $IMAGE -f /tmp/rs-src/infra/Dockerfile.$COMPONENT /tmp/r
   fi
 done
 cd "\$DEPLOY_DIR"
+# The backend runs the migrations at its start, so save the database first (#2633).
+# A failed backup stops the deploy; the running containers stay as they are.
+if [ "$COMPONENT" = backend ] && [ "${DB_BACKUP:-1}" = 1 ]; then
+  sudo /usr/local/sbin/rs-db-backup backup pre-deploy
+fi
 sudo docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate $COMPONENT
 if [ "$COMPONENT" = backend ]; then
   for i in \$(seq 1 30); do

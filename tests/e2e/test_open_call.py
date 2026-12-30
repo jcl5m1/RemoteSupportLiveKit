@@ -21,6 +21,12 @@ BACKEND_URL = os.environ.get("BACKEND_URL", "https://remotesupport.lgitech.net")
 NUM_GUESTS = int(os.environ.get("OPEN_CALL_GUESTS", "3"))
 
 
+def _click_join(page: Page) -> None:
+    """Join and agree to the recording question (#2619), which every join asks."""
+    page.click("#joinCallBtn")
+    page.click("#consentYes")
+
+
 def _join(browser: Browser, call_url: str, name: str) -> Page:
     context = browser.new_context(permissions=["camera", "microphone"])
     page = context.new_page()
@@ -28,7 +34,7 @@ def _join(browser: Browser, call_url: str, name: str) -> Page:
     page.wait_for_selector("#prejoin:not([hidden])")
     assert "/support-web" not in page.url  # meeting links are <base>/?call=<code>
     page.fill("#nameInput", name)
-    page.click("#joinCallBtn")
+    _click_join(page)
     page.wait_for_function("window.testState && window.testState.connected === true", timeout=30_000)
     return page
 
@@ -110,7 +116,7 @@ def test_open_call_recording_toggle(browser: Browser) -> None:
         bob.goto(call_url)
         bob.wait_for_selector("#recNotice.active:not([hidden])")
         bob.fill("#nameInput", "Bob")
-        bob.click("#joinCallBtn")
+        _click_join(bob)
         bob.wait_for_function("window.testState.recording === true", timeout=30_000)
         pages.append(bob)
         bob.wait_for_timeout(12_000)
@@ -137,24 +143,18 @@ def test_open_call_recording_toggle(browser: Browser) -> None:
     for name in ("alice", "bob"):
         assert any(f"_guest-{name}-" in f and f.endswith(".mp4") for f in files), files
 
-    # Anyone with the link can list and play them, even without joining.
+    # The link alone does not open them: the viewer asks for a support sign-in.
     viewer = browser.new_context().new_page()
     try:
+        assert viewer.request.get(
+            f"{BACKEND_URL}/v1/calls/{call_id}/recordings"
+        ).status == 401
         viewer.goto(call_url)
         viewer.wait_for_selector("#viewRecsBtn:not([hidden])")
         viewer.click("#viewRecsBtn")
-        viewer.wait_for_function(
-            "window.testState.recordings && window.testState.recordings.length >= 2",
-            timeout=15_000,
-        )
-        assert sorted(r["participant"] for r in viewer.evaluate("window.testState.recordings")) == [
-            "Alice",
-            "Bob",
-        ]
-        viewer.wait_for_function(
-            "[...document.querySelectorAll('#recList video')].every(v => v.duration > 1)",
-            timeout=30_000,
-        )
+        viewer.wait_for_selector("#recSignInBtn:not([hidden])")
+        assert "Sign in" in viewer.inner_text("#recEmpty")
+        assert viewer.locator("#recList li").count() == 0
         assert viewer.inner_text("#recCloseBtn") == "\u2715"  # ✕, like the side panel
         viewer.click("#recCloseBtn")
         assert viewer.locator("#recordings").is_hidden()
@@ -182,7 +182,7 @@ def test_open_call_device_selection_and_mute_all(browser: Browser) -> None:
     assert len(mic_ids) >= 2, mic_ids
     alice.select_option("#prejoinDevices select[data-kind=audioinput]", mic_ids[1])
     alice.fill("#nameInput", "Alice")
-    alice.click("#joinCallBtn")
+    _click_join(alice)
     alice.wait_for_function("window.testState.connected === true", timeout=30_000)
     bob = _join(browser, call_url, "Bob")
     pages = [alice, bob]
@@ -258,7 +258,7 @@ def test_open_call_fits_phone_screen(browser: Browser, playwright, device: str) 
         )
         assert page.locator("#copyCodeBtn").is_visible()
         page.fill("#nameInput", "Phone")
-        page.click("#joinCallBtn")
+        _click_join(page)
         page.wait_for_function("window.testState.connected === true", timeout=30_000)
         bar = page.evaluate(
             "(() => { const r = document.getElementById('controlBar').getBoundingClientRect();"
@@ -403,7 +403,7 @@ def test_join_screen_start_meeting_and_editable_code(browser: Browser) -> None:
         assert page.url.endswith(f"/?call={expected}")
 
         page.fill("#nameInput", "Starter")
-        page.click("#joinCallBtn")
+        _click_join(page)
         page.wait_for_function("window.testState.connected === true", timeout=30_000)
         assert page.evaluate("window.testState.room.name") == f"call_{expected}"
 
@@ -456,7 +456,7 @@ def test_phone_chat_input_stays_visible_while_typing(browser: Browser, playwrigh
     try:
         page.goto(f"{BACKEND_URL}/?call=e2e-kbd-{uuid.uuid4().hex[:8]}")
         page.fill("#nameInput", "Phone")
-        page.click("#joinCallBtn")
+        _click_join(page)
         page.wait_for_function("window.testState.connected === true", timeout=30_000)
         page.click("#chatBtn")
         page.click("#chatInput")
@@ -658,7 +658,7 @@ def test_shown_image_fits_landscape_phone_and_pinch_zooms(browser: Browser, play
     try:
         bob.goto(call_url)
         bob.fill("#nameInput", "Bob")
-        bob.click("#joinCallBtn")
+        _click_join(bob)
         bob.wait_for_function("window.testState.connected === true", timeout=30_000)
         alice.wait_for_function("window.testState.room.remoteParticipants.size === 1", timeout=20_000)
         _send_from_chat(alice, f"/show {IMAGE_URL}")
@@ -770,7 +770,7 @@ def test_portrait_phone_video_shows_as_portrait_tile(
     try:
         phone.goto(call_url)
         phone.fill("#nameInput", "Phone")
-        phone.click("#joinCallBtn")
+        _click_join(phone)
         phone.wait_for_function("window.testState.connected === true", timeout=30_000)
 
         # Everyone else (desktop): Phone's tile is portrait-shaped and fits.
@@ -931,7 +931,7 @@ def test_shown_map_drags_with_one_finger(browser: Browser, playwright) -> None:
         bob.goto(call_url)
         provider = _expected_map_provider(bob)
         bob.fill("#nameInput", "Bob")
-        bob.click("#joinCallBtn")
+        _click_join(bob)
         bob.wait_for_function("window.testState.connected === true", timeout=30_000)
         alice.wait_for_function("window.testState.room.remoteParticipants.size === 1", timeout=20_000)
         _send_from_chat(alice, f"/show {MAP_URL}")
@@ -978,7 +978,7 @@ def _map_receiver(browser: Browser, playwright, call_url: str, **ctx) -> Page:
     page = browser.new_context(**iphone, **ctx).new_page()
     page.goto(call_url)
     page.fill("#nameInput", "Bob")
-    page.click("#joinCallBtn")
+    _click_join(page)
     page.wait_for_function("window.testState.connected === true", timeout=30_000)
     return page
 
@@ -1050,7 +1050,7 @@ def test_desktop_side_panel_width_is_adjustable(browser: Browser) -> None:
     try:
         page.goto(f"{BACKEND_URL}/?call={code}")
         page.fill("#nameInput", "Alice")
-        page.click("#joinCallBtn")
+        _click_join(page)
         page.wait_for_function("window.testState.connected === true", timeout=30_000)
         page.click("#chatBtn")
         panel_w = "document.getElementById('peoplePanel').getBoundingClientRect().width"
@@ -1085,7 +1085,7 @@ def test_desktop_side_panel_width_is_adjustable(browser: Browser) -> None:
         saved = page.evaluate(panel_w)
         page.reload()
         page.fill("#nameInput", "Alice")
-        page.click("#joinCallBtn")
+        _click_join(page)
         page.wait_for_function("window.testState.connected === true", timeout=30_000)
         page.click("#chatBtn")
         assert abs(page.evaluate(panel_w) - saved) < 2
@@ -1104,7 +1104,7 @@ def test_phone_side_panel_has_no_resize_handle(browser: Browser, playwright) -> 
     try:
         page.goto(f"{BACKEND_URL}/?call=e2e-panelph-{uuid.uuid4().hex[:8]}")
         page.fill("#nameInput", "Phone")
-        page.click("#joinCallBtn")
+        _click_join(page)
         page.wait_for_function("window.testState.connected === true", timeout=30_000)
         page.click("#chatBtn")
         assert page.locator("#panelResizer").is_hidden()
@@ -1132,7 +1132,7 @@ def test_phone_camera_request_lets_browser_handle_orientation(browser: Browser, 
     try:
         page.goto(f"{BACKEND_URL}/?call=e2e-orient-{uuid.uuid4().hex[:8]}")
         page.fill("#nameInput", "Phone")
-        page.click("#joinCallBtn")
+        _click_join(page)
         page.wait_for_function("window.testState.connected === true", timeout=30_000)
         page.wait_for_function("window.__videoConstraints.some(v => v.width || v.height)")
         sized = page.evaluate("window.__videoConstraints.filter(v => v.width || v.height)")
@@ -1168,7 +1168,7 @@ def test_google_maps_rejected_key_falls_back_to_openstreetmap(browser: Browser, 
         bob.goto(call_url)
         assert bob.evaluate("window.APP_CONFIG.googleMapsKey").startswith("AIza")
         bob.fill("#nameInput", "Bob")
-        bob.click("#joinCallBtn")
+        _click_join(bob)
         bob.wait_for_function("window.testState.connected === true", timeout=30_000)
         alice.wait_for_function("window.testState.room.remoteParticipants.size === 1", timeout=20_000)
         _send_from_chat(alice, f"/show {MAP_URL}")
@@ -1206,7 +1206,7 @@ def test_click_on_video_blinks_same_spot_on_their_camera(browser: Browser, playw
     try:
         bob.goto(call_url)
         bob.fill("#nameInput", "Bob")
-        bob.click("#joinCallBtn")
+        _click_join(bob)
         bob.wait_for_function("window.testState.connected === true", timeout=30_000)
         alice.wait_for_function(
             "[...window.testState.room.remoteParticipants.values()].some(p =>"
@@ -1316,7 +1316,7 @@ def test_phone_big_view_fills_stage_edge_to_edge(browser: Browser, playwright) -
     try:
         phone.goto(call_url)
         phone.fill("#nameInput", "Phone")
-        phone.click("#joinCallBtn")
+        _click_join(phone)
         phone.wait_for_function("window.testState.connected === true", timeout=30_000)
         phone.wait_for_function("window.testState.selfPip === true", timeout=20_000)
         for label in ("other caller big", "my camera big"):
@@ -1354,7 +1354,7 @@ def test_phone_big_view_crops_to_fill_when_shapes_match(browser_type, playwright
         phone = b.new_context(**iphone, permissions=["camera", "microphone"]).new_page()
         phone.goto(f"{BACKEND_URL}/?call=e2e-fill-{uuid.uuid4().hex[:8]}")
         phone.fill("#nameInput", "Phone")
-        phone.click("#joinCallBtn")
+        _click_join(phone)
         phone.wait_for_function("window.testState.connected === true", timeout=30_000)
         # Alone in the call: my (portrait) camera is the single big view.
         phone.wait_for_function(
@@ -1611,7 +1611,7 @@ def test_remote_phone_camera_switch_photo_and_flashlight(browser_type, playwrigh
         phone.goto(call_url)
         phone.wait_for_selector("#prejoin:not([hidden])")
         phone.fill("#nameInput", "Phone")
-        phone.click("#joinCallBtn")
+        _click_join(phone)
         phone.wait_for_function("window.testState.connected === true", timeout=30_000)
         assert phone.evaluate("window.testState.isPhone") is True
         assert desk.evaluate("window.testState.isPhone") is False
@@ -1662,12 +1662,16 @@ def test_remote_phone_camera_switch_photo_and_flashlight(browser_type, playwrigh
         assert phone.locator("#showOverlay:not([hidden])").count() == 0  # not shown to the phone
         assert {"op": "photo", "ok": True} in desk.evaluate("window.testState.camResults")
 
-        # Saved beside the recordings; the stable link serves the image.
+        # The signed link in the card serves the image; the bare path does not.
         call_id = call_url.rsplit("=", 1)[1]
-        recs = desk.request.get(f"{BACKEND_URL}/v1/calls/{call_id}/recordings").json()
-        assert [p["name"] for p in recs["photos"]] == [photo["name"]]
         img = desk.request.get(f"{BACKEND_URL}{photo['path']}")
         assert img.ok and img.headers["content-type"].startswith("image/")
+        bare = photo["path"].partition("?")[0]
+        assert desk.request.get(f"{BACKEND_URL}{bare}").status == 403
+        # The recordings list needs a support sign-in; here it is a stub.
+        listing = {"call_id": call_id, "recordings": [], "event_logs": [], "photos": [photo]}
+        desk.route("**/v1/calls/*/recordings", lambda route: route.fulfill(json=listing))
+        desk.evaluate("window.testSupportToken = 'stub'")
         # And the recordings viewer lists it with a preview.
         desk.click("#showCloseBtn")
         desk.evaluate("showRecordings()")
@@ -1686,3 +1690,72 @@ def test_remote_phone_camera_switch_photo_and_flashlight(browser_type, playwrigh
             page.evaluate("window.testActions.hangUp()")
     finally:
         b.close()
+
+
+def test_consent_dialog_gates_the_join(browser: Browser) -> None:
+    """The question comes first, holds the focus, ignores Escape, and "Do not
+    agree" ends the attempt without a connection or a published track."""
+    call_id = f"e2e-consent-{uuid.uuid4().hex[:8]}"
+    context = browser.new_context(permissions=["camera", "microphone"])
+    page = context.new_page()
+    try:
+        page.goto(f"{BACKEND_URL}/?call={call_id}")
+        page.wait_for_selector("#prejoin:not([hidden])")
+        page.fill("#nameInput", "Dora")
+        page.click("#joinCallBtn")
+        dialog = page.get_by_role("alertdialog", name="Consent to recording")
+        dialog.wait_for()
+        text = page.inner_text("#consentText")
+        for word in ("recorded", "feedback", "train", "AI models"):
+            assert word in text
+        # The screen reader starts at the full text; Tab stays inside.
+        assert page.evaluate("document.activeElement.id") == "consentText"
+        seen = set()
+        for _ in range(6):
+            page.keyboard.press("Tab")
+            seen.add(page.evaluate("document.activeElement.id || document.activeElement.tagName"))
+        assert seen <= {"consentYes", "consentNo", "BODY", "consentDialog"}, seen
+        assert {"consentYes", "consentNo"} <= seen
+        for _ in range(3):  # Chrome closes a dialog on a repeated Escape
+            page.keyboard.press("Escape")
+        page.wait_for_timeout(300)
+        assert dialog.is_visible()
+
+        page.click("#consentNo")
+        page.wait_for_function("document.getElementById('error').textContent !== ''")
+        assert "did not agree" in page.inner_text("#error")
+        assert page.evaluate(  # on top of the join screen, not behind it
+            """() => { const r = document.getElementById('error').getBoundingClientRect();
+                return document.elementFromPoint(r.x + 5, r.y + 5).id; }"""
+        ) == "error"
+        assert dialog.is_hidden()
+        assert page.evaluate("window.testState.connected") is False
+        assert page.locator("#prejoin").is_visible()
+        info = page.request.get(f"{BACKEND_URL}/v1/calls/{call_id}").json()
+        assert info["room_active"] is False
+
+        # The next attempt asks again; "Agree and join" connects.
+        _click_join(page)
+        page.wait_for_function("window.testState.connected === true", timeout=30_000)
+
+        # A network reconnect in the same connection does not ask again.
+        page.evaluate("window.testState.room.simulateScenario('signal-reconnect')")
+        page.wait_for_timeout(5_000)
+        assert dialog.is_hidden()
+        assert page.evaluate("window.testState.connected") is True
+    finally:
+        page.evaluate("window.testActions.hangUp()")
+        context.close()
+
+
+def test_join_api_without_consent_is_refused(browser: Browser) -> None:
+    """What an old app version gets: no token, and a message that says why."""
+    context = browser.new_context()
+    try:
+        resp = context.request.post(
+            f"{BACKEND_URL}/v1/calls/e2e-old-app/join", data={"display_name": "Old app"}
+        )
+        assert resp.status == 403
+        assert "update the app" in resp.json()["error"]["message"]
+    finally:
+        context.close()

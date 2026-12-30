@@ -13,6 +13,7 @@ from datetime import datetime
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     Enum,
     Float,
@@ -61,6 +62,9 @@ class RecordingKind(str, enum.Enum):
     ROOM_COMPOSITE = "room_composite"
     # One Participant Egress per human: camera + mic in one MP4.
     PARTICIPANT = "participant"
+    # The agent's own voice, saved by the agent worker (#2632). No egress: its
+    # ``egress_id`` is ``agent-voice:<recording id>``.
+    AGENT_VOICE = "agent_voice"
 
 
 class RecordingState(str, enum.Enum):
@@ -112,6 +116,9 @@ class Session(Base):
     )
     metadata_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     recording_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # The caller's app, for example 261229_062715 and android. None: unknown.
+    app_version: Mapped[str | None] = mapped_column(Text)
+    app_platform: Mapped[str | None] = mapped_column(Text)
 
     # Zero point for every transcript offset. Written once, never updated.
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -200,6 +207,9 @@ class Recording(Base):
     duration_ms: Mapped[int | None] = mapped_column(BigInteger)
     size_bytes: Mapped[int | None] = mapped_column(BigInteger)
     error: Mapped[str | None] = mapped_column(Text)
+    # Consent text the recorded people accepted (services/consent.py). Only
+    # versions in TRAINING_CONSENT_VERSIONS allow use for training.
+    consent_text_version: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
@@ -304,19 +314,96 @@ class SessionFailure(Base):
     )
 
 
-class ConsentEvent(Base):
-    __tablename__ = "consent_events"
+class MediaAccess(Base):
+    """Who opened which recordings, photos or transcripts, and when (#2628).
+
+    No foreign key: an entry stays after the session is deleted. ``target`` is
+    ``session/<id>`` or ``call/<id>``.
+    """
+
+    __tablename__ = "media_access"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    accessed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    viewer: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    target: Mapped[str] = mapped_column(Text, nullable=False)
+    items: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    __table_args__ = (Index("ix_media_access_target", "target", "accessed_at"),)
+
+
+class SessionFeedback(Base):
+    """What a caller said after the word "feedback" (#2617, agent/agent/feedback.py).
+
+    ``client_feedback_id`` comes from the agent, so a retry or a longer comment
+    changes the same row.
+    """
+
+    __tablename__ = "session_feedback"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     session_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("sessions.id", ondelete="CASCADE"), nullable=False
     )
+    client_feedback_id: Mapped[str] = mapped_column(Text, nullable=False)
+    comment: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False)  # complete | partial
+    # From sessions.started_at, as the transcript. For the time in a recording,
+    # use occurred_at - recordings.started_at.
+    start_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    end_ms: Mapped[int | None] = mapped_column(BigInteger)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_question: Mapped[str | None] = mapped_column(Text)
+    last_answer: Mapped[str | None] = mapped_column(Text)
+    agent_mode: Mapped[str | None] = mapped_column(Text)
+    ai_enabled: Mapped[bool | None] = mapped_column(Boolean)
+    # The consent text that the caller accepted for this session. Written once.
+    # training_allowed is false unless that text names training.
+    consent_text_version: Mapped[str | None] = mapped_column(Text)
+    training_allowed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        Index("ux_session_feedback_id", "session_id", "client_feedback_id", unique=True),
+        Index("ix_session_feedback_time", "occurred_at"),
+    )
+
+
+class ConsentEvent(Base):
+    """One person's answer to the recording question (services/consent.py).
+    Support sessions set ``session_id``, open calls set ``call_id``."""
+
+    __tablename__ = "consent_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    session_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("sessions.id", ondelete="CASCADE")
+    )
+    call_id: Mapped[str | None] = mapped_column(Text)
+    role: Mapped[str] = mapped_column(Text, nullable=False, server_default="caller")
+    identity: Mapped[str | None] = mapped_column(Text)  # None: refused an open call
+    display_name: Mapped[str | None] = mapped_column(Text)
     accepted: Mapped[bool] = mapped_column(Boolean, nullable=False)
     consent_text_version: Mapped[str] = mapped_column(Text, nullable=False)
     ip_address: Mapped[str | None] = mapped_column(INET)
     user_agent: Mapped[str | None] = mapped_column(Text)
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "session_id IS NOT NULL OR call_id IS NOT NULL", name="ck_consent_events_target"
+        ),
+        Index("ix_consent_events_session", "session_id", "role"),
+        Index("ix_consent_events_call", "call_id", "identity"),
     )
 
 

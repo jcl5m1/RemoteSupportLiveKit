@@ -6,9 +6,9 @@ import asyncio
 import enum
 
 import httpx
-from agent.transcript_sink import TranscriptSink
 
 from agent import transcript_sink
+from agent.transcript_sink import TranscriptSink
 
 
 class _Mode(enum.Enum):

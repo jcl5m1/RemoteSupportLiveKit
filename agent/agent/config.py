@@ -85,6 +85,23 @@ class AgentSettings(BaseSettings):
     # From the end of the caller's speech to the start of the agent's voice.
     slow_answer_seconds: float = 6.0
     no_answer_seconds: float = 20.0
+    # Spoken feedback (agent/feedback.py). A comment ends after a silence, or at
+    # the first pause after the maximum time.
+    feedback_enabled: bool = True
+    feedback_silence_seconds: float = 4.0
+    feedback_no_speech_seconds: float = 10.0
+    feedback_more_seconds: float = 6.0
+    feedback_max_seconds: float = 120.0
+
+    # --- The agent's own voice as a file (#2632, agent/voice_tap.py) ---------
+    # Folder for the voice of live calls until the upload. Must be on a Docker
+    # volume. Empty: the voice is not saved.
+    agent_voice_dir: str = ""
+    # Limits. One hour of speech is about 170 MB before compression. At a limit
+    # the recording stops, the call goes on, and the failure log gets a row.
+    agent_voice_max_mb: int = 350  # one call
+    agent_voice_spool_max_mb: int = 2000  # all calls that wait for the upload
+    agent_voice_min_free_mb: int = 1000  # free disk space that must stay
 
     # --- Translation bridge (agent_name="translation-agent") ----------------
     # Multilingual STT with provider-side language detection. Default is

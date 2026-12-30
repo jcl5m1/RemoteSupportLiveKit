@@ -473,6 +473,261 @@
         }
       }
     },
+    "/v1/sessions/{session_id}/agent-voice/{recording_id}": {
+      "put": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Upload Agent Voice",
+        "description": "The body is one MP4 (AAC) file. Auth: service. Idempotent.\n\n409, 410, 413 and 422 are final. The worker tries again after all others.",
+        "operationId": "upload_agent_voice_v1_sessions__session_id__agent_voice__recording_id__put",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "recording_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "title": "Recording Id"
+            }
+          },
+          {
+            "name": "started_at",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "title": "Started At"
+            }
+          },
+          {
+            "name": "duration_ms",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 86400000,
+              "minimum": 1,
+              "title": "Duration Ms"
+            }
+          },
+          {
+            "name": "x-service-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Service-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentVoiceResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/recorder/sync": {
+      "post": {
+        "tags": [
+          "recorder"
+        ],
+        "summary": "Sync",
+        "description": "The recorder says what it records, and gets the people to record.",
+        "operationId": "sync_v1_recorder_sync_post",
+        "parameters": [
+          {
+            "name": "x-service-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Service-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecorderSyncRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecorderSyncResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/recorder/sessions/{session_id}/files/{file_id}": {
+      "put": {
+        "tags": [
+          "recorder"
+        ],
+        "summary": "Upload File",
+        "description": "The body is one MP4 or WebM file. Idempotent.\n\n409, 410, 413 and 422 are final: the recorder deletes its copy. It tries\nagain after all others.",
+        "operationId": "upload_file_v1_recorder_sessions__session_id__files__file_id__put",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$",
+              "title": "File Id"
+            }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "caller",
+                "support"
+              ],
+              "type": "string",
+              "title": "Role"
+            }
+          },
+          {
+            "name": "started_at",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "title": "Started At"
+            }
+          },
+          {
+            "name": "duration_ms",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 86400000,
+              "minimum": 1,
+              "title": "Duration Ms"
+            }
+          },
+          {
+            "name": "x-service-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Service-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecorderFileResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/sessions/{session_id}/utterances": {
       "post": {
         "tags": [
@@ -549,7 +804,7 @@
           "transcripts"
         ],
         "summary": "Get Transcript",
-        "description": "Ordered utterances with a cursor. The support panel reconciles against\nthis every 10s; the low-latency path is the lk.transcription text stream.",
+        "description": "Ordered utterances with a cursor. Auth: support user or service key.\nThe support panel reconciles against this every 10s; the low-latency path is\nthe lk.transcription text stream.",
         "operationId": "get_transcript_v1_sessions__session_id__transcript_get",
         "parameters": [
           {
@@ -882,7 +1137,7 @@
           "failures"
         ],
         "summary": "Failed Session",
-        "description": "One session: failures, recordings with signed URLs, and the transcript.",
+        "description": "One session with failures or feedback: both, the recordings with signed\nURLs, and the transcript.",
         "operationId": "failed_session_v1_admin_failures__session_id__get",
         "security": [
           {
@@ -908,6 +1163,227 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/FailedSessionDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sessions/{session_id}/feedback/{client_feedback_id}": {
+      "put": {
+        "tags": [
+          "feedback"
+        ],
+        "summary": "Save Feedback",
+        "description": "Create or replace one feedback. Auth: service. Idempotent.",
+        "operationId": "save_feedback_v1_sessions__session_id__feedback__client_feedback_id__put",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "client_feedback_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-Za-z-]{8,64}$",
+              "title": "Client Feedback Id"
+            }
+          },
+          {
+            "name": "x-service-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Service-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeedbackIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedbackSaved"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "feedback"
+        ],
+        "summary": "Delete Feedback",
+        "description": "The caller took the feedback back in the call. Auth: service. Idempotent.",
+        "operationId": "delete_feedback_v1_sessions__session_id__feedback__client_feedback_id__delete",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "client_feedback_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-Za-z-]{8,64}$",
+              "title": "Client Feedback Id"
+            }
+          },
+          {
+            "name": "x-service-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Service-Key"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/feedback": {
+      "get": {
+        "tags": [
+          "feedback"
+        ],
+        "summary": "List Feedback",
+        "description": "All comments, newest first. ``before`` is ``next_before`` of the previous\npage.",
+        "operationId": "list_feedback_v1_admin_feedback_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 365,
+              "minimum": 1,
+              "default": 30,
+              "title": "Days"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedbackPage"
                 }
               }
             }
@@ -1055,7 +1531,7 @@
           "calls"
         ],
         "summary": "Join Open Call",
-        "description": "Mint a guest LiveKit token for an open call. Auth: none (link-only).",
+        "description": "Mint a guest LiveKit token for an open call. Auth: none (link-only), but\n``403 consent_required`` / ``consent_declined`` without a \"yes\".",
         "operationId": "join_open_call_v1_calls__call_id__join_post",
         "parameters": [
           {
@@ -1108,8 +1584,13 @@
           "calls"
         ],
         "summary": "List Call Recordings",
-        "description": "Recordings for a call, with short-lived signed URLs to play them.\n\nAuth: none -- anyone holding the call link may view its recordings, by\nproduct decision. Call ids from GET /call are unguessable; hand-picked ids\nlike \"team-standup\" are not.",
+        "description": "Recordings for a call, with short-lived signed URLs to play them.\n\nAuth: support user. A call token is not enough, because the call link alone\ngives one.",
         "operationId": "list_call_recordings_v1_calls__call_id__recordings_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "call_id",
@@ -1381,7 +1862,7 @@
           "calls"
         ],
         "summary": "Get Call Photo",
-        "description": "Stable link to a call photo: redirects to a fresh signed URL. Auth: none,\nlike the recordings list (anyone with the call link).",
+        "description": "Link to a call photo: redirects to a fresh signed URL. Auth: the expiry\nand signature in the link, which the upload gives to the call (see\nservices/photo_links.py).",
         "operationId": "get_call_photo_v1_calls__call_id__photos__filename__get",
         "parameters": [
           {
@@ -1400,6 +1881,38 @@
             "schema": {
               "type": "string",
               "title": "Filename"
+            }
+          },
+          {
+            "name": "exp",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Exp"
+            }
+          },
+          {
+            "name": "sig",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sig"
             }
           }
         ],
@@ -1669,16 +2182,97 @@
         }
       }
     },
+    "/v1/translation-calls/{call_id}/join": {
+      "post": {
+        "tags": [
+          "translation"
+        ],
+        "summary": "Join Translation Call",
+        "description": "Mint a microphone-only LiveKit token for a translation call. Auth: none\n(code only), but ``403 consent_required`` / ``consent_declined`` without a\n\"yes\" to the translation text.",
+        "operationId": "join_translation_call_v1_translation_calls__call_id__join_post",
+        "parameters": [
+          {
+            "name": "call_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Call Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TranslationJoinRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranslationJoinResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/metrics": {
       "get": {
         "summary": "Metrics",
         "operationId": "metrics_metrics_get",
+        "parameters": [
+          {
+            "name": "x-service-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Service-Key"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
               }
             }
           }
@@ -1797,7 +2391,8 @@
             "enum": [
               "agent_error",
               "agent_no_answer",
-              "agent_slow_answer"
+              "agent_slow_answer",
+              "recording_failed"
             ],
             "title": "Type"
           },
@@ -1916,6 +2511,24 @@
           "applied_at"
         ],
         "title": "AgentToggleResponse"
+      },
+      "AgentVoiceResponse": {
+        "properties": {
+          "recording_id": {
+            "type": "string",
+            "title": "Recording Id"
+          },
+          "created": {
+            "type": "boolean",
+            "title": "Created"
+          }
+        },
+        "type": "object",
+        "required": [
+          "recording_id",
+          "created"
+        ],
+        "title": "AgentVoiceResponse"
       },
       "CallEventBatch": {
         "properties": {
@@ -2247,6 +2860,30 @@
             "type": "string",
             "title": "Locale",
             "default": "en-US"
+          },
+          "app_version": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Version"
+          },
+          "app_platform": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Platform"
           }
         },
         "type": "object",
@@ -2383,9 +3020,38 @@
             "title": "Counts"
           },
           "last_failure_at": {
-            "type": "string",
-            "format": "date-time",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Last Failure At"
+          },
+          "app_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Version"
+          },
+          "app_platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Platform"
           }
         },
         "type": "object",
@@ -2394,8 +3060,7 @@
           "session_type",
           "created_at",
           "failure_count",
-          "counts",
-          "last_failure_at"
+          "counts"
         ],
         "title": "FailedSession"
       },
@@ -2410,6 +3075,13 @@
             },
             "type": "array",
             "title": "Failures"
+          },
+          "feedback": {
+            "items": {
+              "$ref": "#/components/schemas/FeedbackOut"
+            },
+            "type": "array",
+            "title": "Feedback"
           },
           "recordings": {
             "items": {
@@ -2430,6 +3102,7 @@
         "required": [
           "session",
           "failures",
+          "feedback",
           "recordings",
           "transcript"
         ],
@@ -2670,6 +3343,11 @@
               }
             ],
             "title": "Download Url"
+          },
+          "own": {
+            "type": "boolean",
+            "title": "Own",
+            "default": false
           }
         },
         "type": "object",
@@ -2701,6 +3379,290 @@
           "text"
         ],
         "title": "FailureUtterance"
+      },
+      "FeedbackIn": {
+        "properties": {
+          "comment": {
+            "type": "string",
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Comment"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "partial"
+            ],
+            "title": "Status",
+            "default": "complete"
+          },
+          "start_ms": {
+            "type": "integer",
+            "title": "Start Ms"
+          },
+          "end_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Ms"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Occurred At"
+          },
+          "last_question": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Question"
+          },
+          "last_answer": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Answer"
+          },
+          "agent_mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ai_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ai Enabled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "comment",
+          "start_ms",
+          "occurred_at"
+        ],
+        "title": "FeedbackIn"
+      },
+      "FeedbackListItem": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Session Id"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Occurred At"
+          },
+          "comment": {
+            "type": "string",
+            "title": "Comment"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "app_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Version"
+          },
+          "app_platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Platform"
+          },
+          "training_allowed": {
+            "type": "boolean",
+            "title": "Training Allowed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "occurred_at",
+          "comment",
+          "status",
+          "training_allowed"
+        ],
+        "title": "FeedbackListItem"
+      },
+      "FeedbackOut": {
+        "properties": {
+          "comment": {
+            "type": "string",
+            "title": "Comment"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Occurred At"
+          },
+          "last_question": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Question"
+          },
+          "last_answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Answer"
+          },
+          "consent_text_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consent Text Version"
+          },
+          "training_allowed": {
+            "type": "boolean",
+            "title": "Training Allowed"
+          },
+          "session_offset_ms": {
+            "type": "integer",
+            "title": "Session Offset Ms"
+          },
+          "recording_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recording Id"
+          },
+          "recording_offset_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recording Offset Ms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "comment",
+          "status",
+          "occurred_at",
+          "training_allowed",
+          "session_offset_ms"
+        ],
+        "title": "FeedbackOut",
+        "description": "What a caller said after the word \"feedback\" (#2617)."
+      },
+      "FeedbackPage": {
+        "properties": {
+          "feedback": {
+            "items": {
+              "$ref": "#/components/schemas/FeedbackListItem"
+            },
+            "type": "array",
+            "title": "Feedback"
+          },
+          "next_before": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Before"
+          }
+        },
+        "type": "object",
+        "required": [
+          "feedback"
+        ],
+        "title": "FeedbackPage"
+      },
+      "FeedbackSaved": {
+        "properties": {
+          "client_feedback_id": {
+            "type": "string",
+            "title": "Client Feedback Id"
+          },
+          "training_allowed": {
+            "type": "boolean",
+            "title": "Training Allowed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "client_feedback_id",
+          "training_allowed"
+        ],
+        "title": "FeedbackSaved"
       },
       "HTTPValidationError": {
         "properties": {
@@ -2750,6 +3712,16 @@
               }
             ],
             "title": "Display Name"
+          },
+          "consent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConsentRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -2878,12 +3850,27 @@
               }
             ],
             "title": "Maps Map Id"
+          },
+          "consent_required": {
+            "type": "boolean",
+            "title": "Consent Required",
+            "default": true
+          },
+          "consent_text_version": {
+            "type": "string",
+            "title": "Consent Text Version"
+          },
+          "consent_text": {
+            "type": "string",
+            "title": "Consent Text"
           }
         },
         "type": "object",
         "required": [
           "call_id",
-          "recording_enabled"
+          "recording_enabled",
+          "consent_text_version",
+          "consent_text"
         ],
         "title": "OpenCallInfo"
       },
@@ -2900,6 +3887,16 @@
               }
             ],
             "title": "Display Name"
+          },
+          "consent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConsentRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -3019,6 +4016,159 @@
         "title": "PublicConfig",
         "description": "Firebase web config for browser Google sign-in (not secret)."
       },
+      "RecorderFileResponse": {
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "title": "File Id"
+          },
+          "created": {
+            "type": "boolean",
+            "title": "Created"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file_id",
+          "created"
+        ],
+        "title": "RecorderFileResponse"
+      },
+      "RecorderPerson": {
+        "properties": {
+          "identity": {
+            "type": "string",
+            "title": "Identity"
+          },
+          "role": {
+            "$ref": "#/components/schemas/ParticipantRole"
+          }
+        },
+        "type": "object",
+        "required": [
+          "identity",
+          "role"
+        ],
+        "title": "RecorderPerson"
+      },
+      "RecorderRoom": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Session Id"
+          },
+          "ok": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Ok"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "ok"
+        ],
+        "title": "RecorderRoom"
+      },
+      "RecorderSession": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Session Id"
+          },
+          "room_name": {
+            "type": "string",
+            "title": "Room Name"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "token": {
+            "type": "string",
+            "title": "Token"
+          },
+          "people": {
+            "items": {
+              "$ref": "#/components/schemas/RecorderPerson"
+            },
+            "type": "array",
+            "title": "People"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "room_name",
+          "url",
+          "token",
+          "people"
+        ],
+        "title": "RecorderSession"
+      },
+      "RecorderSyncRequest": {
+        "properties": {
+          "rooms": {
+            "items": {
+              "$ref": "#/components/schemas/RecorderRoom"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Rooms"
+          },
+          "disk_ok": {
+            "type": "boolean",
+            "title": "Disk Ok",
+            "default": true
+          },
+          "spool_mb": {
+            "type": "integer",
+            "title": "Spool Mb",
+            "default": 0
+          },
+          "free_mb": {
+            "type": "integer",
+            "title": "Free Mb",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "rooms"
+        ],
+        "title": "RecorderSyncRequest"
+      },
+      "RecorderSyncResponse": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "cloud",
+              "both",
+              "own"
+            ],
+            "title": "Mode"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/RecorderSession"
+            },
+            "type": "array",
+            "title": "Sessions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "sessions"
+        ],
+        "title": "RecorderSyncResponse"
+      },
       "RecordingInfo": {
         "properties": {
           "kind": {
@@ -3036,6 +4186,17 @@
           },
           "state": {
             "$ref": "#/components/schemas/RecordingState"
+          },
+          "consent_text_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consent Text Version"
           },
           "mime_type": {
             "anyOf": [
@@ -3118,7 +4279,8 @@
           "track_video",
           "track_audio",
           "room_composite",
-          "participant"
+          "participant",
+          "agent_voice"
         ],
         "title": "RecordingKind"
       },
@@ -3207,6 +4369,11 @@
           "recording_enabled": {
             "type": "boolean",
             "title": "Recording Enabled"
+          },
+          "recording_allowed": {
+            "type": "boolean",
+            "title": "Recording Allowed",
+            "default": false
           },
           "metadata_version": {
             "type": "integer",
@@ -3314,6 +4481,51 @@
           "utterances"
         ],
         "title": "TranscriptPage"
+      },
+      "TranslationJoinRequest": {
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "consent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConsentRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "title": "TranslationJoinRequest"
+      },
+      "TranslationJoinResponse": {
+        "properties": {
+          "call_id": {
+            "type": "string",
+            "title": "Call Id"
+          },
+          "livekit": {
+            "$ref": "#/components/schemas/LiveKitCredentials"
+          }
+        },
+        "type": "object",
+        "required": [
+          "call_id",
+          "livekit"
+        ],
+        "title": "TranslationJoinResponse"
       },
       "UtteranceIn": {
         "properties": {

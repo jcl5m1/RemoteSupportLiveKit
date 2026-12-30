@@ -11,7 +11,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import structlog
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import Depends, FastAPI, HTTPException, Response
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from google.cloud import storage as gcs
@@ -24,11 +24,37 @@ from .base_path import BasePathMiddleware, url_for_path
 from .config import get_settings
 from .db import engine
 from .degraded_clients import DegradedGCSClient, DegradedLiveKitAPI
+from .deps import require_service_key
 from .local_storage import LocalStorageClient
-from .routers import agent, calls, failures, recordings, sessions, transcripts, webhooks
+from .routers import (
+    agent,
+    agent_voice,
+    calls,
+    failures,
+    feedback,
+    recorder,
+    recordings,
+    sessions,
+    transcripts,
+    translation,
+    webhooks,
+)
+from .services import agent_voice as agent_voice_service
 from .services import egress, idle_sweeper
+from .services import recorder as recorder_service
 
 logger = logging.getLogger("remote-support-backend")
+
+
+class _DropQuery(logging.Filter):
+    """Cut the query from uvicorn's access log: it can hold tokens and call codes."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                a.partition("?")[0] if isinstance(a, str) else a for a in record.args
+            )
+        return True
 
 
 def _configure_logging(log_level: str) -> None:
@@ -38,6 +64,9 @@ def _configure_logging(log_level: str) -> None:
         format="%(message)s",
         handlers=[logging.StreamHandler()],
     )
+    access_log = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _DropQuery) for f in access_log.filters):
+        access_log.addFilter(_DropQuery())
     structlog.configure(
         processors=[
             structlog.contextvars.merge_contextvars,
@@ -72,6 +101,7 @@ async def _sweep_idle_sessions(app: FastAPI, interval_seconds: int) -> None:
             await egress.reconcile_recordings(app.state.lkapi)
         except Exception:  # noqa: BLE001
             logger.exception("recording reconcile failed")
+        await agent_voice_service.check_missing()
 
 
 @asynccontextmanager
@@ -108,14 +138,16 @@ async def lifespan(app: FastAPI):
 
     sweep_interval = max(60, settings.idle_session_timeout_seconds // 4)
     sweep_task = asyncio.create_task(_sweep_idle_sessions(app, sweep_interval))
+    watch_task = asyncio.create_task(recorder_service.watch(app.state.lkapi))
 
     yield
 
-    sweep_task.cancel()
-    try:
-        await sweep_task
-    except asyncio.CancelledError:
-        pass
+    for task in (sweep_task, watch_task):
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
     await app.state.lkapi.aclose()
 
 
@@ -126,6 +158,8 @@ def create_app() -> FastAPI:
         title="RemoteSupportLiveKit backend",
         version="0.1.0",
         lifespan=lifespan,
+        # None also removes /docs and /redoc.
+        openapi_url="/openapi.json" if get_settings().api_docs_enabled else None,
     )
 
     @app.exception_handler(HTTPException)
@@ -155,9 +189,12 @@ def create_app() -> FastAPI:
             start = perf_counter()
             response = await call_next(request)
             duration = perf_counter() - start
+            # The route template, never the raw path: paths hold call and
+            # session ids. Unmatched paths and mounts share one label.
+            route = request.scope.get("route")
             REQUEST_LATENCY.labels(
                 method=request.method,
-                path=request.url.path,
+                path=getattr(route, "path", "other"),
             ).observe(duration)
             return response
 
@@ -166,12 +203,17 @@ def create_app() -> FastAPI:
     app.include_router(sessions.router)
     app.include_router(local_storage.router)
     app.include_router(agent.router)
+    app.include_router(agent_voice.router)
+    app.include_router(recorder.router)
     app.include_router(transcripts.router)
     app.include_router(recordings.router)
     app.include_router(failures.router)
     app.include_router(failures.admin_router)
+    app.include_router(feedback.router)
+    app.include_router(feedback.admin_router)
     app.include_router(webhooks.router)
     app.include_router(calls.router)
+    app.include_router(translation.router)
 
     if get_settings().allow_test_endpoints:
         from .routers import testing
@@ -189,7 +231,7 @@ def create_app() -> FastAPI:
     )
 
     @app.get("/metrics")
-    async def metrics() -> Response:
+    async def metrics(_service: None = Depends(require_service_key)) -> Response:
         return Response(
             content=generate_latest(),
             media_type=CONTENT_TYPE_LATEST,

@@ -30,6 +30,8 @@ class SessionState:
     mode: AgentMode = AgentMode.SOLO
     ai_enabled: bool = True
     metadata_version: int = 0
+    # The caller's consent is stored and the session is recorded.
+    recording_allowed: bool = False
     # Zero point for every transcript offset. Comes from the backend so it
     # matches the value the recordings are aligned against.
     started_at: datetime | None = None
@@ -82,6 +84,7 @@ class SessionState:
             mode=mode,
             ai_enabled=data.get("ai_enabled", True),
             metadata_version=data.get("metadata_version", 0),
+            recording_allowed=data.get("recording_allowed", False),
             started_at=started_at,
             _http=client,
         )

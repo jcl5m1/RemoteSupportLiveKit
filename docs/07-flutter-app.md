@@ -61,8 +61,12 @@ connection exists. Non-dismissible. Renders `consent_text` from the server
 response (never hardcode it — the server owns the version).
 
 Accept → `POST /consent {accepted:true}` → receive the LiveKit token → connect.
-Decline → session ends with an explanatory screen (or proceeds unrecorded if the
-server says `recording_enabled:false`).
+Decline → session ends with an explanatory screen.
+
+Supporters and open-call guests get the same question as a dialog
+(`widgets/consent_dialog.dart`): the join request without an answer returns
+`403 consent_required` with the text, the person answers, and the app sends the
+request again. The route label holds the full text, so TalkBack reads it.
 
 Because the token is withheld until this resolves, there is no window in which
 audio flows unrecorded. That is the whole point of doing it here rather than as

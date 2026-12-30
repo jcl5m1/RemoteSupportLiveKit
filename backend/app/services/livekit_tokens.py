@@ -28,6 +28,7 @@ SUPPORT_PREFIX = "support-"
 AGENT_IDENTITY = "agent"
 GUEST_PREFIX = "guest-"
 OPEN_CALL_ROOM_PREFIX = "call_"
+TRANSLATION_ROOM_PREFIX = "tr_"
 
 
 def room_name_for(session_id: uuid.UUID) -> str:
@@ -36,6 +37,10 @@ def room_name_for(session_id: uuid.UUID) -> str:
 
 def open_call_room_name(call_id: str) -> str:
     return f"{OPEN_CALL_ROOM_PREFIX}{call_id}"
+
+
+def translation_room_name(call_id: str) -> str:
+    return f"{TRANSLATION_ROOM_PREFIX}{call_id}"
 
 
 def make_guest_identity(display_name: str | None = None) -> str:
@@ -110,9 +115,15 @@ def build_token(
 
 
 def build_guest_token(
-    *, room_name: str, identity: str, display_name: str | None, ttl_seconds: int
+    *,
+    room_name: str,
+    identity: str,
+    display_name: str | None,
+    ttl_seconds: int,
+    microphone_only: bool = False,
 ) -> str:
-    """Token for an open-call guest. Same grant limits as session roles."""
+    """Token for an open-call or translation-call guest. Same grant limits as
+    session roles. ``microphone_only``: no camera and no screen share."""
     return (
         api.AccessToken(settings.livekit_api_key, settings.livekit_api_secret)
         .with_identity(identity)
@@ -124,6 +135,7 @@ def build_guest_token(
                 room_join=True,
                 room=room_name,
                 can_publish=True,
+                can_publish_sources=["microphone"] if microphone_only else None,
                 can_subscribe=True,
                 can_publish_data=True,
                 can_update_own_metadata=False,

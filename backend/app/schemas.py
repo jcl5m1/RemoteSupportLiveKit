@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from .models import AgentMode, ParticipantRole, RecordingKind, RecordingState, UtteranceSource
 
@@ -30,6 +30,9 @@ class CreateSessionRequest(BaseModel):
     device_id: str
     display_name: str | None = None
     locale: str = "en-US"
+    # Older apps do not send these.
+    app_version: str | None = Field(default=None, max_length=64)
+    app_platform: str | None = Field(default=None, max_length=32)
 
 
 class CreateSessionResponse(BaseModel):
@@ -65,6 +68,9 @@ class JoinRequest(BaseModel):
     join_code: str | None = None
     session_id: uuid.UUID | None = None
     display_name: str | None = None
+    # The operator's answer to the recording question. Without it the join is
+    # refused with ``consent_required``, whose details hold the text to show.
+    consent: ConsentRequest | None = None
 
 
 class JoinResponse(BaseModel):
@@ -78,6 +84,8 @@ class JoinResponse(BaseModel):
 
 class OpenCallJoinRequest(BaseModel):
     display_name: str | None = Field(default=None, max_length=64)
+    # Without it the join is refused with ``consent_required``.
+    consent: ConsentRequest | None = None
 
 
 class OpenCallInfo(BaseModel):
@@ -92,6 +100,10 @@ class OpenCallInfo(BaseModel):
     # web views, which load with the public base URL as their origin.
     maps_api_key: str | None = None
     maps_map_id: str | None = None
+    # Ask this before the join.
+    consent_required: bool = True
+    consent_text_version: str
+    consent_text: str
 
 
 class CallRecordingFile(BaseModel):
@@ -156,6 +168,17 @@ class OpenCallJoinResponse(BaseModel):
     recording_enabled: bool = False
 
 
+class TranslationJoinRequest(BaseModel):
+    display_name: str | None = Field(default=None, max_length=64)
+    # Without it the join is refused with ``consent_required``.
+    consent: ConsentRequest | None = None
+
+
+class TranslationJoinResponse(BaseModel):
+    call_id: str
+    livekit: LiveKitCredentials
+
+
 class PublicConfig(BaseModel):
     """Firebase web config for browser Google sign-in (not secret)."""
 
@@ -179,6 +202,8 @@ class RecordingInfo(BaseModel):
     kind: RecordingKind
     role: ParticipantRole | None = None
     state: RecordingState
+    # Consent text the recorded people accepted; training use needs v2.0 or later.
+    consent_text_version: str | None = None
     mime_type: str | None = None
     duration_ms: int | None = None
     size_bytes: int | None = None
@@ -196,6 +221,8 @@ class SessionDetail(BaseModel):
     ai_enabled: bool
     agent_mode: AgentMode
     recording_enabled: bool
+    # Recording is on and the caller's consent is stored.
+    recording_allowed: bool = False
     metadata_version: int
     participants: list[ParticipantInfo]
     recordings: list[RecordingInfo]
@@ -286,7 +313,7 @@ class FailureDetail(BaseModel):
 
 class AgentFailureIn(BaseModel):
     client_failure_id: str = Field(pattern=FAILURE_CODE_PATTERN)
-    type: Literal["agent_error", "agent_no_answer", "agent_slow_answer"]
+    type: Literal["agent_error", "agent_no_answer", "agent_slow_answer", "recording_failed"]
     occurred_at: datetime
     detail: FailureDetail = Field(default_factory=FailureDetail)
 
@@ -320,7 +347,9 @@ class FailedSession(BaseModel):
     duration_ms: int | None = None
     failure_count: int
     counts: dict[str, int]
-    last_failure_at: datetime
+    last_failure_at: datetime | None = None  # None: only feedback (#2617)
+    app_version: str | None = None
+    app_platform: str | None = None
 
 
 class FailedSessionPage(BaseModel):
@@ -337,6 +366,47 @@ class FailureRecording(BaseModel):
     duration_ms: int | None = None
     mime_type: str | None = None
     download_url: str | None = None
+    own: bool = False  # saved by our recorder, not by LiveKit egress
+
+
+class RecorderRoom(BaseModel):
+    session_id: uuid.UUID
+    ok: list[str] = Field(max_length=20)  # identities whose media is on disk
+
+
+class RecorderSyncRequest(BaseModel):
+    rooms: list[RecorderRoom] = Field(max_length=1000)
+    disk_ok: bool = True
+    spool_mb: int = 0
+    free_mb: int = 0
+
+
+class RecorderPerson(BaseModel):
+    identity: str
+    role: ParticipantRole
+
+
+class RecorderSession(BaseModel):
+    session_id: uuid.UUID
+    room_name: str
+    url: str
+    token: str  # empty if the recorder is in the room
+    people: list[RecorderPerson]
+
+
+class RecorderSyncResponse(BaseModel):
+    mode: Literal["cloud", "both", "own"]
+    sessions: list[RecorderSession]
+
+
+class RecorderFileResponse(BaseModel):
+    file_id: str
+    created: bool
+
+
+class AgentVoiceResponse(BaseModel):
+    recording_id: str
+    created: bool
 
 
 class FailureUtterance(BaseModel):
@@ -345,8 +415,59 @@ class FailureUtterance(BaseModel):
     text: str
 
 
+class FeedbackOut(BaseModel):
+    """What a caller said after the word "feedback" (#2617)."""
+
+    comment: str
+    status: str
+    occurred_at: datetime
+    last_question: str | None = None
+    last_answer: str | None = None
+    consent_text_version: str | None = None
+    training_allowed: bool
+    session_offset_ms: int
+    recording_id: int | None = None
+    recording_offset_ms: int | None = None
+
+
 class FailedSessionDetail(BaseModel):
     session: FailedSession
     failures: list[FailureOut]
+    feedback: list[FeedbackOut]
     recordings: list[FailureRecording]
     transcript: list[FailureUtterance]
+
+
+# --- spoken feedback (#2617) ------------------------------------------
+
+
+class FeedbackIn(BaseModel):
+    comment: str = Field(min_length=1, max_length=8000)
+    status: Literal["complete", "partial"] = "complete"
+    start_ms: int
+    end_ms: int | None = None
+    occurred_at: AwareDatetime
+    last_question: str | None = Field(default=None, max_length=4000)
+    last_answer: str | None = Field(default=None, max_length=4000)
+    agent_mode: AgentMode | None = None
+    ai_enabled: bool | None = None
+
+
+class FeedbackSaved(BaseModel):
+    client_feedback_id: str
+    training_allowed: bool
+
+
+class FeedbackListItem(BaseModel):
+    session_id: uuid.UUID
+    occurred_at: datetime
+    comment: str
+    status: str
+    app_version: str | None = None
+    app_platform: str | None = None
+    training_allowed: bool
+
+
+class FeedbackPage(BaseModel):
+    feedback: list[FeedbackListItem]
+    next_before: datetime | None = None

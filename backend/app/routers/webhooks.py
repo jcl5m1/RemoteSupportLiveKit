@@ -137,6 +137,8 @@ async def _ensure_participant_egress(
     triggering webhook does not fire again, so without a retry the recording
     is lost. Other errors are logged; the next ``track_published`` tries again.
     """
+    if settings.recorder_mode == "own":
+        return  # our recorder; recorder.watch starts the egress if it fails
     lkapi = request.app.state.lkapi
     try:
         await egress.start_participant_egress(lkapi, session, role, identity)
@@ -274,6 +276,9 @@ async def _handle_track_published(request: Request, event) -> None:
         # Normally already started on participant_joined; this is the
         # idempotent fallback (missed join webhook, failed start, rejoin).
         await _ensure_participant_egress(request, session, role, identity)
+
+        if not failures.egress_makes_composite():
+            return
 
         # Start room composite once both humans have a recording row (started
         # on join) or this event supplies the second role.
@@ -427,7 +432,8 @@ async def _handle_room_finished(request: Request, event) -> None:
             return
 
         session.ended_at = datetime.now(UTC)
-        session.state = SessionState.COMPLETED
+        if session.state != SessionState.CONSENT_DECLINED:
+            session.state = SessionState.COMPLETED
         await db.commit()
 
         try:

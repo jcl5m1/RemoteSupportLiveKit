@@ -29,15 +29,17 @@ import sys
 from livekit import agents, rtc
 from livekit.agents import Agent, AgentSession, llm, room_io
 
-from . import gemma, models
+from . import gemma, models, voice_tap
 from .config import get_agent_settings
 from .control import ControlPlane
 from .failures import AnswerWatch, FailureReporter, wire_failure_sources
+from .feedback import FeedbackFlow
 from .prompts import compose_instructions, is_direct_address
 from .state import AgentMode, SessionState
 from .support_transcriber import SupportTranscriber
 from .transcript_sink import TranscriptSink
 from .vision_input import NO_CAMERA_NOTE, NO_FRAME, VISION_NOTE, CallerCamera
+from .voice_upload import VoiceUploader
 
 logger = logging.getLogger("support-agent")
 
@@ -62,6 +64,7 @@ class SupportAgent(Agent):
         self._state = state
         self._sink = sink
         self._camera = camera
+        self.feedback: FeedbackFlow | None = None  # set when the session exists
         super().__init__(instructions=self._with_vision(compose_instructions(state.mode)))
 
     def _with_vision(self, instructions: str) -> str:
@@ -70,6 +73,11 @@ class SupportAgent(Agent):
     async def update_instructions(self, instructions: str) -> None:
         # Mode changes (main.py, control.py) recompose the prompt; keep the note.
         await super().update_instructions(self._with_vision(instructions))
+
+    async def on_exit(self) -> None:
+        # The session closes after this. Speech-to-text still runs here.
+        if self.feedback is not None:
+            await self.feedback.before_close()
 
     async def on_user_turn_completed(self, turn_ctx, new_message) -> None:
         """The direct-address gate (FR-3.5, docs/05 § direct address).
@@ -82,14 +90,15 @@ class SupportAgent(Agent):
         discarding, is what keeps a long human-to-human call from costing LLM
         tokens. It is a cost control as much as a behavioural one.
         """
-        text = new_message.text_content or ""
-        self._sink.emit(
-            role="caller",
-            identity=self._state.caller_identity,
-            source="agent_stt",
-            text=text,
-        )
+        # The transcript gets this turn from ``user_input_transcribed``
+        # (_wire_transcript_sources). Do not emit it here too.
 
+        # Before the gates below: feedback also works with the AI off and
+        # without a wake phrase.
+        if self.feedback is not None and self.feedback.on_turn(new_message):
+            raise agents.StopResponse()
+
+        text = new_message.text_content or ""
         if not self._state.ai_enabled:
             raise agents.StopResponse()
         if self._state.mode is AgentMode.ASSISTED and not is_direct_address(
@@ -115,6 +124,26 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         # The caller hears nothing in this case, so it must be in the log.
         reporter.error("start", exc)
         raise
+
+
+def start_options(caller_identity: str) -> dict:
+    """Options for ``AgentSession.start``: the caller's audio is the only input."""
+    return {
+        # No copy of the audio, transcript or logs in LiveKit Cloud (#2628). Without
+        # this, a dashboard setting decides.
+        "record": False,
+        "session_host": False,
+        "room_options": room_io.RoomOptions(
+            # THE critical line. Binds the entire input pipeline to the caller.
+            participant_identity=caller_identity,
+            text_input=False,
+            audio_input=room_io.AudioInputOptions(pre_connect_audio=False),
+            video_input=False,        # no vision task; don't pay for video
+            audio_output=True,
+            text_output=False,        # still crashes if true before connected
+            close_on_disconnect=False,  # survive a mobile reconnect blip
+        ),
+    }
 
 
 async def _run_session(
@@ -171,6 +200,9 @@ async def _run_session(
     )
     wire_failure_sources(session, ctx.room, state.caller_identity, reporter, watch)
     agent = SupportAgent(state, sink=sink, camera=camera, watch=watch)
+    agent.feedback = FeedbackFlow(session=session, state=state, sink=sink, settings=settings)
+    agent.feedback.attach()
+    ctx.add_shutdown_callback(agent.feedback.aclose)
     if state.chat_context.messages:
         await agent.update_chat_ctx(state.chat_context)
 
@@ -181,23 +213,16 @@ async def _run_session(
     if camera is not None:
         camera.attach(ctx.room)
         ctx.add_shutdown_callback(camera.aclose)
-    await session.start(
-        room=ctx.room,
-        agent=agent,
-        room_options=room_io.RoomOptions(
-            # THE critical line. Binds the entire input pipeline to the caller.
-            participant_identity=meta["caller_identity"],
-            video_input=False,        # no vision task; don't pay for video
-            audio_output=True,
-            text_output=False,        # still crashes if true before connected
-            close_on_disconnect=False,  # survive a mobile reconnect blip
-        ),
-    )
+    await session.start(room=ctx.room, agent=agent, **start_options(meta["caller_identity"]))
+    # Before the first word. The tap writes only with the caller's stored consent.
+    voice = voice_tap.attach(session, state, settings, reporter)
+    if voice is not None:
+        ctx.add_shutdown_callback(voice.aclose)
     logger.info("session started for %s, mode=%s", state.session_id, state.mode.value)
 
     # Wire transcript capture and control plane BEFORE prompting the agent to
     # speak, otherwise the proactive greeting and early caller STT are lost.
-    _wire_transcript_sources(session, state, sink)
+    _wire_transcript_sources(session, state, sink, agent.feedback)
 
     # Support audio: STT only, no path to generate_reply.
     support_stt = SupportTranscriber(
@@ -265,6 +290,8 @@ def _wire_mode_transitions(
 
     @ctx.room.on("participant_connected")
     def _on_connect(p: rtc.RemoteParticipant):
+        if p.identity == state.caller_identity and agent.feedback is not None:
+            agent.feedback.on_caller_back()
         if p.identity.startswith("support-") and state.mode is not AgentMode.ASSISTED:
             state.support_identity = p.identity
             asyncio.create_task(_set_mode(AgentMode.ASSISTED))
@@ -272,13 +299,18 @@ def _wire_mode_transitions(
     @ctx.room.on("participant_disconnected")
     def _on_disconnect(p: rtc.RemoteParticipant):
         if p.identity == state.caller_identity:
+            if agent.feedback is not None:
+                agent.feedback.on_caller_left()
             asyncio.create_task(_set_mode(AgentMode.WRAP_UP))
         elif p.identity.startswith("support-") and state.mode is AgentMode.ASSISTED:
             asyncio.create_task(_set_mode(AgentMode.SOLO))
 
 
 def _wire_transcript_sources(
-    session: AgentSession, state: SessionState, sink: TranscriptSink
+    session: AgentSession,
+    state: SessionState,
+    sink: TranscriptSink,
+    feedback: FeedbackFlow | None = None,
 ) -> None:
     """Attach the caller and agent transcript sources.
 
@@ -319,6 +351,8 @@ def _wire_transcript_sources(
                     source="agent_llm",
                     text=text,
                 )
+                if feedback is not None:
+                    feedback.note_answer(text)
 
 
 def _run_worker() -> None:
@@ -340,6 +374,8 @@ def _run_worker() -> None:
         os.environ.setdefault("LIVEKIT_URL", settings.livekit_url)
         os.environ.setdefault("LIVEKIT_API_KEY", settings.livekit_api_key)
         os.environ.setdefault("LIVEKIT_API_SECRET", settings.livekit_api_secret)
+        if settings.agent_voice_dir and "start" in sys.argv:
+            VoiceUploader(settings).start()
         agents.cli.run_app(server)
 
 

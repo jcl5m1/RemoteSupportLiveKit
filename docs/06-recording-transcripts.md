@@ -42,8 +42,117 @@ Trade-offs:
 Sessions recorded before #2318 keep their `track_audio` / `track_video` rows.
 The API returns them unchanged.
 
-The agent is **excluded** from participant egress but is captured in the
-composite. The agent's speech is fully reconstructible from the transcript.
+The agent is **excluded** from participant egress. The composite has its voice,
+and the agent worker saves the voice in its own file (next section).
+
+## The agent's own voice (#2632)
+
+A call with only the AI agent has no composite, so no egress file has the
+agent's voice. The agent worker saves it, with no egress and no LiveKit quota.
+
+```
+AgentSession audio output ─► VoiceTap ─► speaker track in the room
+                                │ copy (bounded queue, own thread)
+                                ▼
+         AGENT_VOICE_DIR/<session>_<recording>/  audio.pcm + index.jsonl (locked)
+                                │ the lock is free: the job ended or was killed
+                                ▼
+         voice-uploader thread ─► ffmpeg (AAC, 48 kbit/s) ─► PUT …/agent-voice/<recording>
+                                                                  │
+                                    sessions/<id>/media/agent-voice-<utc>-<recording>.m4a
+                                    recordings row: kind agent_voice, role agent
+```
+
+- **Content:** only what the caller heard. An interrupted sentence ends where
+  the playback stopped. The pauses between the sentences are silence.
+- **Alignment:** `started_at` plus the position in the file is the wall-clock
+  time. In a local test, the voice in the file was 24 to 53 ms before a listener
+  in the room heard it. Align with the `started_at` of the other files.
+- **Consent:** the worker writes nothing before the backend says
+  `recording_allowed` (recording on, and the caller's consent stored). The
+  backend checks this again at the upload.
+- **The call comes first:** an error, a slow disk or a limit stops the file, not
+  the call. The failure log then has a `recording_failed` row with the kind
+  `agent_voice`.
+- **Limits:** `AGENT_VOICE_MAX_MB` (350, about two hours of speech) for one
+  call, `AGENT_VOICE_SPOOL_MAX_MB` (2000) for all files that wait, and
+  `AGENT_VOICE_MIN_FREE_MB` (1000) of free disk space.
+- **Restart:** the folder is on the Docker volume `agent_voice`. After a crash or
+  a deploy, the next worker sends the files that wait. A sentence that a hard
+  kill cut ends at the last known second.
+- **Retry:** the worker tries again for 7 days, then it deletes the file and logs
+  `upload_expired`. The backend's answers 409, 410, 413 and 422 are final.
+- **Deletion:** the file is in the session's folder, so the purge and the
+  retention rule delete it. The backend refuses a file for a purged session, and
+  the worker then deletes its copy.
+- **LiveKit Cloud:** the session starts with `record=False`, so a dashboard
+  switch cannot send the audio to LiveKit observability.
+
+The file arrives after the call, so `session.json` of the transcript export does
+not list it. Use `GET /v1/sessions/{id}/recordings`.
+
+**Later: no composite.** `ROOM_COMPOSITE_ENABLED=false` stops the composite. A
+call with a supporter then uses two egresses, not three. Keep it `true` until a
+production call proved the agent voice file.
+
+## Our own recorder (#2635)
+
+LiveKit egress has 60 free minutes per month. Our own recorder (`recorder/`)
+needs no egress. It is a small Go service on the production VM.
+
+```
+backend ◄── POST /v1/recorder/sync, 1 per second ──► recorder ──► joins the room, hidden
+   │        "record these people" / "these are safe"     │         and subscribe-only
+   │                                                     ▼
+   │                         spool/<session>/<role>_<time>_<sid>/*.rec   encoded frames
+   │                                                     │ the person left
+   │                                                     ▼
+   └◄── PUT /v1/recorder/sessions/<id>/files/<file> ── mux.py ──► MP4 (H.264) or WebM (VP8)
+            sessions/<id>/media/<role>-participant-own-<utc>-<id>.mp4
+            recordings row: kind participant, egress_id own:<file id>
+```
+
+`RECORDER_MODE` (in `backend.env`):
+
+| Mode | LiveKit egress | Our recorder |
+|---|---|---|
+| `cloud` (default) | records, as before | joins no call |
+| `both` | records, as before | records too, for the comparison |
+| `own` | only as the fallback; no composite | records |
+
+- **Consent:** the backend names a person only if the last stored answer of this
+  person is "yes" to text v2.0 and the person is in the room. The recorder subscribes to
+  nobody else. The backend checks the consent again before it stores a file.
+- **Quality:** the recorder copies the encoded frames. It does not decode or
+  encode. It asks for the best video layer. Each person has separate files.
+- **Several files for one person:** each connection gives a new file. A new video
+  size (a turned phone) also starts a new file, because players show a change of
+  the size in one file wrongly. Align the files with `started_at`.
+- **Time:** `started_at` plus the position in the file is the wall-clock time on
+  the VM when the frame arrived. Local tests: the picture is within 5 ms.
+- **Fallback in mode `own`:** the recorder confirms each person every second,
+  after the frames are on the disk. If the first confirmation takes longer than
+  `RECORDER_CONFIRM_SECONDS` (6), or a later one is older than
+  `RECORDER_SILENCE_SECONDS` (10), the backend logs `recorder_failed` and starts
+  LiveKit egress for this person. Our recorder then leaves this person to
+  LiveKit. In mode `both`, the backend only logs the failure.
+- **End:** the recorder leaves when the last person leaves, when the session
+  ends, after 15 s without a person, or after 3 hours. LiveKit does not keep a
+  room open for it.
+- **Restart:** after a crash, the recorder joins the calls again and finishes the
+  files that it finds. A kill costs about 2 s of the recording.
+- **Limits:** 512 MB of memory and 0.75 CPU. With more than 3000 MB of waiting
+  files, or less than 2500 MB of free disk, it stops, and LiveKit takes over.
+- **Deletion:** the recorder deletes its copy after the upload. The backend
+  refuses files of a purged session, and the recorder then deletes them. A file
+  that it cannot send for 48 hours is deleted.
+- **Keys:** the recorder has only the service key. The backend gives it a token
+  for one room, for 60 s, that cannot send or publish.
+- **Open calls** do not use it yet.
+
+Tests: `recorder/`, `backend/tests/test_recorder.py`, and end to end with a local
+LiveKit server: `scripts/recorder-e2e/`. Operation:
+[runbooks/recorder.md](runbooks/recorder.md).
 
 ### ADR: force H.264
 
@@ -149,16 +258,17 @@ needed for the "stop recording mid-call" feature, which is not in scope.
 
 ## Failure log
 
-Each failure in a support session is one `session_failures` row (#2616). An
-admin sees the failed sessions at `/support-web/failures/`: the list, then for
+Each failure in a support session is one `session_failures` row (#2616). A
+support user sees the failed sessions at `/support-web/failures/`: the list, then for
 one session the failures, the recording at the time of the failure, and the
 transcript.
 
 | Type | Written by | Condition |
 |---|---|---|
 | `recording_refused` | backend | LiveKit refused the egress start, also after the retries. A later successful start removes the row. |
-| `recording_failed` | backend | an egress started, then failed or was aborted |
-| `recording_missing` | backend | at the end of the session, an expected egress has no `recordings` row and no refusal |
+| `recording_failed` | backend, agent | an egress started, then failed or was aborted. Kind `agent_voice`: the worker could not save or send the voice; a later upload removes the row. |
+| `recording_missing` | backend | at the end of the session, an expected egress has no `recordings` row and no refusal. Kind `agent_voice`: the agent spoke, and no file came in `AGENT_VOICE_GRACE_SECONDS` (900). |
+| `recorder_failed` | backend | our own recorder did not confirm a person in time. Codes: `no_confirmation`, `stopped`, `disk_full` (#2635). |
 | `dropped_connection` | backend | a person left with a LiveKit reason that is not a hang-up (for example `CONNECTION_TIMEOUT`), or could not finish the connection |
 | `unclean_end` | backend | the idle sweeper closed the session (`room_gone`, `abandoned_room`), or the caller never joined |
 | `agent_missing` | backend | the agent never joined the call |
@@ -181,7 +291,8 @@ Rules:
 
 Code: `backend/app/services/failures.py`, `backend/app/routers/failures.py`,
 `agent/agent/failures.py`, `backend/app/static/support-web/failures/`. The
-spoken feedback of the caller (#2617) gets its own section on the same page.
+same page lists the spoken feedback of callers (#2617), also for sessions
+without a failure.
 
 The page uses Google sign-in in the browser. This needs `FIREBASE_WEB_API_KEY`
 on the server, and the host name in the Firebase console under Authentication >

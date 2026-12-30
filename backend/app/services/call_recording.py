@@ -26,6 +26,7 @@ from datetime import UTC, datetime
 from livekit import api
 
 from ..config import get_settings
+from . import consent
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -90,7 +91,9 @@ async def _reconcile_locked(
 ) -> int:
     """Start an egress for every publishing participant not yet recorded; publish
     the count refused (e.g. the LiveKit plan's concurrent-egress cap) as
-    ``skipped``."""
+    ``skipped``. People without a stored "yes" to the consent text are never
+    recorded (e.g. a token from before the consent gate); published as
+    ``no_consent``."""
     recorded = {
         e.participant.identity
         for e in await _live_egresses(lkapi, room_name)
@@ -99,9 +102,17 @@ async def _reconcile_locked(
     participants = await lkapi.room.list_participants(
         api.ListParticipantsRequest(room=room_name)
     )
+    publishing = [
+        p
+        for p in participants.participants
+        if p.identity not in recorded and _has_media(p)
+    ]
+    people = [p.identity for p in publishing if p.kind != api.ParticipantInfo.Kind.AGENT]
+    agreed = await consent.call_versions(call_id, people)
+    refused = {i for i in people if i not in agreed}
     started = skipped = 0
-    for participant in participants.participants:
-        if participant.identity in recorded or not _has_media(participant):
+    for participant in publishing:
+        if participant.identity in refused:
             continue
         filepath = participant_filepath(call_id, participant.identity)
         try:
@@ -136,8 +147,11 @@ async def _reconcile_locked(
                     "call recording: participant egress failed for %s",
                     participant.identity,
                 )
-    if state.get("skipped", 0) != skipped:
+    if state.get("skipped", 0) != skipped or state.get("no_consent", 0) != len(refused):
+        if refused:
+            logger.warning("call recording: no consent stored for %s", sorted(refused))
         state["skipped"] = skipped
+        state["no_consent"] = len(refused)
         await _set_state(lkapi, room_name, state)
     return started
 

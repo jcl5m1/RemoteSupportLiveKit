@@ -1,15 +1,18 @@
 """Open multi-party calls: join a plain A/V room with just a link.
 
-Unlike support sessions there is no caller/support role split, no consent, and
+Unlike support sessions there is no caller/support role split and
 no agent dispatch -- anyone holding ``/call/<call_id>`` can join,
 Google Meet style. Gated by ``settings.open_calls_enabled``. Rooms are prefixed
 ``call_`` so guest tokens can never address a support session room (``rs_``).
 
-With ``open_call_recording_enabled``, any participant can start/stop
-recording; each published track is then saved to its own file under
+Everyone must accept the consent text before they get a token
+(services/consent.py). With ``open_call_recording_enabled``, any participant
+can start/stop recording; each published track is then saved to its own file under
 ``calls/<call_id>/`` in ``GCS_BUCKET`` (see services/call_recording.py).
 Recording endpoints authenticate with the caller's own LiveKit token, so only
-someone already admitted to that call can toggle it.
+someone already admitted to that call can toggle it. The saved files are for
+signed-in support users only: the call link admits a person to the call, not to
+its recordings.
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode
 
-from fastapi import APIRouter, Header, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse
 from livekit import api
 from livekit.api.access_token import TokenVerifier
@@ -29,7 +32,17 @@ from livekit.api.access_token import TokenVerifier
 from .. import schemas
 from ..base_path import url_for_path
 from ..config import get_settings
-from ..services import call_events, call_recording, media_check, storage
+from ..db import AsyncSessionLocal
+from ..deps import SupportTokenPayload, require_support_user
+from ..services import (
+    call_events,
+    call_recording,
+    consent,
+    media_access,
+    media_check,
+    photo_links,
+    storage,
+)
 from ..services.livekit_tokens import (
     build_guest_token,
     make_guest_identity,
@@ -209,6 +222,8 @@ async def open_call_info(call_id: str, request: Request):
         participant_count=room.num_participants if room is not None else 0,
         maps_api_key=settings.google_maps_api_key or None,
         maps_map_id=settings.google_maps_map_id or None,
+        consent_required=True,
+        **consent.prompt(),
     )
 
 
@@ -216,7 +231,8 @@ async def open_call_info(call_id: str, request: Request):
 async def join_open_call(
     call_id: str, body: schemas.OpenCallJoinRequest, request: Request
 ):
-    """Mint a guest LiveKit token for an open call. Auth: none (link-only)."""
+    """Mint a guest LiveKit token for an open call. Auth: none (link-only), but
+    ``403 consent_required`` / ``consent_declined`` without a "yes"."""
     _require_enabled()
     normalized = _normalize_call_id(call_id)
 
@@ -229,6 +245,22 @@ async def join_open_call(
             "Too many join attempts",
             status.HTTP_429_TOO_MANY_REQUESTS,
         )
+
+    display_name = (body.display_name or "").strip() or None
+    identity = make_guest_identity(display_name)
+    # Each join is a new connection and a new identity, so each one asks. A
+    # network reconnect keeps its token and does not come here.
+    async with AsyncSessionLocal() as db:
+        await consent.check_answer(
+            db,
+            request,
+            body.consent,
+            role=consent.GUEST,
+            call_id=normalized,
+            identity=identity,
+            display_name=display_name,
+        )
+        await db.commit()
 
     room_name = open_call_room_name(normalized)
     lkapi: api.LiveKitAPI = request.app.state.lkapi
@@ -243,13 +275,16 @@ async def join_open_call(
         )
     )
 
-    display_name = (body.display_name or "").strip() or None
-    identity = make_guest_identity(display_name)
     sid = getattr(room, "sid", None) or None
     call_events.remember_sid(room_name, sid)
     await call_events.log_server_event(
         normalized, sid, "join", identity, display_name,
-        {"recording_enabled": settings.open_call_recording_enabled},
+        {
+            "recording_enabled": settings.open_call_recording_enabled,
+            # Exported beside the recordings, so the files say what each
+            # person agreed to.
+            "consent_text_version": consent.CONSENT_TEXT_VERSION,
+        },
     )
     token = build_guest_token(
         room_name=room_name,
@@ -272,12 +307,15 @@ async def join_open_call(
 
 
 @router.get("/v1/calls/{call_id}/recordings", response_model=schemas.CallRecordingList)
-async def list_call_recordings(call_id: str, request: Request):
+async def list_call_recordings(
+    call_id: str,
+    request: Request,
+    support: SupportTokenPayload = Depends(require_support_user),
+):
     """Recordings for a call, with short-lived signed URLs to play them.
 
-    Auth: none -- anyone holding the call link may view its recordings, by
-    product decision. Call ids from GET /call are unguessable; hand-picked ids
-    like "team-standup" are not.
+    Auth: support user. A call token is not enough, because the call link alone
+    gives one.
     """
     _require_enabled()
     normalized = _normalize_call_id(call_id)
@@ -292,6 +330,9 @@ async def list_call_recordings(call_id: str, request: Request):
     )
     photos = await asyncio.to_thread(
         storage.list_call_photos, request.app.state.gcs_client, normalized
+    )
+    await media_access.record(
+        support.email, "recordings", f"call/{normalized}", len(items) + len(logs) + len(photos)
     )
     return schemas.CallRecordingList(
         call_id=normalized,
@@ -413,14 +454,24 @@ async def upload_call_photo(
 
 
 @router.get("/v1/calls/{call_id}/photos/{filename}")
-async def get_call_photo(call_id: str, filename: str, request: Request) -> Response:
-    """Stable link to a call photo: redirects to a fresh signed URL. Auth: none,
-    like the recordings list (anyone with the call link)."""
+async def get_call_photo(
+    call_id: str,
+    filename: str,
+    request: Request,
+    exp: int | None = None,
+    sig: str | None = None,
+) -> Response:
+    """Link to a call photo: redirects to a fresh signed URL. Auth: the expiry
+    and signature in the link, which the upload gives to the call (see
+    services/photo_links.py)."""
     _require_enabled()
     normalized = _normalize_call_id(call_id)
     ip = client_ip(request)
     if not await check_rate_limit(key=f"call-photo-get:ip:{ip}", limit=120, window_seconds=60):
         _error("rate_limit", "Too many requests", status.HTTP_429_TOO_MANY_REQUESTS)
+    if not photo_links.is_valid(normalized, f"photos/{filename}", exp, sig):
+        _error("forbidden", "This photo link is not valid or has expired",
+               status.HTTP_403_FORBIDDEN)
     url = await asyncio.to_thread(
         storage.call_photo_url, request.app.state.gcs_client, normalized, f"photos/{filename}"
     )
@@ -479,6 +530,8 @@ async def start_call_recording(
     normalized = _normalize_call_id(call_id)
     room_name = open_call_room_name(normalized)
     identity, name = _call_claims(authorization, room_name)
+    if identity not in await consent.call_versions(normalized, [identity]):
+        raise consent.required_error()
     requested = datetime.now(UTC)  # recording takes effect from the request
     who = name or identity
     state = await call_recording.start(request.app.state.lkapi, normalized, room_name, who)

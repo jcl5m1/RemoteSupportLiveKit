@@ -235,7 +235,7 @@ def main(argv: list[str] | None = None) -> int:
         consent = _api_request(
             "POST",
             f"/v1/sessions/{session_id}/consent",
-            {"accepted": True, "consent_text_version": env.get("CONSENT_TEXT_VERSION", "v1.0")},
+            {"accepted": True, "consent_text_version": session["consent_text_version"]},
             bearer=caller_token,
         )
         assert consent.get("livekit", {}).get("token"), "Consent did not return LiveKit credentials"

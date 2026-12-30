@@ -33,6 +33,27 @@ def _content_type(name: str) -> str:
     return mimetypes.guess_type(name)[0] or "application/octet-stream"
 
 
+class LocalWriter:
+    """Like ``BlobWriter``: the object is there only after ``close``."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._part = path.with_name(path.name + ".part")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._file = self._part.open("wb")
+
+    def write(self, data: bytes) -> int:
+        return self._file.write(data)
+
+    def close(self) -> None:
+        self._file.close()
+        self._part.replace(self._path)
+
+    def terminate(self) -> None:
+        self._file.close()
+        self._part.unlink(missing_ok=True)
+
+
 class LocalBlob:
     def __init__(self, bucket: LocalBucket, name: str) -> None:
         self.bucket = bucket
@@ -67,6 +88,9 @@ class LocalBlob:
         p = self._path
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data.encode() if isinstance(data, str) else data)
+
+    def open(self, mode: str = "wb", **_kwargs: object) -> LocalWriter:
+        return LocalWriter(self._path)
 
     def download_as_bytes(self) -> bytes:
         return self._path.read_bytes()

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from google.cloud import storage as gcs
 
 from ..config import get_settings
+from .photo_links import photo_path
 
 if TYPE_CHECKING:
     from ..models import Recording
@@ -155,7 +156,7 @@ def _photo_info(call_id: str, name: str, size: int, blob: gcs.Blob) -> dict | No
         "taken_at": taken,
         "size_bytes": size,
         "content_type": _PHOTO_CTYPES[match["ext"]],
-        "path": f"/v1/calls/{call_id}/{name}",
+        "path": photo_path(call_id, name),
         "url": _signed(blob),
     }
 

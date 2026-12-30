@@ -14,7 +14,8 @@ Every failure is one ``session_failures`` row. Rules:
 |---|---|---|
 | recording_refused | backend | LiveKit refused to start an egress, also after the retries |
 | recording_failed | backend | an egress started and then failed or was aborted |
-| recording_missing | backend | the session ended and an expected egress has no row |
+| recording_missing | backend | the session ended and an expected recording has no row |
+| recorder_failed | backend | our own recorder did not record a person (services/recorder.py) |
 | dropped_connection | backend | a person left without a hang-up |
 | unclean_end | backend | the sweeper closed the session, or the caller never joined |
 | agent_missing | backend | the session ended and the agent never joined |
@@ -52,6 +53,7 @@ settings = get_settings()
 RECORDING_REFUSED = "recording_refused"
 RECORDING_FAILED = "recording_failed"
 RECORDING_MISSING = "recording_missing"
+RECORDER_FAILED = "recorder_failed"
 DROPPED_CONNECTION = "dropped_connection"
 UNCLEAN_END = "unclean_end"
 AGENT_MISSING = "agent_missing"
@@ -137,6 +139,10 @@ async def clear(session_id: uuid.UUID, dedupe_key: str) -> None:
         logger.exception("could not clear failure %s for session %s", dedupe_key, session_id)
 
 
+def egress_makes_composite() -> bool:
+    return settings.room_composite_enabled and settings.recorder_mode != "own"
+
+
 # --- recordings -------------------------------------------------------------
 
 
@@ -146,6 +152,10 @@ def _subject(kind: RecordingKind, role: ParticipantRole | None) -> str:
 
 def refused_key(kind: RecordingKind, role: ParticipantRole | None) -> str:
     return f"{RECORDING_REFUSED}:{_subject(kind, role)}"
+
+
+def missing_key(kind: RecordingKind, role: ParticipantRole | None) -> str:
+    return f"{RECORDING_MISSING}:{_subject(kind, role)}"
 
 
 async def recording_refused(
@@ -270,7 +280,7 @@ async def check_finished_session(session_id: uuid.UUID) -> None:
                 max(caller.joined_at, support.joined_at),
                 min(caller.left_at or ended, support.left_at or ended),
             )
-            if together >= minimum:
+            if together >= minimum and egress_makes_composite():
                 expected.append((RecordingKind.ROOM_COMPOSITE, None))
         for kind, role in expected:
             # A refused start already says why the file is missing.
@@ -278,7 +288,7 @@ async def check_finished_session(session_id: uuid.UUID) -> None:
                 await record(
                     session_id,
                     RECORDING_MISSING,
-                    f"{RECORDING_MISSING}:{_subject(kind, role)}",
+                    missing_key(kind, role),
                     detail=FailureDetail(kind=kind.value, role=role),
                     occurred_at=ended,
                 )

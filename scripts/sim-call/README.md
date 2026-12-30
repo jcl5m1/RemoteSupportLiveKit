@@ -85,6 +85,8 @@ A manifest is JSONL (one object on each line) or JSON (a list, or `{"examples": 
 3. It waits until the agent greeting ends (at most `--greeting-wait`, 20 s).
 4. It plays the voice clip on the microphone in real time. It changes the pictures on the schedule.
 5. It records the agent audio. It stops when the agent has answered and is silent for `--silence` (4 s), or `--max-answer` (60 s) after the clip.
+
+With `--then-audio FILE`, the caller says a second clip after the answer (for example spoken feedback). `--max-call S` ends the call after S seconds in all cases. In mode `prod`, the limit is always 60 s or less. The tool also ends the call after an error, and `call_ended` in `result.json` shows that the backend accepted the end.
 6. It ends the session (`POST /v1/sessions/<id>/end`).
 
 The agent sees the pictures only when vision is on (`AGENT_VISION=true`, see below). The stack turns it on. Production has vision off.
@@ -219,6 +221,24 @@ scripts/sim-call/run.sh --mode external --agent-io voice --echo --no-gpu-hold --
 ```
 
 `--echo` starts `echo_participant.py --run-env <folder>/run.env`. The stand-in waits for `run.env` and joins with its token. If the token cannot publish, it answers each chat message with the main colour of the newest camera frame, and it checks that a microphone track is refused. If the token can publish, it answers each caller turn with a 1.5 s tone (microphone) and a chat reply. It tries a camera track and an attribute change, and prints that the server refuses them. It uses no model. Use a test folder for `--run-env-dir`: the real external agent can watch `~/rs-sim/arnab-run`.
+
+### Spoken feedback (`feedback_call.py`, #2617)
+
+`feedback_call.py` makes calls with several voice turns and checks the feedback
+dialog. It needs the local stack without a GPU: the dialog uses no LLM, and
+`--stub-llm` gives fixed answers for the other turns.
+
+```bash
+$PY scripts/sim-call/feedback_call.py --stub-llm 18499 &
+printf 'SIM_LLM_BASE_URL=http://127.0.0.1:18499/v1\nSIM_LLM_MODEL=stub\nSIM_LLM_VISION=false\n' > ~/stub-llm.env
+chmod 600 ~/stub-llm.env
+export SIM_STT_MODEL=whisper-small      # faster on the CPU; then run "stack.sh config"
+SIM_LLM_ENV=~/stub-llm.env scripts/sim-call/stack.sh up
+$PY scripts/sim-call/feedback_call.py                  # all cases; --case NAME for one
+```
+
+Each case prints `ok` or `FAIL`. The result folder has the transcript, the stored
+row and the agent audio.
 
 ## Results
 
@@ -381,6 +401,19 @@ setfacl -m u:jcl5m1:x /home/<requester>                        # traverse only
 ```
 
 Then give the manifest path: `run.sh --manifest /home/<requester>/sim-inputs/manifest.jsonl`. The tool only reads the inputs. It writes the results in our home folder.
+
+## Local-only check and deletion (#2628)
+
+Modes `gemma`, `chat` and `external` start with a check. The run stops, before it sends anything, if LiveKit, a webhook, STT, LLM, TTS, the turn detector, the database or the storage is not on 127.0.0.1. The check reads the config files and the environment of the running backend and agent. `TURN_DETECTOR_VERSION` must be `v1-mini`: `auto` asks LiveKit Cloud first. In mode `external`, the check does not see the agent of the other team.
+
+The tool moves the service log lines of the run into `logs/` in the run folder.
+
+```bash
+$PY $S check-local                                   # only the check
+$PY $S delete ~/rs-sim/results/<run> --yes           # delete the run
+```
+
+`delete` removes the database rows, the stored files, all service logs of the stack, the shares and the run folder. Stop the LLM container first (`stack.sh llm down`); its log goes with it. `delete` does not remove copies that another user made, and it does not remove the input examples.
 
 ## Limits
 

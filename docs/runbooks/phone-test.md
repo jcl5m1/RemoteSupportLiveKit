@@ -74,7 +74,7 @@ code. Thus test B needs two phones.
 3. Caller phone: open the app. Tap **Remote support session**, then
    **I need help**, then **Continue**.
 4. The caller phone shows a 6-character code and a QR code.
-5. Caller phone: read the consent text. Tap **I agree — start the call**.
+5. Caller phone: read the consent text. Tap **Agree and join**.
    This step starts the AI agent.
 6. Support phone: type the code (or tap **Scan QR code**). Tap **Join call**.
    The QR scanner uses the ML Kit barcode model from Google Play services.

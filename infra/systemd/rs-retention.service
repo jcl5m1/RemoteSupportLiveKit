@@ -1,0 +1,12 @@
+[Unit]
+Description=List call data that is past its retention period (dry run, deletes nothing)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/github/jcl5m1/RemoteSupportLiveKit
+Environment=PATH=%h/.local/bin:%h/github/discord_agent/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/github/jcl5m1/RemoteSupportLiveKit/backend/.venv/bin/python scripts/retention.py --alarm
+TimeoutStartSec=20min
+Nice=10

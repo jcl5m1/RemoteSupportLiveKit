@@ -17,9 +17,9 @@ from ..deps import (
     SupportTokenPayload,
     _get_verifier,
     require_service_key,
-    require_session_access,
 )
 from ..models import Session, TranscriptUtterance
+from ..services import media_access
 from ..services import transcripts as transcripts_service
 from ..services.rate_limit import check_rate_limit
 
@@ -109,12 +109,12 @@ async def get_transcript(
     since_ms: int = 0,
     limit: int = 500,
     cursor: str | None = None,
+    support: SupportTokenPayload | None = Depends(_require_support_or_service),
 ):
-    """Ordered utterances with a cursor. The support panel reconciles against
-    this every 10s; the low-latency path is the lk.transcription text stream.
+    """Ordered utterances with a cursor. Auth: support user or service key.
+    The support panel reconciles against this every 10s; the low-latency path is
+    the lk.transcription text stream.
     """
-    await require_session_access(request, session_id)
-
     page_limit = min(limit, _MAX_PAGE_LIMIT)
     cursor_start_ms = since_ms
     cursor_id = 0
@@ -171,6 +171,12 @@ async def get_transcript(
                     agent_mode=u.agent_mode,
                     ai_enabled=u.ai_enabled,
                 )
+            )
+
+        # The support panel polls new rows: only the start of a read is logged.
+        if support is not None and not cursor and since_ms == 0:
+            await media_access.record(
+                support.email, "transcript", f"session/{session_id}", len(utterances)
             )
 
         next_cursor = None

@@ -56,10 +56,12 @@ async def _create_session(client: httpx.AsyncClient) -> httpx.Response:
     )
 
 
-async def _consent(client: httpx.AsyncClient, token: str, session_id: str) -> httpx.Response:
+async def _consent(
+    client: httpx.AsyncClient, token: str, session_id: str, version: str
+) -> httpx.Response:
     return await client.post(
         f"{BASE_URL}/v1/sessions/{session_id}/consent",
-        json={"accepted": True, "consent_text_version": "v1.0"},
+        json={"accepted": True, "consent_text_version": version},
         headers={"Authorization": f"Bearer {token}"},
     )
 
@@ -118,7 +120,13 @@ async def main() -> None:
                 create_resp = await _create_session(client)
                 if create_resp.status_code == 201:
                     data = create_resp.json()
-                    spawn(_consent, "consent", token=data["caller_session_token"], session_id=data["session_id"])
+                    spawn(
+                        _consent,
+                        "consent",
+                        token=data["caller_session_token"],
+                        session_id=data["session_id"],
+                        version=data["consent_text_version"],
+                    )
                     spawn(_ingest_utterance, "ingest_utterance", session_id=data["session_id"])
 
             # Drain completed tasks to keep memory bounded.

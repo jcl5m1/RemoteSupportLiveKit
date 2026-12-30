@@ -101,21 +101,37 @@ If the threat model later includes untrusted support users, lengthen the code to
 
 ## Consent
 
-The consent gate is enforced at the point of token issuance, not in the UI.
-`POST /v1/sessions` returns no LiveKit token; only `POST /v1/sessions/{id}/consent`
-with `accepted: true` does. A client that skips the consent screen simply has no
-way to connect.
+The consent gate is enforced at the point of token issuance, not in the UI, for
+every person and every type of call:
 
-`consent_events` records the decision, timestamp, client IP, user agent, and the
-`consent_text_version` string that was displayed. Version the consent text and
-never mutate a published version — if the wording changes, mint `v1.1`. This is
-what makes an old consent record meaningful years later.
+| Person | Endpoint | Without a "yes" to the current text |
+|---|---|---|
+| Support caller | `POST /v1/sessions/{id}/consent`, `/token/refresh` | no token |
+| Supporter | `POST /v1/sessions/join` | `403`, the session does not change |
+| Open-call guest | `POST /v1/calls/{id}/join` | `403`, no room is created |
+| Translation-call guest | `POST /v1/translation-calls/{id}/join` | `403`, no room, no worker (own text, not for training) |
 
-Two-party consent jurisdictions require the *support* side to be on notice too.
-Support sees the REC indicator, and their acceptance is implicit in signing in to
-a system whose terms disclose recording. If you operate somewhere requiring
-explicit dual consent, add a support-side acknowledgement at sign-in — the
-`consent_events` table already accommodates it via a nullable role column.
+A client that skips the question has no way to connect. As a second check, no
+egress starts for a person without a stored "yes" (`services/egress.py`,
+`services/call_recording.py`), and no composite without a "yes" from everyone.
+Each join asks again. A LiveKit reconnect keeps its token and does not ask.
+
+`consent_events` records each answer, also "no": the person (role, identity,
+name), time, client IP, user agent, and `consent_text_version`. The text and its
+version are together in `services/consent.py`, not in the environment, so that a
+deployed setting cannot give the new text an old label. Never change a published
+text: add a new version.
+
+**Use for training:** only text v2.0 and later names development and training.
+`recordings.consent_text_version` (also in the API), `training_allowed` and
+`consents` in the exported `session.json`, and `consent_text_version` in the
+`join` events of an open call's `_events.jsonl` say what people agreed to. An
+export for training must skip a session unless `training_allowed` is true, and
+an open-call file unless the `join` event of that identity has a version in
+`TRAINING_CONSENT_VERSIONS`. Files without these fields are older: skip them.
+
+The regression harness (`/internal/test/support-token`) stores a "yes" with the
+user agent `test harness: synthetic media, no person`.
 
 **This document is engineering guidance, not legal advice.** Recording laws vary
 by jurisdiction; have counsel review the consent text and the retention period
@@ -133,15 +149,70 @@ before launch.
 | Secrets | Secret Manager (or equivalent); never in the repo, never in client bundles |
 | Logs | `session_id` is fine to log; **never log transcript text, tokens, or join codes** |
 
+### Access logs
+
+| Log | Place | Retention |
+|---|---|---|
+| Who opened recordings, photos or transcripts | Table `media_access` in Postgres | No automatic deletion |
+| Each HTTP request: time, IP address, method, path, status | Volume `access_logs` of the Caddy container | 30 days, at most 31 files of 20 MiB before compression |
+
+The two logs stay when a container is replaced. The request log holds no query,
+no headers, and no call code or join code (`infra/Caddyfile.prod`). To read it on
+the VM:
+
+```bash
+sudo docker exec remote-support-caddy-1 sh -c 'cd /var/log/caddy && zcat -f access*'
+```
+
+`scripts/deploy-backend-gcp.sh` does not copy `infra/Caddyfile.prod` or
+`infra/docker-compose.prod.yml` to the VM. Copy a change by hand, then recreate
+only the `caddy` container.
+
 ## Retention & deletion
 
-- **Automatic:** a GCS lifecycle rule deletes objects under `sessions/` after
-  `RETENTION_DAYS` (default 30). See `infra/gcs-lifecycle.json`.
-- **Transcript rows** are pruned by a scheduled job on the same horizon, so the
-  database doesn't outlive the media it describes.
+**Periods (decision of 2026-12-30, #2642):**
+
+| Call | Kept for |
+|---|---|
+| Every person accepted text v2.0 | 5 years (1,826 days) after the call |
+| A person accepted only text v1.0, or gave no stored answer | Not decided. The job lists the call after 30 days and does not delete it. Never use it for training |
+| Unknown consent version or age, files without a row | Never deleted by the job; the list names them |
+
+- **One job:** `scripts/retention.py` covers the bucket (`sessions/` and `calls/`),
+  the database rows and the mirror on gx10. The timer `rs-retention.timer` on gx10
+  runs it each day as a **dry run**: it writes a private list to
+  `~/.local/state/remote-support-retention/` and deletes nothing. The lists have
+  call codes, so do not share them. A failed run sends a worklog message.
+- **Settings** (`backend/.env` on gx10, see `backend/.env.example`): deletion needs
+  `RETENTION_DELETE_ENABLED=true` and the option `--delete`. Older calls also need
+  `RETENTION_OLDER_DELETE=true` and `RETENTION_V2_START`. A run with more due calls
+  than `RETENTION_MAX_DELETIONS` deletes nothing.
+- **Exception for one call:** `scripts/retention.py hold call CODE --reason "..."
+  --until 2027-06-30` (or `hold session ID`). `unhold` ends it.
+- **Bucket rule:** the bucket still deletes all files under `sessions/` after 30
+  days (`infra/gcs-lifecycle.json`). A rule cannot see the consent text. Replace it
+  at least 2 days before the first v2.0 session file is 30 days old, because a
+  change can take 24 hours. The job prints this date. An owner of the Google Cloud
+  project first saves the present rules, then sets the new ones:
+  ```bash
+  gcloud storage buckets describe gs://$GCS_BUCKET --format="json(lifecycle_config)"
+  gcloud storage buckets update gs://$GCS_BUCKET --lifecycle-file=infra/gcs-lifecycle-2642.json
+  ```
+  The new rule deletes only session files from before 2026-12-30. Then set
+  `RETENTION_BUCKET_RULE_DAYS=0`. To keep the older files too, use
+  `--clear-lifecycle` instead of the file.
+- **One call, everywhere:** `scripts/delete-call-data.py --session ID` or
+  `--call CODE` (#2628), at any age: bucket, rows and mirror. To find a call of one
+  person, search `consent_events.display_name`. The deletion removes the call for
+  all its people.
 - **On request:** `DELETE /v1/sessions/{id}/data` purges GCS objects, transcript
   rows, and exports; writes a `data_purges` tombstone; sets `state='purged'`.
-  Requires an `admin` claim.
+  Requires an `admin` claim. It cannot reach the mirror on gx10: use
+  `scripts/delete-call-data.py` for a request of a person. The retention job lists
+  the mirror files that are left, and deletes them when deletion is on. The
+  names in `session_participants` and `consent_events` stay in the skeleton.
+  Database backups keep the purged rows for at most 14 days; see
+  `docs/runbooks/database-backup.md`.
 
 The tombstone is deliberate. Deleting the session row entirely would make the
 audit log lie by omission — you could not distinguish "never existed" from

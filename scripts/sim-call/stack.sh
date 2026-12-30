@@ -42,7 +42,9 @@ LLM_PORT=8411
 # Local stand-in LLM (vLLM), used while no LLM endpoint is set in $LLM_ENV.
 STANDIN_REPO=${STANDIN_REPO:-Qwen/Qwen3-VL-2B-Instruct}
 STANDIN_NAME=${STANDIN_NAME:-standin-qwen3-vl-2b}
-STT_MODEL=whisper-large-v3-turbo
+# On the CPU of gx10, whisper-large-v3-turbo can need more than the 10 s that the
+# agent waits for a transcript. whisper-small needs about 2 s.
+STT_MODEL=${SIM_STT_MODEL:-whisper-large-v3-turbo}
 TTS_VOICE=af_heart
 PG_CONTAINER=rs-sim-pg
 # LLM container (stack.sh llm, #2421)
@@ -235,7 +237,7 @@ start_postgres() {
   source "$SECRETS"
   if [ "$(docker inspect -f '{{.State.Running}}' $PG_CONTAINER 2>/dev/null)" != true ]; then
     docker rm -f $PG_CONTAINER >/dev/null 2>&1 || true
-    docker run -d --name $PG_CONTAINER --memory 1g --label rs-sim=postgres \
+    docker run -d --name $PG_CONTAINER --log-driver none --memory 1g --label rs-sim=postgres \
       -p 127.0.0.1:$PG_PORT:5432 -e POSTGRES_USER=rs -e POSTGRES_PASSWORD="$PG_PASSWORD" \
       -e POSTGRES_DB=remote_support -v rs-sim-pg:/var/lib/postgresql/data postgres:16-alpine >/dev/null
   fi

@@ -7,9 +7,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../models/call_state.dart';
+import '../models/consent.dart';
 import '../providers.dart';
 import '../services/api_client.dart';
 import '../utils/join_code.dart';
+import '../widgets/consent_dialog.dart';
 import 'call_screen.dart';
 
 class SupportJoinScreen extends ConsumerStatefulWidget {
@@ -57,8 +59,8 @@ class _SupportJoinScreenState extends ConsumerState<SupportJoinScreen> {
       final auth = ref.read(supportAuthProvider);
       final api = ref.read(apiClientProvider);
       final idToken = await auth.idToken();
-      final response = await api.joinSession(joinCode: code, idToken: idToken);
-      if (!mounted) return;
+      final response = await _joinWithConsent(api, code, idToken);
+      if (!mounted || response == null) return;
 
       final livekit = response['livekit'] as Map<String, dynamic>?;
       if (livekit == null) {
@@ -106,6 +108,24 @@ class _SupportJoinScreenState extends ConsumerState<SupportJoinScreen> {
       setState(() => _error = 'Could not join. Please try again.');
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  /// Same steps as the open call (MeetController): the server refuses the first
+  /// request with the current text, the operator answers, and we send it again.
+  Future<Map<String, dynamic>?> _joinWithConsent(ApiClient api, String code, String idToken) async {
+    ConsentAnswer? answer;
+    while (true) {
+      try {
+        return await api.joinSession(joinCode: code, idToken: idToken, consent: answer);
+      } on ApiException catch (e) {
+        final question = consentQuestion(e.code, e.details);
+        if (question == null) rethrow;
+        if (!mounted) return null;
+        final accepted = await askRecordingConsent(context, question.text);
+        if (accepted == null) return null;
+        answer = ConsentAnswer(accepted: accepted, textVersion: question.version);
+      }
     }
   }
 

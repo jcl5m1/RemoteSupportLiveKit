@@ -24,7 +24,7 @@ from ..deps import (
     require_support_user,
 )
 from ..models import ConsentEvent, DataPurge, Recording, Session, SessionParticipant, SessionState
-from ..services import dispatch, storage
+from ..services import consent, dispatch, storage
 from ..services.livekit_tokens import (
     ParticipantRole,
     build_token,
@@ -38,13 +38,6 @@ from ..services.room_codes import claim_code, normalize_code
 router = APIRouter(prefix="/v1/sessions", tags=["sessions"])
 settings = get_settings()
 logger = logging.getLogger("remote-support-backend")
-
-CONSENT_TEXT = """\
-This call, including video and audio from both participants, will be recorded \
-and transcribed to help resolve your support request. By continuing, you consent \
-to this recording and transcription. The recording will be stored securely and \
-retained according to our privacy policy."""
-
 
 def _error(code: str, message: str, status_code: int = status.HTTP_400_BAD_REQUEST):
     raise HTTPException(
@@ -88,6 +81,8 @@ async def create_session(body: schemas.CreateSessionRequest, request: Request):
         session = Session(
             room_name=room_name_for(uuid.uuid4()),
             state=SessionState.PENDING,
+            app_version=body.app_version,
+            app_platform=body.app_platform,
         )
         db.add(session)
         await db.flush()
@@ -114,8 +109,8 @@ async def create_session(body: schemas.CreateSessionRequest, request: Request):
             qr_payload=universal,
             caller_session_token=token,
             consent_required=True,
-            consent_text_version=settings.consent_text_version,
-            consent_text=CONSENT_TEXT,
+            consent_text_version=consent.CONSENT_TEXT_VERSION,
+            consent_text=consent.CONSENT_TEXT,
         )
         metrics.SESSIONS_CREATED.labels(
             recording_enabled=str(session.recording_enabled)
@@ -149,34 +144,41 @@ async def record_consent(
 
         # Idempotency: return existing decision.
         existing = await db.execute(
-            select(ConsentEvent).where(ConsentEvent.session_id == session_id)
+            select(ConsentEvent.id)
+            .where(ConsentEvent.session_id == session_id, ConsentEvent.role == consent.CALLER)
+            .limit(1)
         )
         if existing.scalar_one_or_none() is not None:
+            # The stored answer decides, not the state: webhooks change the state.
+            if await consent.session_version(db, session_id, consent.CALLER) is None:
+                return _declined_response(session)
             return await _consent_response(lkapi, session)
 
-        consent_event = ConsentEvent(
-            session_id=session_id,
+        # Clients show the text from POST /v1/sessions and send its version
+        # back, so this only fails if the text changed in between.
+        if body.accepted and body.consent_text_version != consent.CONSENT_TEXT_VERSION:
+            raise consent.required_error()
+
+        consent.add_event(
+            db,
+            request,
             accepted=body.accepted,
-            consent_text_version=body.consent_text_version,
-            ip_address=request.client.host if request.client else None,
-            user_agent=request.headers.get("user-agent"),
+            version=body.consent_text_version,
+            role=consent.CALLER,
+            session_id=session_id,
+            identity=session.caller_identity,
         )
-        db.add(consent_event)
-        metrics.CONSENT_DECISIONS.labels(accepted=str(body.accepted)).inc()
 
         if not body.accepted:
-            if settings.allow_unrecorded_fallback:
-                session.recording_enabled = False
-                session.state = SessionState.ACTIVE
-            else:
-                session.state = SessionState.CONSENT_DECLINED
+            # The attempt ends here, also for a supporter who joined early.
+            session.state = SessionState.CONSENT_DECLINED
             await db.commit()
-            return schemas.ConsentResponse(
-                accepted=False,
-                session_state=session.state.value,
-                livekit=None,
-                recording_enabled=session.recording_enabled,
-            )
+            if session.support_identity:
+                try:
+                    await lkapi.room.delete_room(api.DeleteRoomRequest(room=session.room_name))
+                except Exception as exc:  # noqa: BLE001 -- the answer is already stored
+                    logger.warning("consent declined: room not closed: %s", exc)
+            return _declined_response(session)
 
         session.state = SessionState.ACTIVE
         skip_metered = _test_skip_metered(request)
@@ -226,14 +228,18 @@ async def _start_room(lkapi: api.LiveKitAPI, session: Session, dispatch_agent: b
 # installed livekit-api 1.2.0. The spec's room_max_duration_seconds is retained
 # in settings but is not currently enforced at room creation. Enforcement may be
 # added via server-side agent/egress limits or a sweeper job.
+def _declined_response(session: Session) -> schemas.ConsentResponse:
+    return schemas.ConsentResponse(
+        accepted=False,
+        session_state=SessionState.CONSENT_DECLINED.value,
+        livekit=None,
+        recording_enabled=session.recording_enabled,
+    )
+
+
 async def _consent_response(lkapi: api.LiveKitAPI, session: Session) -> schemas.ConsentResponse:
     if session.state == SessionState.CONSENT_DECLINED:
-        return schemas.ConsentResponse(
-            accepted=False,
-            session_state=session.state.value,
-            livekit=None,
-            recording_enabled=session.recording_enabled,
-        )
+        return _declined_response(session)
 
     if not session.caller_identity:
         _error(
@@ -339,6 +345,18 @@ async def join_session(
         if session.support_identity and session.support_identity != support_identity:
             _error("role_occupied", "Support role is already occupied", status.HTTP_409_CONFLICT)
 
+        # Before any change to the session: a supporter who does not agree
+        # leaves no trace except the stored answer.
+        await consent.check_answer(
+            db,
+            request,
+            body.consent,
+            role=consent.SUPPORT,
+            session_id=session.id,
+            identity=support_identity,
+            display_name=body.display_name,
+        )
+
         session.support_identity = support_identity
         session.support_user_id = support.user_id
 
@@ -432,6 +450,12 @@ async def refresh_token(
         assert session is not None
         assert session.caller_identity is not None
 
+        # A token lets the caller publish, so it needs the same "yes" as the
+        # first one. Any accepted version counts: a call that started under an
+        # older text must survive a deploy.
+        if await consent.session_version(db, session.id, consent.CALLER) is None:
+            raise consent.required_error()
+
         expires_at = datetime.now(UTC) + timedelta(
             seconds=settings.livekit_token_ttl_seconds
         )
@@ -486,6 +510,8 @@ async def get_session(
             ai_enabled=session.ai_enabled,
             agent_mode=session.agent_mode,
             recording_enabled=session.recording_enabled,
+            recording_allowed=session.recording_enabled
+            and await consent.session_version(db, session.id, consent.CALLER) is not None,
             metadata_version=session.metadata_version,
             participants=[
                 schemas.ParticipantInfo(
@@ -502,6 +528,7 @@ async def get_session(
                     kind=r.kind,
                     role=r.role,
                     state=r.state,
+                    consent_text_version=r.consent_text_version,
                     mime_type=r.mime_type,
                     duration_ms=r.duration_ms,
                     size_bytes=r.size_bytes,
@@ -557,7 +584,8 @@ async def purge_session_data(
     gcs_client = request.app.state.gcs_client
 
     async with AsyncSessionLocal() as db:
-        session = await db.get(Session, session_id)
+        # The lock makes a late agent voice upload wait, and then refuses it.
+        session = await db.get(Session, session_id, with_for_update=True)
         if session is None:
             _error("not_found", "Session not found", status.HTTP_404_NOT_FOUND)
         assert session is not None
@@ -571,7 +599,7 @@ async def purge_session_data(
             await db.delete(rec)
 
         # Count utterances before deleting them for the tombstone.
-        from ..models import TranscriptUtterance
+        from ..models import SessionFeedback, TranscriptUtterance
         count_result = await db.execute(
             select(func.count()).where(TranscriptUtterance.session_id == session_id)
         )
@@ -579,6 +607,8 @@ async def purge_session_data(
         await db.execute(
             delete(TranscriptUtterance).where(TranscriptUtterance.session_id == session_id)
         )
+
+        await db.execute(delete(SessionFeedback).where(SessionFeedback.session_id == session_id))
 
         # Clear sensitive fields but keep the skeleton row.
         session.state = SessionState.PURGED

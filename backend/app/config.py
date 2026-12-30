@@ -2,6 +2,7 @@
 
 import base64
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -28,6 +29,8 @@ class Settings(BaseSettings):
     # which silently truncates the value at the first line break.
     gcp_credentials_b64: str
     signed_url_ttl_seconds: int = 900
+    # Photo links in the call chat; long enough for one meeting.
+    call_photo_link_ttl_seconds: int = 4 * 3600
 
     # --- Auth ----------------------------------------------------------
     caller_jwt_secret: str
@@ -62,11 +65,31 @@ class Settings(BaseSettings):
     # The log stops at this number of failures for one session.
     failure_max_per_session: int = 100
 
+    # --- Recording files (docs/06) ---------------------------------------
+    # The file with both people and the agent. False: no composite; the person
+    # files and the agent voice file (#2632) stay. Only switch it off after a
+    # production call proved the agent voice file.
+    room_composite_enabled: bool = True
+    # Largest agent voice file. Two hours are about 43 MB.
+    agent_voice_max_bytes: int = 64 * 1024 * 1024
+    # The agent sends its voice after the call. Later than this, it is missing.
+    agent_voice_grace_seconds: int = 900
+
+    # Our own recorder (#2635): "cloud" (LiveKit egress only), "both" or "own"
+    # (LiveKit egress only as the fallback). See services/recorder.py.
+    recorder_mode: Literal["cloud", "both", "own"] = "cloud"
+    # Time for the recorder to confirm a person who joined, and the longest
+    # time without a new confirmation. Later, LiveKit egress takes over.
+    recorder_confirm_seconds: float = 6.0
+    recorder_silence_seconds: float = 10.0
+    # Two hours of 1.7 Mbit/s video are about 1.5 GB.
+    recorder_max_file_bytes: int = 4 * 1024 * 1024 * 1024
+
     # --- Consent & retention -------------------------------------------
-    consent_text_version: str = "v1.0"
-    allow_unrecorded_fallback: bool = False
+    # The consent text and its version are in services/consent.py, on purpose
+    # not in the environment.
+    # The retention periods are settings of scripts/retention.py.
     allow_caller_download: bool = False
-    retention_days: int = 30
 
     # --- App links -----------------------------------------------------
     app_link_host: str = "support.example.com"
@@ -101,7 +124,7 @@ class Settings(BaseSettings):
 
     # --- Open calls ----------------------------------------------------
     # When true, anyone with a /call/<call_id> link can join a plain
-    # multi-party A/V room (no sign-in, no consent, no recording, no agent).
+    # multi-party A/V room (no sign-in, no agent).
     # Open-call rooms use a separate ``call_`` prefix so a guest token can never
     # reach a support session room (``rs_``).
     open_calls_enabled: bool = False
@@ -119,13 +142,25 @@ class Settings(BaseSettings):
     google_maps_api_key: str = ""
     google_maps_map_id: str = ""
 
+    # --- Translation calls (docs/13) -------------------------------------
+    # Audio-only rooms (``tr_`` prefix) with the translation worker. Keep off in
+    # production until the user accepts the consent text (services/consent.py,
+    # TRANSLATION); a call also spends the quota of the worker's AI services.
+    translation_calls_enabled: bool = False
+    translation_agent_name: str = "translation-agent"
+    translation_call_max_participants: int = 12
+
     # --- Rate limits ---------------------------------------------------
     utterance_rate_limit: int = 600
     utterance_rate_limit_window_seconds: int = 60
 
     # --- Misc ----------------------------------------------------------
     log_level: str = "INFO"
+    # "development" writes each SQL statement with its values to the log.
     environment: str = "development"
+    # Serve /docs, /redoc and /openapi.json. Keep off in production; the schema
+    # is in docs/openapi.json.
+    api_docs_enabled: bool = False
 
     @staticmethod
     def _csv_set(raw: str) -> frozenset[str]:

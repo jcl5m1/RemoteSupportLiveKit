@@ -30,8 +30,11 @@ Create a session. Auth: none. Rate limit: 5/min/IP, 20/hour/device.
 
 **Request**
 ```json
-{ "device_id": "opaque-stable-uuid", "display_name": "Sam", "locale": "en-US" }
+{ "device_id": "opaque-stable-uuid", "display_name": "Sam", "locale": "en-US",
+  "app_version": "261230_010203", "app_platform": "android" }
 ```
+
+`app_version` and `app_platform` are optional.
 
 **Response `201`**
 ```json
@@ -44,8 +47,8 @@ Create a session. Auth: none. Rate limit: 5/min/IP, 20/hour/device.
   "qr_payload": "https://support.example.com/j/K7R2XM",
   "caller_session_token": "eyJ…",
   "consent_required": true,
-  "consent_text_version": "v1.0",
-  "consent_text": "This call, including video and audio from both participants, will be recorded and transcribed…"
+  "consent_text_version": "v2.0",
+  "consent_text": "This call will be recorded. We record video, audio, a transcript and any feedback you give…"
 }
 ```
 
@@ -58,8 +61,9 @@ original decision with `200`.
 
 **Request**
 ```json
-{ "accepted": true, "consent_text_version": "v1.0" }
+{ "accepted": true, "consent_text_version": "v2.0" }
 ```
+An "accepted" answer to any other version gets `403 consent_required` (below).
 
 **Response `200` (accepted)** — this is the call that actually creates the room
 and dispatches the agent.
@@ -78,7 +82,7 @@ and dispatches the agent.
 }
 ```
 
-**Response `200` (declined, `ALLOW_UNRECORDED_FALLBACK=false`)**
+**Response `200` (declined)** — ends the attempt and closes a room that a supporter opened early.
 ```json
 { "accepted": false, "session_state": "consent_declined", "livekit": null }
 ```
@@ -90,7 +94,8 @@ Exactly one of `join_code` / `session_id` must be set.
 
 **Request**
 ```json
-{ "join_code": "K7R2XM", "display_name": "Dana" }
+{ "join_code": "K7R2XM", "display_name": "Dana",
+  "consent": { "accepted": true, "consent_text_version": "v2.0" } }
 ```
 ```json
 { "session_id": "9f1c8a20-...", "display_name": "Dana" }
@@ -114,7 +119,14 @@ Exactly one of `join_code` / `session_id` must be set.
 
 **Errors:** `400 invalid_request` (neither/both lookups set),
 `404 code_not_found`, `410 code_expired` (code joins only),
-`409 role_occupied`, `409 session_not_joinable`.
+`409 role_occupied`, `409 session_not_joinable`, and the two consent errors:
+
+- `403 consent_required`: no `consent`, or an answer to another text version.
+  `details` = `{ "consent_text", "consent_text_version" }`. The client shows the
+  text and sends the request again. Clients send the first request without
+  `consent` on purpose, so they always show the current text. An app that
+  cannot ask shows `message`, which asks for an app update.
+- `403 consent_declined`: `accepted: false`. The answer is stored; no token.
 
 ### `GET /v1/sessions/public-config`
 
@@ -140,7 +152,7 @@ allowlist checks still apply.
 ### `POST /v1/sessions/{id}/token/refresh`
 
 Auth: caller session **or** support user. Returns a fresh LiveKit token for the
-same identity. Clients call this at T‑2min. Response is the `livekit` block.
+same identity; `403 consent_required` if the caller has no stored "yes". Clients call this at T‑2min. Response is the `livekit` block.
 
 ### `GET /v1/sessions/{id}`
 
@@ -228,7 +240,7 @@ Insert uses `ON CONFLICT (session_id, client_utterance_id) DO NOTHING`.
 
 ### `GET /v1/sessions/{id}/transcript`
 
-Auth: caller session, support user, or service.
+Auth: support user or service. A read by a support user is stored in `media_access`.
 Query: `?since_ms=0&limit=500&cursor=…`. Returns ordered utterances plus a
 `next_cursor`. The support app polls this only as a fallback; the primary live
 path is the LiveKit `lk.transcription` text stream (see [06](06-recording-transcripts.md)).
@@ -269,6 +281,8 @@ Auth: support user (or caller session if `ALLOW_CALLER_DOWNLOAD=true`).
   session has one per human (`role` = `caller` or `support`); a rejoin adds
   another. Sessions since #2318 (2026-12-27).
 - `room_composite` — the whole room in one MP4, `role` = `null`.
+- `agent_voice` — what the agent said (M4A, audio only), `role` = `agent`. It
+  arrives after the call. A worker restart in the call gives more than one.
 - `track_audio`, `track_video` — legacy, one file per track. Only sessions
   recorded before #2318 have them. Clients must accept unknown kinds.
 
@@ -295,23 +309,63 @@ or `agent_slow_answer`. `detail` accepts only `code`, `component`, `kind`,
 `role`, `elapsed_ms` and `limit_ms`; other fields and free text give `422`.
 Idempotent on `client_failure_id`. Response: `{"accepted": n}` (new rows).
 
+### `PUT /v1/sessions/{id}/agent-voice/{recording_id}`
+
+Auth: service key (agent worker), and only without the public proxy: a request
+with `X-Forwarded-For` gets `404`. Query: `started_at`, `duration_ms`. Body: one
+MP4 (AAC) file, at most `AGENT_VOICE_MAX_BYTES`. Idempotent for `recording_id`
+(a ULID). Final answers: `409` recording not allowed (no consent, or recording
+off), `410` session purged or unknown, `413` too large, `422` not a valid file.
+The worker tries again after all others. See [06](06-recording-transcripts.md).
+
+### `POST /v1/recorder/sync` and `PUT /v1/recorder/sessions/{id}/files/{file_id}`
+
+Auth: service key (our own recorder, #2635), and only without the public proxy:
+a request with `X-Forwarded-For` gets `404`. `sync` takes the joined rooms with
+the people whose media is safe, and returns the people to record with a room
+token. The `PUT` takes one MP4 or WebM file. Query: `role`, `started_at`,
+`duration_ms`. Idempotent for `file_id`. Final answers: `409` no consent or
+recording off, `410` session purged or unknown, `413` too large, `422` not valid.
+See [06](06-recording-transcripts.md).
+
 ### `GET /v1/admin/failures`
 
-Auth: support user with `admin` claim. Sessions with failures, newest first.
+Auth: support user. Sessions with failures, newest first.
 Query: `days` (1-365, default 30), `failure_type`, `limit` (max 200), `before`
 (the `next_before` of the previous page).
 
 ### `GET /v1/admin/failures/{session_id}`
 
-Auth: support user with `admin` claim. The failures with their position in the
+Auth: support user. The failures with their position in the
 session and in the best recording, the recordings with signed URLs, and the
-transcript. `404` if the session has no failures.
+transcript, and the feedback of the caller. `404` if the session has no
+failures and no feedback.
+
+## Spoken feedback
+
+### `PUT /v1/sessions/{id}/feedback/{client_feedback_id}`
+
+Auth: service key (agent worker). Body: `comment`, `status` (`complete` or
+`partial`), `start_ms`, `end_ms`, `occurred_at`, `last_question`, `last_answer`,
+`agent_mode`, `ai_enabled`. Idempotent. A second call replaces the comment, the
+status and `end_ms`. The backend adds the consent text version of the session.
+Response: `{"client_feedback_id", "training_allowed"}`. `404` for a purged session.
+
+### `DELETE /v1/sessions/{id}/feedback/{client_feedback_id}`
+
+Auth: service key. The caller took the feedback back in the call. `204`.
+
+### `GET /v1/admin/feedback`
+
+Auth: support user. All comments, newest first. Query: `days`, `limit` and
+`before`, as `GET /v1/admin/failures`. Each read is stored in `media_access`, one
+entry for each session.
 
 ---
 
 ## Open calls
 
-Plain multi-party A/V rooms joined by link only (no sign-in, consent, or agent). Disabled unless `OPEN_CALLS_ENABLED=true`; all endpoints return `404`
+Plain multi-party A/V rooms joined by link only (no sign-in, no agent). Disabled unless `OPEN_CALLS_ENABLED=true`; all endpoints return `404`
 otherwise. Rooms are named `call_<call_id>`, disjoint from session rooms
 (`rs_<uuid>`). Call ids are 3–64 chars of `[a-z0-9-]`, lowercased.
 
@@ -333,17 +387,29 @@ bar to `/?call=<code>`.
 
 ### `GET /v1/calls/{call_id}`
 `{ "call_id", "recording_enabled", "recording_active", "room_active",
-"participant_count", "maps_api_key", "maps_map_id" }` — recording notice before
+"participant_count", "maps_api_key", "maps_map_id", "consent_required",
+"consent_text", "consent_text_version" }` — recording notice before
 joining, whether the meeting is currently running, and the browser Maps key the
 native app uses for "/show" maps (its web view loads with the public base URL as
 origin, so the referrer restriction still applies).
 
 ### `POST /v1/calls/{call_id}/join`
-Auth: none. Rate limit: `OPEN_CALL_JOIN_RATE_LIMIT`/min/IP (default 120). Body `{ "display_name"?: string }`.
+Auth: none. Rate limit: `OPEN_CALL_JOIN_RATE_LIMIT`/min/IP (default 120). Body
+`{ "display_name"?: string, "consent": { "accepted", "consent_text_version" } }`. Every
+join needs a "yes" to the current text, also when recording is off: `403
+consent_required` / `consent_declined` as in `POST /v1/sessions/join`.
 Creates the room if needed (capped at `OPEN_CALL_MAX_PARTICIPANTS`, default 12)
 and returns `{ "call_id", "livekit": LiveKitCredentials }` with a fresh
 `guest-<name>-xxxxxxxx` identity, plus `recording_enabled`. `400 invalid_call_id`
 on a malformed id.
+
+### `POST /v1/translation-calls/{call_id}/join`
+For `translation_mobile/` ([13](13-translation-agent.md)). `404` unless
+`TRANSLATION_CALLS_ENABLED=true` (default off). Auth: none. Body and refusals as
+in `POST /v1/calls/{call_id}/join`, but `details` holds the translation text: a
+"yes" to the recording text does not count. Creates the room `tr_<call_id>` with
+the translation worker and returns `{ "call_id", "livekit": LiveKitCredentials }`.
+The token can publish a microphone only.
 
 ### `POST /v1/calls/{call_id}/end`
 Called by the web client when the **last** participant hangs up (the hang-up
@@ -371,12 +437,15 @@ http(s) before rendering.
 Auth: `Authorization: Bearer <LiveKit token from /join>`; the token's room grant
 must be this call's room (`401`/`403` otherwise). `403 recording_disabled` unless
 `OPEN_CALL_RECORDING_ENABLED=true`. Returns `{ "recording", "started_by" }`.
-Any participant may start or stop. `sync` is a client nudge after publishing a
+Any participant may start or stop. `start` needs a stored "yes" of that person,
+and only people with a stored "yes" are recorded (room metadata `no_consent`
+counts the others). `sync` is a client nudge after publishing a
 track so it is recorded immediately (a no-op when recording is off).
 
 ### `GET /v1/calls/{call_id}/recordings`
-Auth: none — anyone with the call link may view its recordings (product
-decision). Rate limit 60/min/IP. Returns `{ "call_id", "recordings": [ { "name",
+Auth: support user. The call link or a call token is not enough. Each read is
+stored in `media_access` (viewer, kind, call, time). Returns `{ "call_id",
+"recordings": [ { "name",
 "participant", "identity", "source", "started_at", "size_bytes", "content_type",
 "url" } ] }`, oldest first; `url` is a V4 signed GCS URL valid for
 `SIGNED_URL_TTL_SECONDS`. Also `"event_logs": [ { "name", "started_at",
@@ -392,7 +461,8 @@ and logged as a `photo` event. Returns `201 { "name", "participant", "identity",
 link below (relative to the app base), `url` a short-lived signed URL.
 
 ### `GET /v1/calls/{call_id}/photos/{filename}`
-Auth: none (anyone with the call link, like recordings). `302` to a fresh signed
+Auth: the `exp` and `sig` query values in the link (`path` in the upload
+response), valid for `CALL_PHOTO_LINK_TTL_SECONDS` (4 hours). `302` to a fresh signed
 URL; `404` for names that aren't call photos. The recordings list also returns
 `"photos": [...]` (same shape).
 
@@ -469,4 +539,4 @@ the earliest moment.
 ## Health
 
 `GET /healthz` — liveness. `GET /readyz` — checks Postgres, LiveKit API, GCS.
-`GET /metrics` — Prometheus.
+`GET /metrics` — Prometheus. Auth: service key. Labels hold route templates, never ids.

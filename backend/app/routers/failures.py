@@ -1,4 +1,4 @@
-"""Failure log API (#2616): the agent writes, admins read.
+"""Failure log API (#2616): the agent writes, support users read.
 
 The admin page is static/support-web/failures/index.html.
 """
@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import schemas
 from ..config import get_settings
 from ..db import AsyncSessionLocal
-from ..deps import SupportTokenPayload, require_admin, require_service_key
+from ..deps import SupportTokenPayload, require_service_key, require_support_user
 from ..models import (
     ParticipantRole,
     Recording,
@@ -27,10 +27,11 @@ from ..models import (
     RecordingState,
     Session,
     SessionFailure,
+    SessionFeedback,
     SessionParticipant,
     TranscriptUtterance,
 )
-from ..services import failures, storage
+from ..services import failures, media_access, recorder, storage
 
 router = APIRouter(prefix="/v1/sessions", tags=["failures"])
 admin_router = APIRouter(prefix="/v1/admin/failures", tags=["failures"])
@@ -72,12 +73,15 @@ async def report_failures(
 
 
 async def _summaries(
-    db: AsyncSession, rows: Sequence[SessionFailure]
+    db: AsyncSession, rows: Sequence[SessionFailure], also: Sequence[uuid.UUID] = ()
 ) -> list[schemas.FailedSession]:
-    """One summary for each session in ``rows``, newest failure first."""
+    """One summary for each session in ``rows``, newest failure first, then the
+    sessions in ``also`` that have no failure."""
     by_session: dict[uuid.UUID, list[SessionFailure]] = {}
     for row in rows:
         by_session.setdefault(row.session_id, []).append(row)
+    for extra in also:
+        by_session.setdefault(extra, [])
     ids = list(by_session)
     sessions = {
         s.id: s for s in (await db.execute(select(Session).where(Session.id.in_(ids)))).scalars()
@@ -115,15 +119,18 @@ async def _summaries(
                 duration_ms=duration,
                 failure_count=len(items),
                 counts=dict(Counter(i.failure_type for i in items)),
-                last_failure_at=max(i.occurred_at for i in items),
+                last_failure_at=max((i.occurred_at for i in items), default=None),
+                app_version=s.app_version,
+                app_platform=s.app_platform,
             )
         )
-    return sorted(out, key=lambda x: x.last_failure_at, reverse=True)
+    oldest = datetime.min.replace(tzinfo=UTC)
+    return sorted(out, key=lambda x: x.last_failure_at or oldest, reverse=True)
 
 
 @admin_router.get("", response_model=schemas.FailedSessionPage)
 async def list_failed_sessions(
-    _admin: Annotated[SupportTokenPayload, Depends(require_admin)],
+    _support: Annotated[SupportTokenPayload, Depends(require_support_user)],
     days: Annotated[int, Query(ge=1, le=365)] = 30,
     failure_type: Annotated[str | None, Query(pattern=schemas.FAILURE_CODE_PATTERN)] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
@@ -179,9 +186,10 @@ def _playback(
 async def failed_session(
     session_id: uuid.UUID,
     request: Request,
-    _admin: Annotated[SupportTokenPayload, Depends(require_admin)],
+    support: Annotated[SupportTokenPayload, Depends(require_support_user)],
 ) -> schemas.FailedSessionDetail:
-    """One session: failures, recordings with signed URLs, and the transcript."""
+    """One session with failures or feedback: both, the recordings with signed
+    URLs, and the transcript."""
     async with AsyncSessionLocal() as db:
         session = await db.get(Session, session_id)
         rows = (
@@ -191,9 +199,16 @@ async def failed_session(
                 .order_by(SessionFailure.occurred_at, SessionFailure.id)
             )
         ).scalars().all()
-        if session is None or not rows:
+        comments = (
+            await db.execute(
+                select(SessionFeedback)
+                .where(SessionFeedback.session_id == session_id)
+                .order_by(SessionFeedback.occurred_at, SessionFeedback.id)
+            )
+        ).scalars().all()
+        if session is None or not (rows or comments):
             raise _not_found()
-        summary = (await _summaries(db, rows))[0]
+        summary = (await _summaries(db, rows, also=[session_id]))[0]
         recordings = (
             await db.execute(
                 select(Recording).where(Recording.session_id == session_id).order_by(Recording.id)
@@ -226,6 +241,24 @@ async def failed_session(
             )
         )
 
+    feedback = []
+    for c in comments:
+        recording_id, offset = _playback(c.occurred_at, recordings)
+        feedback.append(
+            schemas.FeedbackOut(
+                comment=c.comment,
+                status=c.status,
+                occurred_at=c.occurred_at,
+                last_question=c.last_question,
+                last_answer=c.last_answer,
+                consent_text_version=c.consent_text_version,
+                training_allowed=c.training_allowed,
+                session_offset_ms=c.start_ms,
+                recording_id=recording_id,
+                recording_offset_ms=offset,
+            )
+        )
+
     def signed(rec: Recording) -> str | None:
         if rec.state != RecordingState.COMPLETE or not rec.gcs_uri:
             return None
@@ -235,9 +268,13 @@ async def failed_session(
             logger.exception("signed URL failed for recording %s", rec.id)
             return None
 
+    await media_access.record(
+        support.email, "failure_detail", f"session/{session_id}", len(recordings)
+    )
     return schemas.FailedSessionDetail(
         session=summary,
         failures=items,
+        feedback=feedback,
         recordings=[
             schemas.FailureRecording(
                 id=r.id,
@@ -248,6 +285,7 @@ async def failed_session(
                 duration_ms=r.duration_ms,
                 mime_type=r.mime_type,
                 download_url=signed(r),
+                own=r.egress_id.startswith(recorder.EGRESS_ID_PREFIX),
             )
             for r in recordings
         ],

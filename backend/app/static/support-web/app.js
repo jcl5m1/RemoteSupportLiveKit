@@ -2628,7 +2628,69 @@ function fmtBytes(n) {
   return n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`;
 }
 
-/** Recordings viewer: anyone with the call link can list and play them. */
+let firebaseClient = null;
+
+/** Google sign-in client, or an Error with a `code` when the server has none. */
+function loadFirebase() {
+  firebaseClient ||= createFirebaseClient().catch((err) => {
+    firebaseClient = null; // let the next click try again
+    throw err;
+  });
+  return firebaseClient;
+}
+
+async function createFirebaseClient() {
+  let config;
+  try {
+    const resp = await fetch(`${BASE}/v1/sessions/public-config`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    config = await resp.json();
+  } catch (err) {
+    throw Object.assign(new Error(`Could not load sign-in configuration: ${err.message}`), {
+      code: 'config_load_failed',
+    });
+  }
+  if (!config.firebase_api_key) {
+    throw Object.assign(new Error('Google sign-in is not configured on this server.'), {
+      code: 'signin_not_configured',
+    });
+  }
+  const firebaseVersion = '10.14.1';
+  const [{ initializeApp }, authMod] = await Promise.all([
+    import(`https://www.gstatic.com/firebasejs/${firebaseVersion}/firebase-app.js`),
+    import(`https://www.gstatic.com/firebasejs/${firebaseVersion}/firebase-auth.js`),
+  ]);
+  const app = initializeApp({
+    apiKey: config.firebase_api_key,
+    authDomain: config.firebase_auth_domain,
+    projectId: config.firebase_project_id,
+  });
+  return { auth: authMod.getAuth(app), authMod };
+}
+
+/** ID token of the signed-in support user, or null. Tests inject one. */
+async function supportIdToken() {
+  if (window.testSupportToken) return window.testSupportToken;
+  if (!firebaseClient) return null;
+  const { auth, authMod } = await firebaseClient;
+  return auth.currentUser ? authMod.getIdToken(auth.currentUser) : null;
+}
+
+/** The recordings are for signed-in support users; the call itself needs no login. */
+async function signInForRecordings() {
+  const empty = document.getElementById('recEmpty');
+  try {
+    const { auth, authMod } = await loadFirebase();
+    await authMod.signInWithPopup(auth, new authMod.GoogleAuthProvider());
+  } catch (err) {
+    empty.hidden = false;
+    empty.textContent = `Could not sign in: ${err.message}`;
+    return;
+  }
+  await showRecordings();
+}
+
+/** Recordings viewer, for signed-in support users only. */
 async function showRecordings() {
   const overlay = document.getElementById('recordings');
   const list = document.getElementById('recList');
@@ -2636,9 +2698,27 @@ async function showRecordings() {
   overlay.hidden = false;
   list.innerHTML = '<li>Loading…</li>';
   empty.hidden = true;
+  const signIn = document.getElementById('recSignInBtn');
+  signIn.hidden = true;
   let body;
   try {
-    const resp = await fetch(`${BASE}/v1/calls/${encodeURIComponent(callId)}/recordings`);
+    const idToken = await supportIdToken();
+    const resp = idToken
+      ? await fetch(`${BASE}/v1/calls/${encodeURIComponent(callId)}/recordings`, {
+          headers: { Authorization: `Bearer ${idToken}` },
+        })
+      : { status: 401 };
+    if (resp.status === 401 || resp.status === 403) {
+      list.innerHTML = '';
+      empty.hidden = false;
+      empty.textContent =
+        resp.status === 403
+          ? 'This account cannot see recordings. Sign in with your lgitech.net account.'
+          : 'Sign in with your lgitech.net account to see the recordings.';
+      signIn.hidden = false;
+      signIn.focus(); // the button is described by the message, so it is read aloud
+      return;
+    }
     body = await resp.json();
     if (!resp.ok) throw new Error((body && body.error && body.error.message) || `HTTP ${resp.status}`);
   } catch (err) {
@@ -2908,6 +2988,7 @@ function initControls() {
   };
   document.getElementById('viewRecsBtn').onclick = showRecordings;
   document.getElementById('recRefreshBtn').onclick = showRecordings;
+  document.getElementById('recSignInBtn').onclick = signInForRecordings;
   document.getElementById('recCloseBtn').onclick = closeRecordings;
   hangupBtn.onclick = hangUp;
   peopleBtn.onclick = () => togglePanel('people');
@@ -3159,6 +3240,72 @@ async function connectRoom(wsUrl, roomToken, { mode, label }) {
   setStatus(haveRemote ? 'Connected' : 'Waiting for others to join…');
 }
 
+/* -------------------------------------------------------------------------
+ * Recording consent: asked on every connect, before any token exists. The
+ * server owns the text and refuses a join without a "yes" to it.
+ * ----------------------------------------------------------------------- */
+
+const consentDialog = document.getElementById('consentDialog');
+let consentOpen = false;
+
+function showConsentDialog() {
+  consentDialog.showModal();
+  // Focus the text, not a button: a screen reader then reads all of it, and
+  // Enter does not answer before the person knows the question.
+  document.getElementById('consentText').focus();
+}
+
+// Only the two buttons answer the question. Browsers let a second Escape (or
+// Android Back) close a dialog in spite of preventDefault: then show it again.
+consentDialog.addEventListener('cancel', (ev) => ev.preventDefault());
+consentDialog.addEventListener('close', () => {
+  if (consentOpen) showConsentDialog();
+});
+
+/** Show the question; resolves to true ("Agree and join") or false. */
+function askConsent(text) {
+  const yes = document.getElementById('consentYes');
+  const no = document.getElementById('consentNo');
+  const before = document.activeElement;
+  document.getElementById('consentText').textContent = text;
+  consentOpen = true;
+  showConsentDialog();
+  setStatus('Waiting for your answer about the recording');
+  return new Promise((resolve) => {
+    const answer = (accepted) => {
+      yes.onclick = no.onclick = null;
+      consentOpen = false;
+      consentDialog.close();
+      if (before && before.focus) before.focus();
+      resolve(accepted);
+    };
+    yes.onclick = () => answer(true);
+    no.onclick = () => answer(false);
+  });
+}
+
+/**
+ * Join with consent. ``post(consent)`` sends the join request and returns the
+ * fetch Response. The first request has no answer; the server refuses it with
+ * the current text, so the question also appears again if the text changed.
+ */
+async function joinWithConsent(post) {
+  let answer;
+  for (;;) {
+    const resp = await post(answer);
+    const body = await resp.json().catch(() => null);
+    const err = body && body.error;
+    if (!err || err.code !== 'consent_required' || !err.details.consent_text) {
+      return { resp, body };
+    }
+    answer = {
+      accepted: await askConsent(err.details.consent_text),
+      consent_text_version: err.details.consent_text_version,
+    };
+    setStatus(answer.accepted ? 'Joining…' : 'You did not agree');
+  }
+}
+
 function joinErrorMessage(statusCode, body) {
   const code = body && body.error && body.error.code;
   switch (code) {
@@ -3187,33 +3334,15 @@ async function runAuthFlow() {
   setStatus('Sign in to join the support session');
   if (authEl) authEl.hidden = false;
 
-  let config;
+  let firebase;
   try {
-    const resp = await fetch(`${BASE}/v1/sessions/public-config`);
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    config = await resp.json();
+    firebase = await loadFirebase();
   } catch (err) {
-    setError(`Could not load sign-in configuration: ${err.message}`);
-    window.testState.error = 'config_load_failed';
+    setError(err.message);
+    window.testState.error = err.code || 'config_load_failed';
     return;
   }
-  if (!config.firebase_api_key) {
-    setError('Google sign-in is not configured on this server.');
-    window.testState.error = 'signin_not_configured';
-    return;
-  }
-
-  const firebaseVersion = '10.14.1';
-  const [{ initializeApp }, authMod] = await Promise.all([
-    import(`https://www.gstatic.com/firebasejs/${firebaseVersion}/firebase-app.js`),
-    import(`https://www.gstatic.com/firebasejs/${firebaseVersion}/firebase-auth.js`),
-  ]);
-  const app = initializeApp({
-    apiKey: config.firebase_api_key,
-    authDomain: config.firebase_auth_domain,
-    projectId: config.firebase_project_id,
-  });
-  const auth = authMod.getAuth(app);
+  const { auth, authMod } = firebase;
   const provider = new authMod.GoogleAuthProvider();
 
   let busy = false;
@@ -3230,18 +3359,20 @@ async function runAuthFlow() {
       window.testState.signedInEmail = user.email || null;
 
       setStatus('Joining session…');
-      const resp = await fetch(`${BASE}/v1/sessions/join`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          session_id: sessionId,
-          display_name: user.displayName || user.email || undefined,
+      const { resp, body } = await joinWithConsent((consent) =>
+        fetch(`${BASE}/v1/sessions/join`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            session_id: sessionId,
+            display_name: user.displayName || user.email || undefined,
+            consent,
+          }),
         }),
-      });
-      const body = await resp.json().catch(() => null);
+      );
       if (!resp.ok) {
         const msg = joinErrorMessage(resp.status, body);
         setError(msg);
@@ -3458,12 +3589,13 @@ async function runOpenCallFlow({ fresh = false } = {}) {
     if (name) localStorage.setItem('callDisplayName', name);
     try {
       setStatus('Joining call…');
-      const resp = await fetch(`${BASE}/v1/calls/${encodeURIComponent(callId)}/join`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ display_name: name || undefined }),
-      });
-      const body = await resp.json().catch(() => null);
+      const { resp, body } = await joinWithConsent((consent) =>
+        fetch(`${BASE}/v1/calls/${encodeURIComponent(callId)}/join`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ display_name: name || undefined, consent }),
+        }),
+      );
       if (!resp.ok) {
         const msg =
           (body && body.error && body.error.message) ||

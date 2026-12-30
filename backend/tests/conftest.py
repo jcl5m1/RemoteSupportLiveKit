@@ -28,6 +28,19 @@ _engine = None
 _TestSessionLocal = None
 
 
+@pytest.fixture
+def support_user(app):
+    from app.core.firebase_auth import SupportPrincipal
+    from app.deps import require_support_user
+
+    app.dependency_overrides[require_support_user] = lambda: SupportPrincipal(
+        user_id="u", email="a@example.com", display_name="A", is_admin=False,
+        hosted_domain=None,
+    )
+    yield
+    app.dependency_overrides.pop(require_support_user, None)
+
+
 event_loop_policy = asyncio.DefaultEventLoopPolicy()
 
 
@@ -131,23 +144,34 @@ def app():
     # Point all DB-using modules at the test session factory.
     import app.db as db_module
     import app.routers.agent as agent_module
+    import app.routers.agent_voice as agent_voice_router_module
+    import app.routers.calls as calls_module
     import app.routers.failures as failures_router_module
+    import app.routers.feedback as feedback_module
     import app.routers.recordings as recordings_module
     import app.routers.sessions as sessions_module
     import app.routers.transcripts as transcripts_module
+    import app.routers.translation as translation_module
     import app.routers.webhooks as webhooks_module
+    import app.services.agent_voice as agent_voice_module
     import app.services.call_events as call_events_module
+    import app.services.consent as consent_module
     import app.services.egress as egress_module
     import app.services.failures as failures_module
     import app.services.idle_sweeper as idle_sweeper_module
+    import app.services.media_access as media_access_module
     import app.services.rate_limit as rate_limit_module
+    import app.services.recorder as recorder_module
 
     for module in (
         db_module,
         sessions_module,
         agent_module,
+        agent_voice_module,
+        agent_voice_router_module,
         transcripts_module,
         recordings_module,
+        feedback_module,
         webhooks_module,
         egress_module,
         rate_limit_module,
@@ -155,6 +179,11 @@ def app():
         failures_module,
         failures_router_module,
         idle_sweeper_module,
+        media_access_module,
+        calls_module,
+        translation_module,
+        consent_module,
+        recorder_module,
     ):
         module.AsyncSessionLocal = _TestSessionLocal
     return app

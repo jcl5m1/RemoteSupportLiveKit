@@ -155,7 +155,7 @@ def _test_create_consent_end(env: dict[str, str], service_key: str) -> None:
     consent = _api_request(
         "POST",
         f"/v1/sessions/{session_id}/consent",
-        {"accepted": True, "consent_text_version": env.get("CONSENT_TEXT_VERSION", "v1.0")},
+        {"accepted": True, "consent_text_version": session["consent_text_version"]},
         bearer=token,
     )
     assert consent.get("livekit"), "consent did not return LiveKit credentials"
@@ -180,7 +180,7 @@ def _test_consent_idempotent(env: dict[str, str], service_key: str) -> None:
     session_id = session["session_id"]
     token = session["caller_session_token"]
 
-    body = {"accepted": True, "consent_text_version": env.get("CONSENT_TEXT_VERSION", "v1.0")}
+    body = {"accepted": True, "consent_text_version": session["consent_text_version"]}
     first = _api_request("POST", f"/v1/sessions/{session_id}/consent", body, bearer=token)
     second = _api_request("POST", f"/v1/sessions/{session_id}/consent", body, bearer=token)
     # expires_at may shift by a second between calls; compare stable fields.
@@ -193,7 +193,7 @@ def _test_consent_idempotent(env: dict[str, str], service_key: str) -> None:
 
 
 def _test_decline_fallback_disabled(env: dict[str, str], service_key: str) -> None:
-    print("\nTest: decline without unrecorded fallback")
+    print("\nTest: decline ends the attempt")
     caller_id = f"flow-caller-{uuid.uuid4().hex[:8]}"
     session = _api_request(
         "POST",
@@ -207,12 +207,11 @@ def _test_decline_fallback_disabled(env: dict[str, str], service_key: str) -> No
     declined = _api_request(
         "POST",
         f"/v1/sessions/{session_id}/consent",
-        {"accepted": False, "consent_text_version": env.get("CONSENT_TEXT_VERSION", "v1.0")},
+        {"accepted": False, "consent_text_version": session["consent_text_version"]},
         bearer=token,
     )
     assert declined.get("accepted") is False
-    if env.get("ALLOW_UNRECORDED_FALLBACK", "false").lower() != "true":
-        assert declined.get("livekit") is None, "declined consent returned token when fallback disabled"
+    assert declined.get("livekit") is None, "declined consent returned a token"
     print("  passed")
 
 

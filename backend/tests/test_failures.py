@@ -11,6 +11,7 @@ from sqlalchemy import select, text
 
 from app.config import get_settings
 from app.models import (
+    ConsentEvent,
     ParticipantRole,
     Recording,
     RecordingKind,
@@ -46,6 +47,12 @@ async def _session(people: dict[str, tuple[float, float | None]] | None = None, 
     async with failures.AsyncSessionLocal() as db:
         db.add(Session(id=sid, room_name=room_name_for(sid), **fields))
         await db.flush()
+        for role in ("caller", "support"):
+            db.add(
+                ConsentEvent(
+                    session_id=sid, role=role, accepted=True, consent_text_version="v2.0"
+                )
+            )
         for role, (joined, left) in (people or {}).items():
             db.add(
                 SessionParticipant(
@@ -455,28 +462,17 @@ async def test_agent_reports_are_idempotent_and_hold_no_text(app, client) -> Non
     assert r.status_code == 404
 
 
-async def test_admin_only(app, client) -> None:
-    from app.core.firebase_auth import SupportPrincipal
-    from app.deps import require_support_user
-
+async def test_needs_a_support_sign_in(app, client) -> None:
     paths = ("/v1/admin/failures", f"/v1/admin/failures/{uuid.uuid4()}")
     for path in paths:
         assert (await client.get(path)).status_code == 401
         assert (await client.get(path, headers=SERVICE)).status_code == 401
-    app.dependency_overrides[require_support_user] = lambda: SupportPrincipal(
-        user_id="u", email="a@example.com", display_name="A", is_admin=False,
-        hosted_domain=None,
-    )
-    for path in paths:
-        assert (await client.get(path)).status_code == 403
 
 
 @pytest.fixture
-def admin(app, monkeypatch):
-    from app.deps import require_admin
+def admin(support_user, monkeypatch):
     from app.services import storage
 
-    app.dependency_overrides[require_admin] = lambda: None
     monkeypatch.setattr(storage, "make_signed_url", lambda _c, uri: f"https://signed/{uri[5:]}")
 
 

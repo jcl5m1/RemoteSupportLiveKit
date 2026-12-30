@@ -162,10 +162,10 @@ class TranslationCore:
                 speaker=speaker, text=text, detected_language=detected_language
             )
         logger.info(
-            "turn: %s (%s) %r -> %d deliver%s",
+            "turn: %s (%s) %d chars -> %d deliver%s",
             speaker,
             event.source_language,
-            event.text[:60],
+            len(event.text),  # never the words, see bridge.py
             len(event.deliveries),
             "y" if len(event.deliveries) == 1 else "ies",
         )
