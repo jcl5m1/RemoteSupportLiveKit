@@ -365,6 +365,10 @@ async def _handle_participant_left(request: Request, event) -> None:
     session = await _session_by_room(room_name)
     if session is None:
         return
+    if is_agent_identity(identity) and (session.support_identity or "").startswith(
+        UNVERIFIED_SUPPORT_PREFIX
+    ):
+        await agent_watch.agent_left(request.app.state.lkapi, session, identity)
 
     async with AsyncSessionLocal() as db:
         session = await db.get(Session, session.id)
@@ -374,10 +378,6 @@ async def _handle_participant_left(request: Request, event) -> None:
         role = _role_for_identity(session, identity)
         if role is None:
             return
-        if role is ParticipantRole.AGENT and (session.support_identity or "").startswith(
-            UNVERIFIED_SUPPORT_PREFIX
-        ):
-            await agent_watch.agent_left(request.app.state.lkapi, session, identity)
 
         result = await db.execute(
             select(SessionParticipant).where(
