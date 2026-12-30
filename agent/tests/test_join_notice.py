@@ -1569,7 +1569,7 @@ async def test_an_unclear_request_stops_the_notice_for_the_question(quick, monke
     async with _Call() as call:
         await _start(call)
         speech = call.session.current_speech
-        _final(call, "He scares me, hang up.")
+        _final(call, "He told me he is ill, hang up.")
         assert speech.interrupted
         call.speaker.hold = False
         await call.settle()
