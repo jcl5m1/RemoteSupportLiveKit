@@ -1,0 +1,12 @@
+# Our own call recorder (#2635). Build context: recorder/
+# recorder/build.sh first makes the program (bin/recorder). The production VM is
+# too small to compile Go next to live calls.
+FROM python:3.12-slim
+WORKDIR /app
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt \
+    && useradd --uid 10001 --no-create-home recorder \
+    && mkdir -p /data/spool && chown recorder /data/spool && chmod 700 /data/spool
+COPY bin/recorder mux.py ./
+USER recorder
+CMD ["/app/recorder"]

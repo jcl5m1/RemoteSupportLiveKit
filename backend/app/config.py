@@ -2,6 +2,7 @@
 
 import base64
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -73,6 +74,16 @@ class Settings(BaseSettings):
     agent_voice_max_bytes: int = 64 * 1024 * 1024
     # The agent sends its voice after the call. Later than this, it is missing.
     agent_voice_grace_seconds: int = 900
+
+    # Our own recorder (#2635): "cloud" (LiveKit egress only), "both" or "own"
+    # (LiveKit egress only as the fallback). See services/recorder.py.
+    recorder_mode: Literal["cloud", "both", "own"] = "cloud"
+    # Time for the recorder to confirm a person who joined, and the longest
+    # time without a new confirmation. Later, LiveKit egress takes over.
+    recorder_confirm_seconds: float = 6.0
+    recorder_silence_seconds: float = 10.0
+    # Two hours of 1.7 Mbit/s video are about 1.5 GB.
+    recorder_max_file_bytes: int = 4 * 1024 * 1024 * 1024
 
     # --- Consent & retention -------------------------------------------
     # The consent text and its version are in services/consent.py, on purpose

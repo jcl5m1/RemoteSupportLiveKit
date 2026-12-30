@@ -315,6 +315,16 @@ MP4 (AAC) file, at most `AGENT_VOICE_MAX_BYTES`. Idempotent for `recording_id`
 off), `410` session purged or unknown, `413` too large, `422` not a valid file.
 The worker tries again after all others. See [06](06-recording-transcripts.md).
 
+### `POST /v1/recorder/sync` and `PUT /v1/recorder/sessions/{id}/files/{file_id}`
+
+Auth: service key (our own recorder, #2635), and only without the public proxy:
+a request with `X-Forwarded-For` gets `404`. `sync` takes the joined rooms with
+the people whose media is safe, and returns the people to record with a room
+token. The `PUT` takes one MP4 or WebM file. Query: `role`, `started_at`,
+`duration_ms`. Idempotent for `file_id`. Final answers: `409` no consent or
+recording off, `410` session purged or unknown, `413` too large, `422` not valid.
+See [06](06-recording-transcripts.md).
+
 ### `GET /v1/admin/failures`
 
 Auth: support user. Sessions with failures, newest first.

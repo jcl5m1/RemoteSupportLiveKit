@@ -30,7 +30,7 @@ from ..models import (
     SessionParticipant,
     TranscriptUtterance,
 )
-from ..services import failures, media_access, storage
+from ..services import failures, media_access, recorder, storage
 
 router = APIRouter(prefix="/v1/sessions", tags=["failures"])
 admin_router = APIRouter(prefix="/v1/admin/failures", tags=["failures"])
@@ -251,6 +251,7 @@ async def failed_session(
                 duration_ms=r.duration_ms,
                 mime_type=r.mime_type,
                 download_url=signed(r),
+                own=r.egress_id.startswith(recorder.EGRESS_ID_PREFIX),
             )
             for r in recordings
         ],

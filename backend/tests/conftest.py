@@ -159,6 +159,7 @@ def app():
     import app.services.idle_sweeper as idle_sweeper_module
     import app.services.media_access as media_access_module
     import app.services.rate_limit as rate_limit_module
+    import app.services.recorder as recorder_module
 
     for module in (
         db_module,
@@ -178,6 +179,7 @@ def app():
         media_access_module,
         calls_module,
         consent_module,
+        recorder_module,
     ):
         module.AsyncSessionLocal = _TestSessionLocal
     return app

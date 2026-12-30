@@ -31,6 +31,7 @@ from .routers import (
     agent_voice,
     calls,
     failures,
+    recorder,
     recordings,
     sessions,
     transcripts,
@@ -38,6 +39,7 @@ from .routers import (
 )
 from .services import agent_voice as agent_voice_service
 from .services import egress, idle_sweeper
+from .services import recorder as recorder_service
 
 logger = logging.getLogger("remote-support-backend")
 
@@ -134,14 +136,16 @@ async def lifespan(app: FastAPI):
 
     sweep_interval = max(60, settings.idle_session_timeout_seconds // 4)
     sweep_task = asyncio.create_task(_sweep_idle_sessions(app, sweep_interval))
+    watch_task = asyncio.create_task(recorder_service.watch(app.state.lkapi))
 
     yield
 
-    sweep_task.cancel()
-    try:
-        await sweep_task
-    except asyncio.CancelledError:
-        pass
+    for task in (sweep_task, watch_task):
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
     await app.state.lkapi.aclose()
 
 
@@ -198,6 +202,7 @@ def create_app() -> FastAPI:
     app.include_router(local_storage.router)
     app.include_router(agent.router)
     app.include_router(agent_voice.router)
+    app.include_router(recorder.router)
     app.include_router(transcripts.router)
     app.include_router(recordings.router)
     app.include_router(failures.router)

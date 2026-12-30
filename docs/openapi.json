@@ -564,6 +564,170 @@
         }
       }
     },
+    "/v1/recorder/sync": {
+      "post": {
+        "tags": [
+          "recorder"
+        ],
+        "summary": "Sync",
+        "description": "The recorder says what it records, and gets the people to record.",
+        "operationId": "sync_v1_recorder_sync_post",
+        "parameters": [
+          {
+            "name": "x-service-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Service-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecorderSyncRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecorderSyncResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/recorder/sessions/{session_id}/files/{file_id}": {
+      "put": {
+        "tags": [
+          "recorder"
+        ],
+        "summary": "Upload File",
+        "description": "The body is one MP4 or WebM file. Idempotent.\n\n409, 410, 413 and 422 are final: the recorder deletes its copy. It tries\nagain after all others.",
+        "operationId": "upload_file_v1_recorder_sessions__session_id__files__file_id__put",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$",
+              "title": "File Id"
+            }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "caller",
+                "support"
+              ],
+              "type": "string",
+              "title": "Role"
+            }
+          },
+          {
+            "name": "started_at",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "title": "Started At"
+            }
+          },
+          {
+            "name": "duration_ms",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 86400000,
+              "minimum": 1,
+              "title": "Duration Ms"
+            }
+          },
+          {
+            "name": "x-service-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Service-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecorderFileResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/sessions/{session_id}/utterances": {
       "post": {
         "tags": [
@@ -2845,6 +3009,11 @@
               }
             ],
             "title": "Download Url"
+          },
+          "own": {
+            "type": "boolean",
+            "title": "Own",
+            "default": false
           }
         },
         "type": "object",
@@ -3228,6 +3397,159 @@
         ],
         "title": "PublicConfig",
         "description": "Firebase web config for browser Google sign-in (not secret)."
+      },
+      "RecorderFileResponse": {
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "title": "File Id"
+          },
+          "created": {
+            "type": "boolean",
+            "title": "Created"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file_id",
+          "created"
+        ],
+        "title": "RecorderFileResponse"
+      },
+      "RecorderPerson": {
+        "properties": {
+          "identity": {
+            "type": "string",
+            "title": "Identity"
+          },
+          "role": {
+            "$ref": "#/components/schemas/ParticipantRole"
+          }
+        },
+        "type": "object",
+        "required": [
+          "identity",
+          "role"
+        ],
+        "title": "RecorderPerson"
+      },
+      "RecorderRoom": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Session Id"
+          },
+          "ok": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Ok"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "ok"
+        ],
+        "title": "RecorderRoom"
+      },
+      "RecorderSession": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Session Id"
+          },
+          "room_name": {
+            "type": "string",
+            "title": "Room Name"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "token": {
+            "type": "string",
+            "title": "Token"
+          },
+          "people": {
+            "items": {
+              "$ref": "#/components/schemas/RecorderPerson"
+            },
+            "type": "array",
+            "title": "People"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "room_name",
+          "url",
+          "token",
+          "people"
+        ],
+        "title": "RecorderSession"
+      },
+      "RecorderSyncRequest": {
+        "properties": {
+          "rooms": {
+            "items": {
+              "$ref": "#/components/schemas/RecorderRoom"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Rooms"
+          },
+          "disk_ok": {
+            "type": "boolean",
+            "title": "Disk Ok",
+            "default": true
+          },
+          "spool_mb": {
+            "type": "integer",
+            "title": "Spool Mb",
+            "default": 0
+          },
+          "free_mb": {
+            "type": "integer",
+            "title": "Free Mb",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "rooms"
+        ],
+        "title": "RecorderSyncRequest"
+      },
+      "RecorderSyncResponse": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "cloud",
+              "both",
+              "own"
+            ],
+            "title": "Mode"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/RecorderSession"
+            },
+            "type": "array",
+            "title": "Sessions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "sessions"
+        ],
+        "title": "RecorderSyncResponse"
       },
       "RecordingInfo": {
         "properties": {

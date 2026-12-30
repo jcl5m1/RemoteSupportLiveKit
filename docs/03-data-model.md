@@ -91,7 +91,8 @@ CREATE UNIQUE INDEX ux_participants_session_role
 
 ### `recordings`
 
-One row per egress, plus one `agent_voice` row (no egress, `egress_id` =
+One row per egress, one `participant` row per file of our own recorder (#2635,
+`egress_id` = `own:<file id>`), plus one `agent_voice` row (no egress, `egress_id` =
 `agent-voice:<recording id>`). In the happy path: one `participant` row per
 human (caller, support), one `room_composite` row and one `agent_voice` row. A rejoin adds a
 `participant` row. Sessions recorded before #2318 have four `track_*` rows
