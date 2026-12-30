@@ -171,6 +171,8 @@ class SupportAgent(Agent):
         if not self._may_answer(new_message.text_content or ""):
             raise agents.StopResponse()
         self._turn_checked = new_message.id
+        if self.join_notice is not None:
+            self.join_notice.turn_passed()
         # A caller can ask before the first camera frame, or switch the camera off.
         old_picture = (
             self._camera is not None
