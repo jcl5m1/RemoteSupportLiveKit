@@ -12,7 +12,8 @@
 set -uo pipefail
 HOST=${DEPLOY_USER:-johnny_lgitech_net}@${DEPLOY_HOST:-35.253.224.64}
 KEY=${DEPLOY_KEY:-$HOME/.ssh/google_compute_engine}
-SOCK=${GEMMA_REMOTE_DIR:-/home/${DEPLOY_USER:-johnny_lgitech_net}/remote-support/gemma-tunnel}/llm.sock
+SOCK=/var/lib/gemma-tunnel/${GEMMA_TUNNEL_NAME:-live}/llm.sock
+SAVED=/home/${DEPLOY_USER:-johnny_lgitech_net}/remote-support/gemma.saved-env
 KEY_FILE=${GEMMA_HOME:-$HOME/rs-gemma}/api-key.env
 STATE=${ALARM_STATE:-$HOME/.local/state/rs-gemma-alarm}
 MODE=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/rs-gemma-mode.state
@@ -23,7 +24,7 @@ TO=${ALARM_TO:-ci-remotesupportlivekit@gx10-645d}
 answers() {
   ( # shellcheck source=/dev/null
     source "$KEY_FILE"; printf 'header = "Authorization: Bearer %s"\n' "$VLLM_API_KEY" ) |
-    ssh -i "$KEY" -o BatchMode=yes -o ConnectTimeout=10 "$HOST" "curl -fsS -m 10 -o /dev/null -K - \
+    ssh -i "$KEY" -o BatchMode=yes -o ConnectTimeout=10 "$HOST" "sudo curl -fsS -m 10 -o /dev/null -K - \
       --unix-socket '$SOCK' -H 'Content-Type: application/json' \
       -d '{\"model\":\"gemma\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"Say OK.\"}]}' \
       http://gemma/v1/chat/completions" 2>/dev/null
@@ -43,7 +44,7 @@ for try in 1 2 3; do
 done
 # golive.sh keeps this file while production uses Gemma.
 used=$(ssh -i "$KEY" -o BatchMode=yes -o ConnectTimeout=10 "$HOST" \
-  "[ -e '$(dirname "$(dirname "$SOCK")")/gemma.saved-env' ] && echo yes || echo no" 2>/dev/null) || used=unknown
+  "[ -e '$SAVED' ] && echo yes || echo no" 2>/dev/null) || used=unknown
 case $used in
   yes) title="Alarm" effect="Callers hear that the AI is not available." ;;
   no) title="TEST, no action necessary" effect="Production does not use Gemma, so this has no effect on callers." ;;

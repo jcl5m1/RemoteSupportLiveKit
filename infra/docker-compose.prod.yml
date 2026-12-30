@@ -52,7 +52,7 @@ services:
       # The agent's voice of live calls, until the upload (#2632).
       - agent_voice:/data/agent-voice
       # Socket of the tunnel to Gemma on gx10 (scripts/gemma/tunnel.sh, #2634)
-      - ./gemma-tunnel:/run/gemma:ro
+      - /var/lib/gemma-tunnel/live:/run/gemma:ro
     depends_on:
       - backend
     restart: unless-stopped
