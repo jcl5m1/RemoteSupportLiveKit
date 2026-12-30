@@ -8,10 +8,22 @@ class FakeApiClient extends ApiClient {
   bool? lastConsentAccepted;
   String? lastConsentVersion;
 
+  /// Answers of [requestSupport], in order: a result, or an error to throw.
+  final List<Object> supportResults = [];
+  int supportRequests = 0;
+
   FakeApiClient() : super('http://localhost:8000');
 
   @override
   void setCallerToken(String token) => callerToken = token;
+
+  @override
+  Future<Map<String, dynamic>> requestSupport(String sessionId) async {
+    supportRequests++;
+    final result = supportResults.removeAt(0);
+    if (result is Map<String, dynamic>) return result;
+    throw result;
+  }
 
   @override
   Future<Map<String, dynamic>> recordConsent({

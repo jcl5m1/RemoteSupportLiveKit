@@ -7,6 +7,8 @@
 
 import 'package:livekit_client/livekit_client.dart';
 
+import 'person_request.dart';
+
 enum Role { caller, support }
 
 enum ConnectionStatus { idle, connecting, connected, reconnecting, disconnected }
@@ -62,6 +64,11 @@ class CallState {
   final List<TranscriptEntry> transcript;
   final String? error;
 
+  /// Caller: the last request for a support person, and if one is on its way.
+  final PersonRequest? personRequest;
+  final bool askingPerson;
+  final String? askPersonError;
+
   const CallState({
     this.status = ConnectionStatus.idle,
     required this.myRole,
@@ -79,5 +86,8 @@ class CallState {
     this.captions = const [],
     this.transcript = const [],
     this.error,
+    this.personRequest,
+    this.askingPerson = false,
+    this.askPersonError,
   });
 }
