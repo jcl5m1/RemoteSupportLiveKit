@@ -104,8 +104,15 @@ _OTHER = re.compile(
     r" (?:at|of|near|next|behind|outside|in|on|from|number|hotline|line|page|ticket|resources|group|chat"
     r"|website|manual|licen[sc]e|body|voice)\b"
 )
-# The sentence of the prompt and of outage.py, from the speaker of the phone.
-_HOW_TO_ASK = re.compile(r"\bto get a person\W+say\W+ask for a person\b")
+# How we tell the caller to ask (the prompt, outage.py, NO_ANSWER). From the speaker of
+# the phone, it comes back with other punctuation, or without "say". After "I want", the
+# words are the caller's own.
+HOW_TO_ASK = re.compile(
+    r"(?:\bto (?:get a person|send an alert again)\W+says?\b"
+    r"|(?<!want )(?<!like )(?<!need )(?<!wish )(?<!have )(?<!how )(?<!try )(?<!trying )"
+    r"\bto (?:get a person|send an alert again)\b)\W+ask for (?:a )?person\b",
+    re.IGNORECASE,
+)
 _FILLER = re.compile(r",?\s*\b(?:um+|uh+|er+|erm|like,)\b,?", re.IGNORECASE)
 # Phrases that carry no message of their own. All other words, also in another language,
 # are for the LLM. If in doubt, leave a phrase out: then the LLM answers too.
@@ -133,7 +140,7 @@ def find_wish(text: str) -> tuple[Wish, bool]:
     """Does the caller want a person, and are there other words that need an answer?"""
     foreign = _has_other_letters(text)
     text = _FILLER.sub(" ", text.lower().replace("’", "'").replace("say:", "say"))
-    text = _HOW_TO_ASK.sub(" ", text)
+    text = HOW_TO_ASK.sub(" ", text)
     found, rest = Wish.NO, []
     for clause in re.split(r"[.!?;,:]+", text):
         words = _tokens(clause)

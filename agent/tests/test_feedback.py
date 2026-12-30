@@ -269,6 +269,37 @@ async def test_cancel_saves_nothing(word) -> None:
     assert call.store.saved == []
 
 
+async def test_a_request_for_a_person_is_no_comment() -> None:
+    """It ends the dialog, and the turn goes to PersonRequest (#2742)."""
+    call = _Call()
+    await call.turn("Feedback")
+    assert await call.turn("The answers are slow.")
+    assert not await call.turn("I want to talk to a person, please.")
+    await call.until_idle()
+    assert [i["comment"] for i in call.store.added] == ["The answers are slow."]
+    assert call.said == [fb.ASK]  # the next words come from PersonRequest
+
+    call = _Call()
+    await call.turn("Feedback, too slow.")  # saved, "Anything else?"
+    assert not await call.turn("I need a human.")
+    await call.until_idle()
+    assert (len(call.store.saved), call.store.added) == (1, [])
+
+
+async def test_more_words_than_the_request_stay_a_comment() -> None:
+    call = _Call()
+    await call.turn("Feedback")
+    assert await call.turn("I want to talk to a person when the camera is off.")
+    await call.until_idle()
+    assert len(call.store.saved) == 1
+
+
+async def test_with_a_supporter_a_request_stays_a_comment() -> None:
+    call = _Call(mode=AgentMode.ASSISTED)
+    await call.turn("Feedback")
+    assert await call.turn("I want to talk to a person.")
+
+
 async def test_no_comment_asks_again_once() -> None:
     call = _Call()
     await call.turn("Feedback")

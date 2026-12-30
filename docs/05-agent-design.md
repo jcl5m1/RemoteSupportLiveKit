@@ -330,6 +330,8 @@ The caller says "feedback" in a support session and leaves a comment (#2617,
   close of the session waits up to 15 s for the last transcript
   (`SupportAgent.on_exit`), because livekit-agents cancels it.
 - With the AI off, the agent turns its audio on only for the fixed prompts.
+- A request for a person and nothing else ("I want to talk to a person") is no comment:
+  the dialog keeps the comment of before and ends, and the alert goes out (#2742).
 - `StopResponse` keeps the turns of the dialog away from the LLM context.
   `FeedbackFlow.claims` keeps them out of the early LLM request too, and
   `replay.py` out of the context after a restart (#2684).

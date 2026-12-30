@@ -197,7 +197,7 @@ async def test_message_and_return_are_spoken(server) -> None:
     from tests.test_agent_tts import _Speaker
 
     server.mode = "error"
-    state = SimpleNamespace(ai_enabled=True, mode=AgentMode.SOLO)
+    state = SimpleNamespace(ai_enabled=True, mode=AgentMode.SOLO, back_waits=False)
     guard = models.make_agent_llm(_uds(server), on_up=lambda: _say_ai_is_back(session, state))
     session = AgentSession(llm=guard, tts=ToneTTS())
     speaker = session.output.audio = _Speaker()
@@ -221,14 +221,15 @@ async def test_message_and_return_are_spoken(server) -> None:
     texts.clear()
     session.current_agent.feedback = SimpleNamespace(active=True)
     _say_ai_is_back(session, state)
+    _say_ai_is_back(session, state)  # down and back a second time (#2742)
     await asyncio.sleep(1.2)
     assert texts == []
     session.current_agent.feedback.active = False
-    for _ in range(60):
-        if gemma.BACK in texts:
-            break
-        await asyncio.sleep(0.05)
+    await asyncio.sleep(3)
     assert texts == [gemma.BACK]
+    _say_ai_is_back(session, state)  # a later return is said again
+    await asyncio.sleep(1)
+    assert texts == [gemma.BACK] * 2
 
     # AI switched off by a supporter: the agent stays silent.
     state.ai_enabled = False

@@ -53,6 +53,8 @@ class SessionState:
     chat_context: llm.ChatContext = field(default_factory=llm.ChatContext)
     # The agent spoke in this call before: this job started again (#2689).
     resumed: bool = False
+    # "The AI is back" waits for the end of the caller's spoken feedback.
+    back_waits: bool = False
     _http: httpx.AsyncClient | None = field(default=None, repr=False)
 
     @classmethod

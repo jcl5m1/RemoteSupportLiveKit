@@ -35,6 +35,7 @@ from typing import Any
 import httpx
 from ulid import ULID
 
+from .person_request import Wish, find_wish
 from .state import AgentMode, SessionState
 
 logger = logging.getLogger("support-agent.feedback")
@@ -451,6 +452,9 @@ class FeedbackFlow:
         plain = _plain(text)
         if self._phase is Phase.CONFIRM:
             return self._on_confirm_turn(message, text, plain)
+        if self._state.mode is not AgentMode.ASSISTED and find_wish(text) == (Wish.YES, False):
+            self._leave_for_person()
+            return False
         if self._phase is Phase.MORE and self._on_more_answer(plain):
             return True
         if self._phase is Phase.LISTEN and _CANCEL_RE.match(plain):
@@ -462,6 +466,14 @@ class FeedbackFlow:
             return True
         self._add_words(text, plain)
         return True
+
+    def _leave_for_person(self) -> None:
+        """"I want to talk to a person", and no other word: this is no comment. Keep the
+        comment of before, and let PersonRequest have the turn (#2742)."""
+        # In MORE, all words are saved already.
+        if self._item is not None and self._phase is not Phase.MORE and self._heard_words():
+            self._save_quietly(self._item)
+        self._reset()
 
     def on_caller_left(self) -> None:
         """The caller hung up or dropped, maybe in the middle of a comment."""

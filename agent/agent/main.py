@@ -407,14 +407,18 @@ async def _run_session(
             reporter.error("greeting", exc)
 
 
-def _say_ai_is_back(session: AgentSession, state: SessionState) -> None:
+def _say_ai_is_back(session: AgentSession, state: SessionState, waited: bool = False) -> None:
     """The caller heard that the AI is not available; correct that."""
+    if state.back_waits and not waited:
+        return  # a second return during the same feedback: say it one time
+    state.back_waits = False
     if not state.ai_enabled or state.mode is AgentMode.WRAP_UP or not session.llm.available:
         return
     try:
         feedback = getattr(session.current_agent, "feedback", None)
         if feedback is not None and feedback.active:  # not into the caller's spoken feedback
-            asyncio.get_running_loop().call_later(1.0, _say_ai_is_back, session, state)
+            state.back_waits = True
+            asyncio.get_running_loop().call_later(1.0, _say_ai_is_back, session, state, True)
             return
         assisted = state.mode is AgentMode.ASSISTED
         session.say(gemma.BACK_ASSISTED if assisted else gemma.BACK)
