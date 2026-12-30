@@ -159,6 +159,9 @@ class SupportAgent(Agent):
 
         # "End the call" and its confirmation: no reply, and no feedback text.
         if self.join_notice is not None and self.join_notice.claims_turn():
+            # "No, I want to talk to a person."
+            if self.person_request is not None and not self.join_notice.ending:
+                self.person_request.on_turn(new_message.text_content or "", answered=True)
             raise agents.StopResponse()
 
         # Before the gates below: feedback also works with the AI off and
@@ -166,7 +169,8 @@ class SupportAgent(Agent):
         if self.feedback is not None and self.feedback.on_turn(new_message):
             raise agents.StopResponse()
 
-        # "I want to talk to a person": the answer is fixed text.
+        # "I want to talk to a person": the answer is fixed text. With more words in the
+        # turn, for example an emergency, the LLM answers first.
         if self.person_request is not None and self.person_request.on_turn(
             new_message.text_content or ""
         ):
@@ -348,6 +352,7 @@ async def _run_session(
     ctx.add_shutdown_callback(agent.join_notice.stop_heartbeat)
     agent.person_request = PersonRequest(
         state=state,
+        session=session,
         room=ctx.room,
         say=agent.join_notice.say_fixed,
         on_error=lambda exc: reporter.error("person_request", exc),

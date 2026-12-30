@@ -120,13 +120,17 @@ class ControlPlane:
         self._state.recording_allowed = data.get("recording_allowed", False)
         self._state.set_started(data.get("started_at"))
 
+        # Always: a supporter's data message can be here without the change on the
+        # server, if the server refused it. The server is right.
+        if data.get("metadata_version", 0) >= self._state.metadata_version:
+            await self.apply(data.get("ai_enabled", self._state.ai_enabled))
+
         remote_version = data.get("metadata_version", self._state.metadata_version)
         # Its own version: the metadata of this version did not apply the mode.
         if remote_version > self._heartbeat_version and (
             remote_version >= self._state.metadata_version
         ):
             self._heartbeat_version = self._state.metadata_version = remote_version
-            await self.apply(data.get("ai_enabled", self._state.ai_enabled))
             await self._reconcile_mode(data.get("agent_mode", self._state.mode.value))
 
     async def _reconcile_mode(self, mode_value: str) -> None:

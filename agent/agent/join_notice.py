@@ -460,6 +460,10 @@ class JoinNotice:
         self._claimed_until = 0.0
         return claimed
 
+    @property
+    def ending(self) -> bool:
+        return self._ending
+
     def _on_words(self, text: str) -> None:
         now = time.monotonic()
         before, at = self._last_words
@@ -664,15 +668,21 @@ class JoinNotice:
 
     async def say_fixed(self, text: str) -> None:
         """Fixed text that belongs to the conversation (person_request.py): the
-        transcript and the LLM get it too."""
-        await self._speak(text, timeout=30, remember=True)
+        transcript and the LLM get it too. The caller can interrupt it."""
+        await self._speak(text, timeout=30, remember=True, interruptible=True)
 
     async def _speak(
-        self, text: str, *, timeout: float, remember: bool = False, **options
+        self,
+        text: str,
+        *,
+        timeout: float,
+        remember: bool = False,
+        interruptible: bool = False,
+        **options,
     ) -> bool:
         """Speak also with the AI off, then restore the switch.
 
-        The caller cannot interrupt these short texts: the end of the caller's own
+        The caller cannot interrupt the texts of this class: the end of the caller's own
         turn ("Disconnect.") would stop the answer to it.
         """
         self._session.output.set_audio_enabled(True)
@@ -680,7 +690,7 @@ class JoinNotice:
         handle = None
         try:
             handle = self._session.say(
-                text, allow_interruptions=False, add_to_chat_ctx=remember, **options
+                text, allow_interruptions=interruptible, add_to_chat_ctx=remember, **options
             )
             await asyncio.wait_for(handle.wait_for_playout(), timeout)
             return not handle.interrupted

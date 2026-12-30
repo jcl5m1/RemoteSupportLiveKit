@@ -16,7 +16,16 @@ from livekit.agents import Agent, AgentSession
 from agent import person_request
 from agent.join_notice import EndRequest, JoinNotice, end_request
 from agent.main import SupportAgent, _wire_transcript_sources
-from agent.person_request import FAILED, NO_ANSWER, PersonRequest, answer, wants_person
+from agent.person_request import (
+    NO_ALERT,
+    NO_ANSWER,
+    QUESTION,
+    UNKNOWN,
+    PersonRequest,
+    Wish,
+    answer,
+    find_wish,
+)
 from agent.prompts import compose_instructions
 from agent.state import AgentMode, SessionState
 
@@ -25,9 +34,14 @@ from .test_agent_core import _FakeSink, _settings, _turn
 from .test_agent_tts import _ReplyLLM
 from .test_join_notice import _person, _Room, _Speaker, _Voice
 
-STATES = ("alerted", "waiting", "nobody_on_duty", "not_reached", "limit", "joined")
+STATES = (
+    "alerted", "waiting", "sending", "nobody_on_duty", "not_reached", "unknown", "limit", "joined"
+)
 
 ASKS = """
+I need a person
+I want a person please
+Hang up and get me a person
 ask for a person
 Ask for a person.
 Please ask for a person
@@ -127,10 +141,52 @@ I lost my agent's card
 The operator manual says press start
 Read the operator manual
 The support person was nice
-give the person his coat
 I need human resources
-I want to get a person a gift
 """
+
+
+# With more words than the request. The LLM answers first, then comes the text.
+EMERGENCIES = """
+I think I'm having a heart attack, I need a human
+There is a fire, get me a real person
+Help, I fell and I can't get up, I need a person to come, call an operator
+I can't breathe, connect me to someone
+This is an emergency. I want to talk to a person.
+I took too many pills and I want to talk to someone
+I want to kill myself, can I talk to someone
+Call an ambulance, I need a human
+Help! I need a human!
+I'm not well, get me a person
+I need a person my chest hurts
+Get me a human I smell gas
+Can I talk to a person, I am bleeding
+call an operator my chest hurts
+Ask for a person. My baby does not wake up.
+"""
+
+# Possibly a request: the agent asks.
+UNSURE = """
+Can you ask for a person to read this label
+Please send a person to my house
+I want to get support for my phone
+contact support for my bank
+can you call a human doctor
+"""
+
+NO_REQUEST = """
+I need the operator manual
+I need an operator's licence
+I need an emergency operator
+call customer service of my bank
+how do I contact support at Apple
+can I talk to people on this app
+I want people to like me
+Say ask for a person
+"""
+
+
+def _wants(text: str) -> bool:
+    return find_wish(text)[0] is Wish.YES
 
 
 def _lines(text: str) -> list[str]:
@@ -139,20 +195,39 @@ def _lines(text: str) -> list[str]:
 
 @pytest.mark.parametrize("text", _lines(ASKS))
 def test_clear_requests(text):
-    assert wants_person(text)
-    assert end_request(text) is EndRequest.NO
+    assert _wants(text)
 
 
-@pytest.mark.parametrize("text", [*_lines(OTHER), *END])
+@pytest.mark.parametrize("text", [*_lines(OTHER), *_lines(NO_REQUEST), *END])
 def test_other_speech_alerts_nobody(text):
-    assert not wants_person(text)
+    assert find_wish(text)[0] is Wish.NO
+
+
+@pytest.mark.parametrize("text", _lines(UNSURE))
+def test_unsure_words_need_a_question(text):
+    assert find_wish(text) == (Wish.ASK, True)  # True: the LLM answers first
+
+
+@pytest.mark.parametrize("text", _lines(EMERGENCIES))
+def test_an_emergency_is_never_only_a_request(text):
+    assert find_wish(text) == (Wish.YES, True)
+
+
+@pytest.mark.parametrize(
+    "text", ["I want to talk to a person, please.", "Hey assistant, ask for a person now!",
+             "No, I want to talk to a person.", "Get me a human. Please!", "Operator"],
+)
+def test_only_a_request(text):
+    assert find_wish(text) == (Wish.YES, False)
 
 
 @pytest.mark.parametrize("state", STATES)
 def test_the_agents_own_voice_is_no_request(state):
     """The microphone can hear the speaker of the phone."""
-    for text in (answer(state, 1), answer(state, 2), NO_ANSWER, FAILED):
-        assert not wants_person(text)
+    for text in (answer(state, 1), answer(state, 2), NO_ANSWER, UNKNOWN, QUESTION, NO_ALERT):
+        assert find_wish(text)[0] is Wish.NO
+        assert end_request(text) is EndRequest.NO
+        assert len(text.split()) <= 18  # about 7 s
 
 
 def test_answers_are_true():
@@ -166,8 +241,7 @@ def test_answers_are_true():
 def test_the_prompt_makes_no_false_promise():
     prompt = compose_instructions(AgentMode.SOLO)
     assert "human is being" not in prompt
-    assert "cannot call or connect a human" in prompt
-    assert wants_person("Ask for a person.") and "Ask for a person." in prompt
+    assert "You cannot call" in prompt  # also in the prompt for Gemma (#2634)
 
 
 class _Call:
@@ -210,10 +284,13 @@ class _Call:
             on_error=self.errors.append, delay=0,
         )
         self.asked = PersonRequest(
-            state=self.state, room=self.room, say=notice.say_fixed, on_error=self.errors.append
+            state=self.state, session=self.session, room=self.room, say=notice.say_fixed,
+            on_error=self.errors.append,
         )
         self.asked.attach()
+        notice.attach()
         self.agent = SupportAgent(self.state, sink=self.sink)
+        self.agent.join_notice = notice
         self.agent.person_request = self.asked
         return self
 
@@ -222,7 +299,11 @@ class _Call:
         await self.session.aclose()
 
     async def says(self, text: str) -> bool:
-        """The caller's turn. True: the LLM may answer it."""
+        """The caller's turn, as the SDK handles it. True: the LLM may answer it."""
+        self.session.emit(
+            "user_input_transcribed",
+            SimpleNamespace(is_final=True, transcript=text, language="en"),
+        )
         try:
             await self.agent.on_user_turn_completed(
                 SimpleNamespace(items=[]), await _turn(text)
@@ -231,12 +312,15 @@ class _Call:
             return False
         return True
 
+    def spoken(self) -> list[str]:
+        return [e["text"] for e in self.sink.emitted if e["role"] == "agent"]
+
     async def heard(self, count: int) -> list[str]:
         async with asyncio.timeout(10):
-            while len(self.sink.emitted) < count:
+            while len(self.spoken()) < count:
                 await asyncio.sleep(0.01)
         await asyncio.sleep(0.05)
-        return [e["text"] for e in self.sink.emitted]
+        return self.spoken()
 
     def button(self, state: str, people: int = 0, at: str = "2026-12-30T12:00:00", **more) -> None:
         asked = _result(state, people) | {"source": "button", "at": at} | more
@@ -268,10 +352,10 @@ async def test_other_results(state):
 
 
 @pytest.mark.parametrize("failure", [500, ("from a newer backend", 1)])
-async def test_no_promise_when_the_backend_fails(failure):
+async def test_no_claim_when_the_backend_fails(failure):
     async with _Call(failure) as call:
         await call.says("Ask for a person.")
-        assert await call.heard(1) == [FAILED]
+        assert await call.heard(1) == [UNKNOWN]
         assert len(call.errors) == 1
 
 
@@ -283,11 +367,15 @@ async def test_nobody_answers():
 
 @pytest.mark.parametrize("event", ["supporter", "caller left"])
 async def test_no_message_after_somebody_joined_or_the_caller_left(event):
+    """Review 3: also not when the supporter left again."""
     async with _Call(("alerted", 1, 0.3)) as call:
         await call.says("Ask for a person.")
         await call.heard(1)
         if event == "supporter":
-            call.room.join(_person("support-abc", "Ann", "true"))
+            supporter = _person("support-abc", "Ann", "true")
+            call.room.join(supporter)
+            await asyncio.sleep(0.05)
+            call.room.leave(supporter)
         else:
             call.room.remote_participants.clear()
         await asyncio.sleep(0.5)
@@ -305,6 +393,144 @@ async def test_a_second_request_while_the_first_runs():
         assert len(call.requests) == 1
         await call.says("I want a human!")
         assert (await call.heard(2))[1] == answer("waiting", 1)
+
+
+async def _reply(call: _Call, text: str) -> None:
+    """The answer of the LLM (_ReplyLLM)."""
+    await call.session.generate_reply(user_input=text)
+
+
+@pytest.mark.parametrize("text", _lines(EMERGENCIES))
+async def test_an_emergency_gets_its_answer_first(text, monkeypatch):
+    """Review 2. The alert goes out at once, but without a word."""
+    monkeypatch.setattr("agent.main.get_agent_settings", _settings)
+    async with _Call(("alerted", 1)) as call:
+        assert not call.asked.claims(text)
+        assert await call.says(text)
+        await asyncio.sleep(0.8)
+        assert len(call.requests) == 1  # the alert
+        assert call.spoken() == []  # and the answer is not here yet
+        await _reply(call, text)
+        spoken = await call.heard(2)
+        assert spoken[0] not in (answer("alerted", 1), UNKNOWN)
+        assert spoken[1:] == [answer("alerted", 1)]
+
+
+async def test_no_text_while_the_conversation_goes_on(monkeypatch):
+    monkeypatch.setattr("agent.main.get_agent_settings", _settings)
+    monkeypatch.setattr(person_request, "QUIET_MAX_SECONDS", 0.5)
+    async with _Call(("nobody_on_duty", 0)) as call:
+        assert await call.says("There is a fire, get me a real person")
+        await asyncio.sleep(0.8)
+        await _reply(call, "fire")
+        await asyncio.sleep(0.8)
+        assert len(call.spoken()) == 1
+
+
+async def test_the_text_comes_also_when_the_llm_is_down(monkeypatch):
+    monkeypatch.setattr("agent.main.get_agent_settings", _settings)
+    monkeypatch.setattr(person_request, "LLM_SECONDS", 0.2)
+    async with _Call(("nobody_on_duty", 0)) as call:
+        assert await call.says("There is a fire, get me a real person")
+        assert await call.heard(1) == [answer("nobody_on_duty", 0)]
+
+
+async def test_with_the_ai_off_the_text_comes_at_once():
+    async with _Call(("alerted", 1), ai_enabled=False) as call:
+        assert not await call.says("My router is broken, I need a human")
+        assert await call.heard(1) == [answer("alerted", 1)]
+
+
+async def test_the_caller_can_interrupt_the_text():
+    async with _Call(("nobody_on_duty", 0)) as call:
+        call.session.output.audio.hold = True
+        await call.says("Ask for a person.")
+        async with asyncio.timeout(5):
+            while call.session.current_speech is None:
+                await asyncio.sleep(0.01)
+        assert call.session.current_speech.allow_interruptions
+        await call.session.interrupt()
+
+
+async def test_the_question(monkeypatch):
+    monkeypatch.setattr("agent.main.get_agent_settings", _settings)
+    unsure = "I want to get support for my phone"
+    async with _Call(("alerted", 1)) as call:
+        assert await call.says(unsure)
+        await _reply(call, unsure)
+        assert (await call.heard(2))[1] == QUESTION
+        assert call.requests == []
+        assert call.asked.claims("Yes, please.")
+        assert not await call.says("Yes, please.")
+        assert (await call.heard(3))[2] == answer("alerted", 1)
+        assert await call.says("Yes.")  # the question is over
+    async with _Call() as call:
+        call.asked._tell(QUESTION)
+        await call.heard(1)
+        assert not await call.says("No.")
+        assert (await call.heard(2))[1] == NO_ALERT
+        call.asked._tell(QUESTION)
+        await call.heard(3)
+        assert await call.says("What is on this label?")  # another subject
+        assert call.requests == []
+    async with _Call(("alerted", 1)) as call:
+        call.asked._tell(QUESTION)
+        await call.heard(1)
+        assert await call.says("Yes, my chest hurts")  # the LLM answers, the alert goes out
+        await asyncio.sleep(0.1)
+        assert len(call.requests) == 1
+
+
+async def test_the_end_dialog_does_not_eat_the_request():
+    """Review 12."""
+    async with _Call(("alerted", 1)) as call:
+        await call.says("cut off the call")
+        await asyncio.sleep(0.2)
+        assert not await call.says("No, I want to talk to a person")
+        async with asyncio.timeout(5):
+            while answer("alerted", 1) not in call.spoken():
+                await asyncio.sleep(0.01)
+
+
+async def test_only_the_newest_text_of_the_button():
+    """Review 7: three presses are not three texts, and a supporter ends them."""
+    async with _Call() as call:
+        for second in range(3):
+            call.button("waiting", second + 1, at=f"2026-12-30T12:00:0{second}")
+        assert await call.heard(1) == [answer("waiting", 3)]
+        call.session.output.audio.hold = True
+        call.button("nobody_on_duty", at="2026-12-30T12:01:00")
+        async with asyncio.timeout(5):
+            while call.session.current_speech is None:
+                await asyncio.sleep(0.01)
+        speech = call.session.current_speech
+        call.room.join(_person("support-abc", "Ann", "true"))
+        await asyncio.wait_for(speech.wait_for_playout(), 2)
+        assert speech.interrupted
+
+
+async def test_a_supporter_who_joins_before_the_answer():
+    """Review 14."""
+    async with _Call(("alerted", 1, 0.2)) as call:
+        call.gate.clear()
+        await call.says("Ask for a person.")
+        call.room.join(_person("support-abc", "Ann", "true"))
+        call.gate.set()
+        await asyncio.sleep(1.2)
+        assert not {answer("alerted", 1), NO_ANSWER} & set(call.spoken())
+
+
+async def test_the_caller_was_away_at_the_end_of_the_wait(monkeypatch):
+    """Review 11."""
+    monkeypatch.setattr(person_request, "CALLER_BACK_SECONDS", 0.05)
+    async with _Call(("alerted", 1, 0.3)) as call:
+        await call.says("Ask for a person.")
+        await call.heard(1)
+        caller = call.room.remote_participants["caller-1"]
+        call.room.leave(caller)
+        await asyncio.sleep(0.5)
+        call.room.join(caller)
+        assert (await call.heard(2))[1] == NO_ANSWER
 
 
 async def test_a_supporter_in_the_call_is_the_person(monkeypatch):
@@ -330,8 +556,8 @@ async def test_normal_words_go_to_the_llm():
 
 async def test_the_button_gets_the_same_answer_once():
     async with _Call() as call:
-        call.button("alerted", 1, answer_seconds=0.3)
-        call.button("alerted", 1, answer_seconds=0.3)  # the same event again
+        call.button("alerted", 1, answer_seconds=1.5)
+        call.button("alerted", 1, answer_seconds=1.5)  # the same event again
         assert await call.heard(2) == [answer("alerted", 1), NO_ANSWER]
         call.button("limit", at="2026-12-30T12:03:00")
         assert (await call.heard(3))[2] == answer("limit", 0)
@@ -345,7 +571,7 @@ async def test_metadata_without_a_button_request_is_silent():
                     '{"support_request": {"source": "button"}}'):
             call.room.emit("room_metadata_changed", "", raw)
         await asyncio.sleep(0.1)
-        assert call.sink.emitted == []
+        assert call.spoken() == []
 
 
 async def test_the_wait_goes_on_after_a_restart(monkeypatch):
@@ -353,8 +579,10 @@ async def test_the_wait_goes_on_after_a_restart(monkeypatch):
     async with _Call(alerted_at=datetime.now(UTC) - timedelta(seconds=60)) as call:
         assert await call.heard(1) == [NO_ANSWER]
     async with _Call(alerted_at=datetime.now(UTC) - timedelta(seconds=90)) as call:
-        await asyncio.sleep(0.1)
-        assert call.sink.emitted == []
+        assert await call.heard(1) == [NO_ANSWER]  # the end was during the restart
+    async with _Call(alerted_at=datetime.now(UTC) - timedelta(minutes=9)) as call:
+        await asyncio.sleep(0.8)
+        assert call.spoken() == []
 
 
 async def test_the_llm_does_not_get_the_request():

@@ -88,3 +88,28 @@ async def test_the_message_of_the_app(name):
     room.emit("data_received", packet)
     await asyncio.sleep(0)
     assert state.ai_enabled is False
+
+
+async def test_the_server_is_right_after_a_message_it_refused():
+    """Review 8: the version is the same, but the switch is not."""
+    control, room, state = _control(
+        {"metadata_version": 4, "agent_mode": "SOLO", "ai_enabled": True}
+    )
+    packet = SimpleNamespace(
+        topic=CONTROL_TOPIC, data=b'{"ai_enabled": false}',
+        participant=SimpleNamespace(identity="support-abc"),
+    )
+    room.emit("data_received", packet)
+    await asyncio.sleep(0)
+    assert state.ai_enabled is False
+    await control._reconcile()
+    assert state.ai_enabled is True
+
+
+@pytest.mark.parametrize("raw", [b"[]", b"1", b"null"])
+async def test_a_message_that_is_no_object(raw):
+    _, room, state = _control()
+    room.emit("data_received", SimpleNamespace(
+        topic=CONTROL_TOPIC, data=raw, participant=SimpleNamespace(identity="support-abc")
+    ))
+    assert state.ai_enabled is True
