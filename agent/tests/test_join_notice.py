@@ -821,10 +821,11 @@ async def test_our_question_with_a_yes_asks_again(words):
         assert len(call.requests) == 1
 
 
-async def test_our_question_with_a_yes_and_a_danger_is_for_the_ai():
+@pytest.mark.parametrize("danger", ["there is a fire.", "911"])
+async def test_our_question_with_a_yes_and_a_danger_is_for_the_ai(danger):
     async with _Call() as call:
         await call.hear("Disconnect.")
-        await call.hear("Do you want to end the call? Yes, there is a fire.")
+        await call.hear(f"Do you want to end the call? Yes, {danger}")
         assert call.requests == [] and call.said == [CONFIRM_TEXT]
         assert not call.notice.claims("There is a fire.")
 

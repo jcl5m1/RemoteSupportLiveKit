@@ -663,7 +663,7 @@ class JoinNotice:
             and any(_is_part(_words(text), own) for own in spoken if own != CONFIRM_TEXT)
         ):
             return  # only the echo of our text
-        question = _QUESTION_CUT.fullmatch(_words(text))
+        question = None if _has_other_signs(text) else _QUESTION_CUT.fullmatch(_words(text))
         text = _without_fear(more) if self._unverified_here() else more
         words = _words(text)
         clear = end_request(text)
