@@ -185,9 +185,6 @@ async def _run_session(
             text_output=False,        # still crashes if true before connected
             close_on_disconnect=False,  # survive a mobile reconnect blip
         ),
-        # We save the agent's voice ourselves (voice_tap.py). A dashboard switch
-        # must not send calls to LiveKit Cloud observability.
-        record=False,
     )
     # Before the first word. The tap writes only with the caller's stored consent.
     voice = voice_tap.attach(session, state, settings, reporter)
