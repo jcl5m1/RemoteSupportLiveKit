@@ -136,6 +136,39 @@ necessary action. The answer then gets the rule for it. When this request fails 
 takes longer than 1.2 s, the answer gets all rules in one text. The plan is not
 spoken and not stored.
 
+The line of the plan is `danger | NOW or PLAN | CODE | action`:
+
+- **The danger comes first.** Gemma names it before it selects a code. With the code
+  first, it selected a near code for the wrong danger (#2788): "Leave now" for a
+  break-in, first aid for burnt skin for burning fat.
+- **NOW or PLAN.** A person who is on the road or the rails already must get off, and a
+  person who wants to cross must stay. The same for a ladder.
+- **`DANGER`** is the code when no other code fits exactly. Its text gives only the call
+  advice. A new danger gets this neutral text, not the text for another danger.
+- **Another person is the danger** (`THREAT`): fixed sentences, and no word from the plan
+  is added. If the plan selects a code with an order to go or to stand still, and the
+  patterns of `outage.py` find a dangerous person, the `THREAT` rule is used too.
+
+`scripts/gemma/danger_check.py` tests this. It waits while a call is active.
+
+### A danger from a person
+
+The answer never says "Leave now": this can send the caller to the person. It is short,
+because the person can hear the speaker of the phone, and it tells the caller to turn the
+phone down or to use headphones. A blind caller often does not know where the person is.
+Then a locked room is the first advice.
+
+| Advice | Source |
+|---|---|
+| Break-in: leave safely if you can, else lock yourself in a room with a phone and call the police | [Police of Salem, New Hampshire](https://salemnh.gov/375/Home-Security) |
+| Attack with a weapon: run if it is safe, else hide, lock the door, stay quiet, phone on silent | [ProtectUK](https://protectuk.police.uk/advice-and-guidance/response/run-hide-tell), [Counter Terrorism Policing](https://www.counterterrorism.police.uk/runhidetell/) |
+| Call also if you cannot speak, and do not hang up | [Independent Office for Police Conduct](https://www.policeconduct.gov.uk/node/5638), [Full Fact](https://fullfact.org/crime/dial-999-silent-call-hang-up/) |
+
+These parts are our own decision, without a source of the police that we could read: go to
+other people when somebody follows you, give a robber what they want, and the volume of
+the phone. How a silent emergency call works is different in each country (in the United
+Kingdom: press 55 when the recorded voice asks), so the assistant does not explain it.
+
 ## Go-live and rollback
 
 Take `wl lease rs-prod-deploy` first. `golive.sh` changes only its own lines in

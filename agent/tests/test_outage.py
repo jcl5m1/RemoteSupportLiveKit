@@ -804,3 +804,35 @@ async def test_no_reply_with_the_ai_off_or_a_leading_support_person(mode, ai, mo
             llm.ChatContext.empty(), llm.ChatMessage(role="user", content=[words])
         )
     assert [c async for c in agent.llm_node(_ctx(("user", words)), [], None)] == []
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "There is a stranger smoking in my hallway",
+        "There is a gunman and smoke in the mall",
+        "An attacker threw something, there is fire at the door",
+        "Rioters are outside and there is a fire in the street",
+        "Someone broke into my house and I smell gas",
+        "My neighbour bangs on my door and shouts that he will burn my house down",
+    ],
+)
+def test_a_dangerous_person_is_never_a_reason_to_leave(words) -> None:
+    assert outage.names_attacker(words)
+    assert outage.advice(words) == outage.CALL
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "How do I break in new shoes?",
+        "My son wants to get into the football team",
+        "What does the word intruder mean?",
+        "A big dog is attacking me in the park",  # another danger, no lock and no shop
+        "How do I follow someone on Instagram?",
+        "The dog follows me everywhere",
+        "There is no fire, my pan is only hot",
+    ],
+)
+def test_no_dangerous_person(words) -> None:
+    assert not outage.names_attacker(words)

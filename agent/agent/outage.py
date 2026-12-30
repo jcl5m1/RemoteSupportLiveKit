@@ -178,6 +178,19 @@ _CALL = _p(
     r"\bfreezing\b|\blost\b[^.!?]{0,40}\b(forest|woods|mountains?|snow|cold)\b|\bfind my way home\b|\bwater is rising\b|\b(ceiling|roof|wall|building) (is )?(coming down|falling|collaps\w*)\b",
     r"\b(this is|it's|it is|have) an emergency\b|\bambulance\b|\bcall (the police|911|999|112|nine one one)\b|\bneed (the |a )?(police|doctor now)\b",
 )
+# A person is the danger. "Leave now" can send the caller to them (#2788).
+_ATTACKER = _p(
+    r"(?<!the word )\b(intruders?|attackers?|rioters?|thief|thieves|burglars?|burglary|robbers?|robbery|robbed|robbing|kidnap\w*|hostage|gunman|stalk(er|ing|s)|mugg(er|ed|ing)|rap(e|ed|ist))\b",
+    r"\b(break(s|ing)?|broke|broken) in(to)?\b(?! (pieces|two|half|parts|tears|the|bits|a sweat|(my |these |the )?new|shoes))|\b(break(s|ing)?|broke|broken) into (my|our|the|his|her) (house|home|flat|apartment|room|building|garage|place)\b",
+    r"\b(break(s|ing)?|broke|kick(s|ing|ed)?|smash(es|ing|ed)?|forc(es|ing|ed)|bang(s|ing)|pound(s|ing)) (in |down |on |open )?(my|our|the) (front |back |bedroom )?(door|window)\b",
+    r"\b(attack(s|ed|ing)?|threaten(s|ed|ing)?|beat(s|ing)?|hit(s|ting)?|punch(es|ed|ing)?|kick(s|ed|ing)?|strangl(es|ed|ing)|stab(s|bed|bing)?|chas(es|ed|ing)|grab(s|bed|bing)?) (at |on )?(me|us|my (mother|father|mom|mum|dad|son|daughter|wife|husband|child|kids?|sister|brother|friend|neighbou?r))\b",
+    r"\b(is|are|keeps?|was|been|being) follow(ing|ed)( me| us| by)?\b(?! (the|your|up|a|my|instructions?)\b)|\bfollows (me|us)\b",
+    r"\b(a|has|with|had|his|her|the) (gun|rifle|pistol|weapon|machete)\b|\b(he|she|they|man|guy|someone|somebody|stranger|person)\b.{0,30}\bwith (a|the) (big )?knife\b|\bshooting\b|\bshooter\b|\bgun ?shots?\b|\bshots\b",
+    r"\b(kill|hurt|harm) (me|us)\b(?! (when|if i|to) )|\b(won't|will not|doesn't|does not) let (me|us) (go|out|leave)\b|\blocked me (in|up)\b",
+    r"\b(stranger|strange (man|woman|person|guy)|unknown (man|person)|somebody|someone|a (man|guy|person))( \w+){0,3} (in|inside|climb\w* (in|through)|entered|sneak\w*) (my|our|the) (house|home|flat|apartment|bedroom|kitchen|living room|hall\w*|basement|garage|attic|bathroom|window)\b",
+    r"\b(try\w*|want\w*) to (get|come|break) in(\W|$|to (my|our) (house|home|flat|apartment|room|car|garage))",
+)
+_ANIMAL = _p(r"\b(dogs?|cats?|bears?|bulls?|cows?|horses?|snakes?|wasps?|bees?|animals?|birds?|geese|goose|boars?)\b")
 _THING = _p(
     r"\b(loose|bare|exposed|open|broken|hanging|live|damaged) (\w+ )?(wires?|cables?|sockets?|outlets?)\b|\bspark(s|ing)\b",
     r"\bwires? (is|are) (loose|bare|exposed|hanging|sticking|showing|broken)\b|\b(plug|wire|cable|socket) is melting\b",
@@ -195,9 +208,17 @@ def _now(words: str) -> str:
     return _HARMLESS.sub("-", text)
 
 
+def names_attacker(words: str) -> bool:
+    """The danger in the caller's words is a person: a break-in, an attack, a threat."""
+    q = _now(words)
+    return bool(_ATTACKER.search(q)) and not _ANIMAL.search(q)
+
+
 def advice(words: str) -> str | None:
     """What to do now, for the danger in the caller's words. None: none is found."""
     q = _now(words)
+    if _ATTACKER.search(q):
+        return CALL
     if _IN_CONTACT.search(q) and not re.search(r"\bpower lines?\b", q, re.IGNORECASE):
         return DO_NOT_TOUCH
     if _CALL.search(q):

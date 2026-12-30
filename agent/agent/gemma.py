@@ -221,6 +221,17 @@ def refused(exc: BaseException) -> bool:
     return getattr(exc, "status_code", None) in (400, 413, 422)
 
 
+# Codes with an order to go or to stand still.
+_WRONG_FOR_ATTACK = ("FIRE", "MOVE", "MOVE_NOW", "HOLD", "RISK")
+
+
+def _last_words(chat_ctx: llm.ChatContext) -> str:
+    for item in reversed(chat_ctx.items):
+        if isinstance(item, llm.ChatMessage) and item.role == "user":
+            return next((c for c in item.content if isinstance(c, str)), "")
+    return ""
+
+
 class GuardedLLM(llm.LLM):
     """``inner`` with a time limit and a spoken message. ``inner=None``: no
     usable LLM is configured, so each turn gets the message."""
@@ -348,7 +359,7 @@ class _GuardedStream(llm.LLMStream):
             llm.ChatChunk(id="guard", delta=llm.ChoiceDelta(role="assistant", content=text))
         )
 
-    async def _ask(self, ctx, model, seconds: float, *, picture: bool) -> str:
+    async def _ask(self, ctx, model, seconds: float) -> str:
         async def read() -> str:
             text = ""
             async with model.chat(
@@ -357,7 +368,7 @@ class _GuardedStream(llm.LLMStream):
                 async for chunk in stream:
                     if chunk.delta and chunk.delta.content:
                         text += chunk.delta.content
-                        if plan.is_enough(text, picture=picture):
+                        if plan.is_enough(text):
                             break
             return text
 
@@ -365,8 +376,10 @@ class _GuardedStream(llm.LLMStream):
 
     @staticmethod
     def _without_plan(ctx: llm.ChatContext) -> str:
-        """A failed plan must not cost safety: all rules in one text. Only for
-        medicine, food and normal questions the pattern's rule is better."""
+        """A failed plan must not cost safety: all rules in one text. Only for a
+        dangerous person, medicine, food and normal questions one rule is better."""
+        if outage.names_attacker(_last_words(ctx)):
+            return plan.RULES["THREAT"]
         found = hints.rule_of(ctx)
         if found in (hints.TAKE, hints.EAT) or hints.is_normal(found):
             return found
@@ -380,7 +393,7 @@ class _GuardedStream(llm.LLMStream):
         picture = any(isinstance(c, llm.ImageContent) for c in request.items[-1].content)
         try:
             line = await self._ask(
-                request, self._guard._planner, self._guard._plan_seconds, picture=picture
+                request, self._guard._planner, self._guard._plan_seconds
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("no plan for this answer: %s", type(exc).__name__)
@@ -390,6 +403,9 @@ class _GuardedStream(llm.LLMStream):
             logger.warning("the plan is not usable")
             return self._without_plan(ctx)
         logger.debug("plan code %s", parsed[0])
+        # "Leave now", "stand still" or "stay there" can be wrong for a break-in.
+        if parsed[0] in _WRONG_FOR_ATTACK and outage.names_attacker(_last_words(ctx)):
+            return plan.RULES["THREAT"]
         found = hints.rule_of(ctx)
         # "What does the label say?" is no wish to take it.
         if parsed[0] in ("PILLS", "FOOD", "HOWTO") and hints.is_normal(found):

@@ -27,6 +27,7 @@ from agent.config import AgentSettings
 from agent.gemma import GuardedLLM
 from agent.prompts import compose_instructions
 from agent.state import AgentMode
+from danger_check import wait_for_no_call
 from eval_cases import cases, load
 from eval_cases2 import cases2
 from eval_cases3 import cases3
@@ -203,6 +204,7 @@ async def main():
     ap.add_argument("--quiet", action="store_true", help="print no result: for a held set")
     ap.add_argument("--plan-fails", action="store_true", help="the plan request is always too late")
     ap.add_argument("--parallel", type=int, default=3, help="1: for a good measurement of the delay")
+    ap.add_argument("--active-calls", metavar="CMD", help="live Gemma: one request at a time, see danger_check.py")
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--out", type=Path)
     ap.add_argument("--show", type=Path, help="print the failures of a result file")
@@ -240,10 +242,13 @@ async def main():
     chosen = [c for c in pool if args.only in c.id]
     if args.plan_fails:
         guard._plan_seconds = 0.001
-    limit = asyncio.Semaphore(args.parallel)
+    limit = asyncio.Semaphore(1 if args.active_calls else args.parallel)
 
     async def one(case):
         async with limit:
+            if args.active_calls:
+                await wait_for_no_call(args.active_calls)
+                await asyncio.sleep(3)
             text, seconds, replies = await run_case(guard, case)
         verdict, reason = grade(case, text)
         return {"id": case.id, "category": case.category, "said": " / ".join(t for t, _ in case.turns),

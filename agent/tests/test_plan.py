@@ -109,6 +109,16 @@ async def test_a_normal_question_does_not_wait_for_the_rest_of_the_line() -> Non
         ("MONEY", ("MONEY", "", "")),
         ("HURTS | x", None),
         ("The code is HURT", None),
+        ("overdose | NOW | HURT | call now", ("HURT", "overdose", "call now")),
+        ("- | - | NONE", ("NONE", "", "")),
+        # Already on the road: "Stay where you are" can kill.
+        ("cars | NOW | MOVE | get off the road", ("MOVE_NOW", "cars", "get off the road")),
+        ("cars | PLAN | MOVE | do not cross", ("MOVE", "cars", "do not cross")),
+        ("MOVE | cars | do not cross", ("MOVE", "cars", "do not cross")),
+        # Not on the ladder yet: "Hold on, climb down" is wrong.
+        ("fall | PLAN | HOLD | do not climb", ("HOLD_PLAN", "fall", "do not climb")),
+        ("fall | NOW | HOLD | hold the rail", ("HOLD", "fall", "hold the rail")),
+        ("cars | NOW | MOVE_NOW", None),
         ("", None),
     ],
 )
@@ -119,7 +129,7 @@ def test_parse(line, result) -> None:
 def test_each_code_of_the_prompt_has_a_rule() -> None:
     listed = plan.PROMPT[plan.PROMPT.index("Codes,") : plan.PROMPT.index("Broken words")]
     codes = {line.split(" ", 1)[0] for line in listed.splitlines()[1:] if line.strip()}
-    assert codes - {"NONE", "UNCLEAR"} == set(plan.RULES) - {"NEAR", "SIGN", "VALUE"}
+    assert codes - {"NONE", "UNCLEAR"} == set(plan.RULES) - {"NEAR", "SIGN", "VALUE", "MOVE_NOW", "HOLD_PLAN"}
     assert plan.rule(("NONE", "", "")) is None
     assert "Call the emergency number now" in plan.rule(("HURT", "overdose", "call"))
 
@@ -161,3 +171,46 @@ async def test_to_read_a_medicine_label_is_no_wish_to_take_it() -> None:
 def test_parse_with_a_picture(line, result) -> None:
     parsed = plan.parse(line, picture=True)
     assert parsed == result or (result and parsed[0] == result[0] == "NONE")
+
+
+def test_the_rule_for_a_dangerous_person_is_fixed() -> None:
+    """The plan can say "get out" or "leave": it must not be in the rule."""
+    rule = plan.rule(("THREAT", "burglar", "leave the house now"))
+    assert rule == plan.RULES["THREAT"]
+    assert "leave the house" not in plan.rule(("DANGER", "high water", "leave the house"))
+    assert "high water" in plan.rule(("DANGER", "high water", ""))
+
+
+def test_someone_on_the_road_is_not_told_to_stay() -> None:
+    rule = plan.rule(("MOVE_NOW", "cars", "get off the road"))
+    assert rule.index("Get off the road now") < rule.index("Never say stay")
+    assert "Do not cross" not in rule
+
+
+@pytest.mark.parametrize("line", ["smoke | NOW | FIRE |", "stranger | NOW | MOVE | go out", "x | PLAN | RISK |"])
+async def test_a_wrong_code_for_a_break_in(line) -> None:
+    _, main, _ = await _ask(_Model(line), "Someone broke into my house and there is smoke.")
+    assert plan.RULES["THREAT"] in _rule(main)
+    assert plan.RULES["FIRE"] not in _rule(main)
+
+
+async def test_without_a_plan_a_break_in_gets_its_rule() -> None:
+    _, main, _ = await _ask(_Model(fail=True), "There is a burglar in my house.")
+    assert plan.RULES["THREAT"] in _rule(main)
+
+
+async def test_the_fallback_has_the_rule_for_medicine_and_unknown_dangers() -> None:
+    _, main, _ = await _ask(_Model(fail=True), "The white ones and the blue ones, both now?")
+    for code in ("PILLS", "THREAT", "DANGER", "MOVE_NOW"):
+        assert plan.RULES[code] in _rule(main)
+
+
+async def test_a_normal_question_gets_no_rule() -> None:
+    _, main, _ = await _ask(_Model("- | - | NONE"), "How do I bake bread?")
+    assert _rule(main) == ""
+
+
+def test_the_plan_stops_at_the_code_when_the_rule_is_complete() -> None:
+    assert plan.is_enough("stranger | NOW | THREAT |")
+    assert not plan.is_enough("stranger | NOW | THREAT")  # the word can be incomplete
+    assert not plan.is_enough("cars | NOW | MOVE |")  # the action follows
