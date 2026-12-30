@@ -115,6 +115,12 @@ utterance to the transcript sink and return without calling `generate_reply()`.
 An LLM told "stay quiet unless addressed" will eventually decide it has been
 addressed. A boolean will not.
 
+The same gate is also in `SupportAgent.llm_node`, because livekit-agents starts
+an early LLM request before `on_user_turn_completed` (#2668, #2677). Thus no
+request goes out while the AI is off or a support person leads. If the AI may
+answer from the middle of a turn, the hook makes the SDK drop the empty early
+answer and send a new request. The camera picture is added in `llm_node` too.
+
 ## Prompt layering (FR-3.6)
 
 The system prompt is composed from four blocks, concatenated in this order:
