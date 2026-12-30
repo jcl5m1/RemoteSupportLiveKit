@@ -13,6 +13,9 @@ from types import SimpleNamespace
 from typing import Self
 
 import pytest
+from agent.main import SupportAgent
+from agent.state import AgentMode
+from agent.vision_input import NO_FRAME, CallerCamera
 from livekit import rtc
 from livekit.agents import AgentSession, llm
 from livekit.agents.voice.audio_recognition import (
@@ -20,10 +23,6 @@ from livekit.agents.voice.audio_recognition import (
     _EndOfTurnInfo,
     _PreemptiveGenerationInfo,
 )
-
-from agent.main import SupportAgent
-from agent.state import AgentMode
-from agent.vision_input import NO_FRAME, CallerCamera
 
 
 class _Recorder(llm.LLM):

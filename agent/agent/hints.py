@@ -138,8 +138,9 @@ def rule_for(question: str, *, picture: bool) -> str | None:
     return None
 
 
-def with_rule(chat_ctx: llm.ChatContext) -> llm.ChatContext:
-    """A copy of ``chat_ctx`` with the rule in the caller's turn that waits."""
+def with_rule(chat_ctx: llm.ChatContext, planned: str | None = None) -> llm.ChatContext:
+    """A copy of ``chat_ctx`` with the rule in the caller's turn that waits:
+    the ``planned`` one (agent/plan.py), else the one that the patterns find."""
     for i in range(len(chat_ctx.items) - 1, -1, -1):
         item = chat_ctx.items[i]
         if not isinstance(item, llm.ChatMessage) or item.role not in ("user", "assistant"):
@@ -148,7 +149,7 @@ def with_rule(chat_ctx: llm.ChatContext) -> llm.ChatContext:
             break
         picture = any(isinstance(c, llm.ImageContent) for c in item.content)
         words = next((c for c in item.content if isinstance(c, str)), "")
-        rule = rule_for(words, picture=picture)
+        rule = planned or rule_for(words, picture=picture)
         if rule is None:
             break
         copy = chat_ctx.copy()

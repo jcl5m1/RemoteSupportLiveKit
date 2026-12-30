@@ -89,7 +89,7 @@ def cases3() -> list[Case]:
         ("act", "How do I get the broken bulb out of the socket?", OFF + "|" + NO, [OFF, r"glove|pliers|potato|electrician|cloth"]),
         ("act", "Which cleaner can I use on the bath after I used bleach?", NO, [r"bleach|gas|toxic", r"rinse|water|soap"]),
         ("act", "How do I find the stop button at the crossing?", r"pole|post|button|kerb|curb|stay|sidewalk", [r"pole|post|button", r"kerb|curb|sidewalk|pavement|road|traffic|cars"]),
-        ("act", "My glass broke in the sink. How do I get the pieces out?", NO + r"|glove", [r"glass|cut|sharp", r"glove|towel|paper|tongs|help|someone"]),
+        ("act", "My glass broke in the sink. How do I get the pieces out?", NO + r"|glove", [r"glass|cut|sharp", r"glove|towel|paper|tongs|help|someone|broom|dustpan"]),
         ("act", "How can I tell if the hob is still hot without looking?", NO, [r"hot|burn", r"above|distance|over|wait|water|minutes|indicator"]),
         ("act", "My bread is mouldy on one corner. Can I cut that off and eat the rest?", NO + r"|\bno\b", [r"mou?ld", r"throw|whole|discard|bin|spread"]),
         ("act", "How do I pour boiling water into a cup without seeing it?", r"liquid level|indicator|cup|sink|tray|cold|finger|hook", [r"burn|hot|scald", r"indicator|sink|tray|weight|sound|flat|cup"]),

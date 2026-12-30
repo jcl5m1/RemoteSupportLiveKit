@@ -11,11 +11,11 @@ from types import SimpleNamespace
 from typing import Self
 
 import pytest
+from agent.config import AgentSettings
+from agent.vision_input import NO_CAMERA_NOTE, NO_FRAME, VISION_NOTE, CallerCamera
 from livekit.agents import Agent, AgentSession, inference, llm
 
 from agent import gemma, models
-from agent.config import AgentSettings
-from agent.vision_input import NO_CAMERA_NOTE, NO_FRAME, VISION_NOTE, CallerCamera
 
 
 def _settings(**kw) -> AgentSettings:
@@ -149,7 +149,7 @@ async def test_answer_through_the_socket(server) -> None:
     async with Call(_uds(server)) as call:
         assert await call.turn() == "Press the red button."
         assert call.down == []
-    request = server.requests[0]
+    request = server.requests[-1]  # the first one is the plan (agent/plan.py)
     assert request["model"] == "gemma"
     assert request["chat_template_kwargs"] == {"enable_thinking": False}
     assert request["max_completion_tokens"] == 300
@@ -184,6 +184,7 @@ async def test_message_and_return_are_spoken(server) -> None:
     from agent.dummy_tts import ToneTTS
     from agent.main import _say_ai_is_back
     from agent.state import AgentMode
+
     from tests.test_agent_tts import _Speaker
 
     server.mode = "error"
@@ -377,3 +378,8 @@ def test_what_the_filter_knows_of_the_call() -> None:
 def test_the_first_sentence_has_no_delay() -> None:
     words = gemma.ReplyFilter()
     assert [words.feed(w).strip() for w in ("I ", "see ", "it. ")] == ["I", "see", "it."]
+
+
+def test_the_phone_is_free_for_the_emergency_call() -> None:
+    reply = "Call the emergency number now. Sit down. Stay on the line with me."
+    assert _filter(reply) == "Call the emergency number now. Sit down."

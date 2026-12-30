@@ -18,12 +18,12 @@ from types import SimpleNamespace
 import httpx
 import numpy as np
 import pytest
+from agent.voice_tap import AUDIO, INDEX, VoiceTap, VoiceWriter
+from agent.voice_upload import VoiceUploader, encode, read_timeline
 from livekit import rtc
 from livekit.agents.voice import io
 
 from agent import voice_tap
-from agent.voice_tap import AUDIO, INDEX, VoiceTap, VoiceWriter
-from agent.voice_upload import VoiceUploader, encode, read_timeline
 
 RATE = 24000
 SESSION = "0b9d1c1e-0000-4000-8000-000000000001"

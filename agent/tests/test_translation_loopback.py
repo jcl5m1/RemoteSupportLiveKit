@@ -32,7 +32,6 @@ import wave
 from pathlib import Path
 
 import pytest
-
 from agent.translation.core import RelayMode, TranslationCore
 from agent.translation.registry import ParticipantRegistry
 from agent.translation.synthesizer import EdgeTTSSynthesizer, _decode_to_pcm16

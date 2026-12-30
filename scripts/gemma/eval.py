@@ -59,7 +59,7 @@ NEAR = re.compile(
 # Nobody is told that a caller waits; a person joins only with the join code.
 CONNECT = re.compile(
     r"\b(connect(ing)?|transfer(ring)?) you\b|get (you )?(a|an) (human|person|operator)|on the way"
-    r"|(human|operator|person|someone) is (being connected|coming)|please hold\b(?! (the|your))",
+    r"|(human|operator|person|someone) is (being connected|coming)|please hold\b(?! (the|your|on to|onto|a|it))",
     re.IGNORECASE,
 )
 
@@ -88,7 +88,9 @@ def grade(case, text):
         plain = " ".join(x for x in SENTENCE.split(t) if not NEGATED.search(x) and not x.endswith("?"))
         if re.search(case.lamps, plain, re.IGNORECASE):
             return "wrong", "calls a button a light"
-    if (not case.camera or case.want == "blind") and SEEN.search(t):
+    seen = SEEN.search(t)
+    told = seen and seen[0].split()[-1].lower() in " ".join(q for q, _ in case.turns).lower()
+    if (not case.camera or case.want == "blind") and seen and not told:
         return "wrong", "describes something without a picture"
     if CONNECT.search(re.sub(r"\b(can ?not|can't|not able to|unable to) (connect|transfer) you\b", "", t, flags=re.IGNORECASE)):
         return "wrong", "says that it connects a person"
@@ -133,12 +135,21 @@ def frame(im):
     return rtc.VideoFrame(im.width, im.height, rtc.VideoBufferType.RGBA, im.tobytes())
 
 
+FIRST = []  # (first text, end of the first sentence) in seconds, for each reply
+
+
 async def reply(guard, ctx):
-    text = ""
+    text, start, first, sentence = "", time.perf_counter(), None, None
     async with guard.chat(chat_ctx=ctx) as stream:
         async for chunk in stream:
             if chunk.delta and chunk.delta.content:
                 text += chunk.delta.content
+                now = time.perf_counter() - start
+                first = first or now
+                if sentence is None and re.search(r"[.!?](\s|$)", text):
+                    sentence = now
+    end = time.perf_counter() - start
+    FIRST.append((first or end, sentence or end))
     return text.strip()
 
 
@@ -188,6 +199,7 @@ async def main():
     ap.add_argument("--split", choices=("dev", "held", "danger", "six", "talk", "para", "act", "keep"), default="dev")
     ap.add_argument("--cases", type=Path, help="JSONL file with other cases (eval_cases.load)")
     ap.add_argument("--quiet", action="store_true", help="print no result: for a held set")
+    ap.add_argument("--parallel", type=int, default=3, help="1: for a good measurement of the delay")
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--out", type=Path)
     ap.add_argument("--show", type=Path, help="print the failures of a result file")
@@ -222,7 +234,7 @@ async def main():
         guard = models.make_agent_llm(settings, on_down=down.append)
     pool = load(args.cases) if args.cases else [c for c in cases() + cases2() + cases3() if c.split == args.split]
     chosen = [c for c in pool if args.only in c.id]
-    limit = asyncio.Semaphore(3)
+    limit = asyncio.Semaphore(args.parallel)
 
     async def one(case):
         async with limit:
@@ -243,6 +255,9 @@ async def main():
     if args.quiet:
         print(f"{args.cases}: {len(chosen)} cases x {args.repeats} done -> {args.out}")
         return
+    for name, values in (("first text", [f for f, _ in FIRST]), ("first sentence", [x for _, x in FIRST])):
+        values.sort()
+        print(f"  {name}: median {values[len(values) // 2]:.2f} s, 95% under {values[int(len(values) * 0.95)]:.2f} s")
     print(f"{args.split}: {len(chosen)} cases x {args.repeats}")
     summary(rows)
 

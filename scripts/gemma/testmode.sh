@@ -119,7 +119,7 @@ cmd_live() {
   case "${1:-}" in
     on)
       if active; then echo "AI test mode is on; stop it first" >&2; exit 1; fi
-      case $HERE in *-wt-*) [ -n "${GEMMA_LIVE_FROM_WORKTREE:-}" ] || { echo "run this from the main checkout: the units point to it" >&2; exit 1; } ;; esac
+      case $HERE in *-wt-*) [ -n "${GEMMA_LIVE_TEST:-}" ] || { echo "run this from the main checkout: the units point to it" >&2; exit 1; } ;; esac
       mkdir -p "$units"
       cat >"$units/rs-gemma-live.service" <<EOF
 [Unit]
@@ -154,7 +154,7 @@ EOF
 Description=Check Gemma every 3 minutes (#2634)
 
 [Timer]
-OnBootSec=6min
+# Not OnBootSec: that time is in the past here, and the check would run at once.
 OnActiveSec=6min
 OnUnitActiveSec=3min
 
@@ -162,10 +162,17 @@ OnUnitActiveSec=3min
 WantedBy=timers.target
 EOF
       systemctl --user daemon-reload
-      systemctl --user enable --now rs-gemma-live.service rs-gemma-alarm.timer
+      if [ -n "${GEMMA_LIVE_TEST:-}" ]; then  # a test: no start after a reboot, no alarm timer
+        systemctl --user start rs-gemma-live.service
+      else
+        systemctl --user enable --now rs-gemma-live.service rs-gemma-alarm.timer
+      fi
       echo "live mode is on. Gemma starts when the GPU is free: testmode.sh status" ;;
     off)
-      systemctl --user disable --now rs-gemma-alarm.timer rs-gemma-live.service
+      systemctl --user disable --now rs-gemma-alarm.timer rs-gemma-live.service 2>/dev/null || true
+      systemctl --user stop rs-gemma-alarm.service 2>/dev/null || true
+      rm -f "$units"/rs-gemma-{live.service,alarm.service,alarm.timer} "${ALARM_STATE:-$HOME/.local/state/rs-gemma-alarm}"
+      systemctl --user daemon-reload
       echo "live mode is off. Callers hear that the AI is not available." ;;
     *) echo "usage: testmode.sh live on|off" >&2; exit 2 ;;
   esac

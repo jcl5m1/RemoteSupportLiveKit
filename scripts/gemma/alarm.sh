@@ -36,10 +36,18 @@ for try in 1 2 3; do
   fi
   [ "$try" = 3 ] || sleep "${RETRY_SECONDS:-20}"
 done
+# golive.sh keeps this file while production uses Gemma.
+used=$(ssh -i "$KEY" -o BatchMode=yes -o ConnectTimeout=10 "$HOST" \
+  "[ -e '$(dirname "$(dirname "$SOCK")")/gemma.saved-env' ] && echo yes || echo no" 2>/dev/null) || used=unknown
+case $used in
+  yes) title="Alarm" effect="Callers hear that the AI is not available." ;;
+  no) title="TEST, no action necessary" effect="Production does not use Gemma, so this has no effect on callers." ;;
+  *) title="Alarm" effect="The check can not reach the production server, so the effect on callers is not known." ;;
+esac
 reason="state on gx10: $(cat "$MODE" 2>/dev/null || echo unknown)"
 echo "ALARM: no answer ($reason)" >&2
 if [ -z "$(find "$STATE" -mmin -360 2>/dev/null)" ]; then
-  send "Alarm: Gemma does not answer the production server ($reason). Callers hear that the AI is not available. Check: scripts/gemma/testmode.sh status. Guide: docs/14-gemma.md (#2634)." &&
+  send "$title: Gemma does not answer the production server ($reason). $effect Check: scripts/gemma/testmode.sh status. Guide: docs/14-gemma.md (#2634)." &&
     mkdir -p "$(dirname "$STATE")" && touch "$STATE"
 fi
 exit 1

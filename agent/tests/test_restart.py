@@ -7,14 +7,14 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from livekit import rtc
-from livekit.agents import llm
-
-from agent import feedback as fb
 from agent.main import _mode_at_start
 from agent.replay import RESUMED, build_context
 from agent.state import AgentMode, SessionState
 from agent.support_transcriber import SupportTranscriber
+from livekit import rtc
+from livekit.agents import llm
+
+from agent import feedback as fb
 
 
 def _row(role: str, text: str, **kw) -> dict:

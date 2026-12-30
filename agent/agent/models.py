@@ -90,14 +90,16 @@ def _is_private_host(host: str) -> bool:
     return address.is_private or address.is_loopback or address in TAILNET
 
 
-def _local_llm(spec: str, settings: AgentSettings, client) -> llm.LLM:
+def _local_llm(
+    spec: str, settings: AgentSettings, client, *, max_tokens=None, temperature=None
+) -> llm.LLM:
     from livekit.plugins import openai
 
     return openai.LLM(
         model=spec[len(PREFIX):],
         client=client,
-        max_completion_tokens=settings.llm_max_tokens,
-        temperature=settings.llm_temperature,
+        max_completion_tokens=max_tokens or settings.llm_max_tokens,
+        temperature=settings.llm_temperature if temperature is None else temperature,
         # Gemma 4: answer at once, without a thinking part.
         extra_body={"chat_template_kwargs": {"enable_thinking": False}},
     )
@@ -111,6 +113,7 @@ def make_agent_llm(
 ) -> GuardedLLM:
     """LLM of the support agent, with a spoken message while Gemma is down.
     A wrong setting also gives the message: the call must not be silent."""
+    from . import plan
     from .gemma import GuardedLLM
 
     options = {
@@ -135,7 +138,16 @@ def make_agent_llm(
             max_tokens=1,
         )
 
-    return GuardedLLM(_local_llm(spec, settings, client), probe=probe, **options)
+    planner = None
+    if settings.llm_plan:
+        planner = _local_llm(spec, settings, client, max_tokens=plan.MAX_TOKENS, temperature=0.0)
+    return GuardedLLM(
+        _local_llm(spec, settings, client),
+        probe=probe,
+        planner=planner,
+        plan_seconds=settings.llm_plan_seconds,
+        **options,
+    )
 
 
 def _local_tts_class():

@@ -7,11 +7,10 @@ import os
 from typing import Any
 
 import pytest
-from livekit import agents, rtc
-from livekit.agents import AgentSession, UserInputTranscribedEvent, llm
-
 from agent.main import SupportAgent, _wire_transcript_sources, start_options
 from agent.state import AgentMode, SessionState
+from livekit import agents, rtc
+from livekit.agents import AgentSession, UserInputTranscribedEvent, llm
 
 
 class _FakeSink:

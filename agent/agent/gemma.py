@@ -31,6 +31,7 @@ import httpx
 import openai as openai_sdk
 from livekit.agents import DEFAULT_API_CONNECT_OPTIONS, APIConnectOptions, llm
 
+from . import plan
 from .hints import with_rule
 
 logger = logging.getLogger("support-agent.gemma")
@@ -78,6 +79,7 @@ _WANTS_IT = re.compile(
     r"|can i|may i|shall i|should i)\b",
     re.IGNORECASE,
 )
+_KEEPS_PHONE = re.compile(r"\bstay on (the|this) (line|phone|call)( with me)?\W*$", re.IGNORECASE)
 _ASKS_PERSON = re.compile(
     r"\b(person|human|someone|somebody|operator|agent|support|connect|transfer|anyone|who)\b", re.IGNORECASE
 )
@@ -139,6 +141,8 @@ class ReplyFilter:
             )
             if not useful or "support person" in self._said:
                 return ""
+        if _KEEPS_PHONE.search(sentence):
+            return ""  # they need the phone for the emergency call
         if not self._wants_it and _NEEDLESS.search(sentence):
             return ""
         self._said += sentence
@@ -219,8 +223,12 @@ class GuardedLLM(llm.LLM):
         probe_seconds: float = 5.0,
         on_down: Callable[[str], None] | None = None,
         on_up: Callable[[], None] | None = None,
+        planner: llm.LLM | None = None,
+        plan_seconds: float = 1.2,
     ) -> None:
         super().__init__()
+        self._planner = planner
+        self._plan_seconds = plan_seconds
         self._inner = inner
         self._first = first_token_seconds
         self._gap = gap_seconds
@@ -320,6 +328,36 @@ class _GuardedStream(llm.LLMStream):
             llm.ChatChunk(id="guard", delta=llm.ChoiceDelta(role="assistant", content=text))
         )
 
+    async def _ask(self, ctx, model, seconds: float) -> str:
+        async def read() -> str:
+            text = ""
+            async with model.chat(
+                chat_ctx=ctx, conn_options=APIConnectOptions(max_retry=0, timeout=seconds)
+            ) as stream:
+                async for chunk in stream:
+                    if chunk.delta and chunk.delta.content:
+                        text += chunk.delta.content
+            return text
+
+        return await asyncio.wait_for(read(), timeout=seconds)
+
+    async def _plan(self, ctx: llm.ChatContext) -> str | None:
+        """The rule for this answer (agent/plan.py). None: use the patterns."""
+        request = plan.request(ctx) if self._guard._planner is not None else None
+        if request is None:
+            return None
+        try:
+            line = await self._ask(request, self._guard._planner, self._guard._plan_seconds)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("no plan for this answer: %s", type(exc).__name__)
+            return None
+        parsed = plan.parse(line)
+        if parsed is None:
+            logger.warning("the plan is not usable")
+            return None
+        logger.debug("plan code %s", parsed[0])
+        return plan.rule(parsed)
+
     async def _run(self) -> None:
         guard = self._guard
         if guard._inner is None:
@@ -331,8 +369,9 @@ class _GuardedStream(llm.LLMStream):
         sent = False
         words = reply_filter(self._chat_ctx)
         try:
+            ctx = newest_picture_only(self._chat_ctx)
             stream = guard._inner.chat(
-                chat_ctx=with_rule(newest_picture_only(self._chat_ctx)),
+                chat_ctx=with_rule(ctx, await self._plan(ctx)),
                 tools=self._tools,
                 conn_options=APIConnectOptions(max_retry=0, timeout=guard._first),
                 **self._extra,
