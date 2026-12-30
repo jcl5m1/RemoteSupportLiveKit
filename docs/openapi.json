@@ -461,8 +461,25 @@
           "support"
         ],
         "summary": "Waiting Callers",
-        "description": "The waiting list. The open page asks every few seconds, so this also tells\nthe server that an alert reaches the page. Auth: support user.",
+        "description": "The waiting list. The open page asks every few seconds. ``rings``: its sound\nis on, so an alert reaches the person also without web push. Auth: support user.",
         "operationId": "waiting_callers_v1_support_waiting_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "rings",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Rings"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -473,13 +490,18 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
+        }
       }
     },
     "/v1/support/duty": {
@@ -4879,6 +4901,8 @@
               "waiting",
               "nobody_on_duty",
               "not_reached",
+              "sending",
+              "unknown",
               "limit",
               "joined"
             ],
@@ -4900,7 +4924,7 @@
           "answer_seconds"
         ],
         "title": "SupportRequestResult",
-        "description": "What is true now. The caller hears exactly this.\n\n``alerted``: an alert went to ``people`` supporters now. ``waiting``: the last\nalert is not old enough for a new one. ``nobody_on_duty``: no alert.\n``not_reached``: supporters are on duty, but no alert could be sent.\n``limit``: too many alerts, so no new one. ``joined``: a supporter used the\none place in this call."
+        "description": "What is true now. The caller hears exactly this.\n\n``alerted``: an alert went to ``people`` supporters now. ``waiting``: the last\nalert is not old enough for a new one. ``nobody_on_duty``: no alert.\n``not_reached``: supporters are on duty, but no alert could be sent.\n``sending``: another request sends the alert at this moment. ``unknown``: a push\nservice did not answer in time, so the alert can have gone out or not.\n``limit``: too many alerts, so no new one. ``joined``: a supporter used the\none place in this call."
       },
       "TranscriptExportUrls": {
         "properties": {

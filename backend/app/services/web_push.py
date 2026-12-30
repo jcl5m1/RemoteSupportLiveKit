@@ -11,10 +11,12 @@ never log it.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 import time
 from functools import lru_cache
+from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -29,7 +31,13 @@ settings = get_settings()
 
 _HOSTS = frozenset({"fcm.googleapis.com", "web.push.apple.com"})
 _DOMAINS = (".push.services.mozilla.com", ".push.apple.com", ".notify.windows.com")
+# In all, not for each step: the caller waits for the result.
 TIMEOUT_SECONDS = 5.0
+
+# ``sent``: the push service took the alert. This does not say that the device showed
+# it: no push service tells that. ``gone``: the subscription does not exist any more.
+# ``unknown``: no answer in time.
+Result = Literal["sent", "gone", "refused", "unknown"]
 
 
 @lru_cache
@@ -61,11 +69,16 @@ def endpoint_allowed(endpoint: str) -> bool:
     try:
         url = urlsplit(endpoint)
         port = url.port
-    except ValueError:
+        # What the server really uses. It refuses more than urlsplit does.
+        same_host = httpx.URL(endpoint).host == url.hostname
+    except (ValueError, httpx.InvalidURL):
         return False
     host = url.hostname or ""
     return (
-        url.scheme == "https"
+        same_host
+        and endpoint.isascii()
+        and endpoint.isprintable()
+        and url.scheme == "https"
         and port in (None, 443)
         and url.username is None
         and url.password is None
@@ -73,14 +86,26 @@ def endpoint_allowed(endpoint: str) -> bool:
     )
 
 
-async def send(client: httpx.AsyncClient, endpoint: str) -> bool | None:
-    """True: the push service took the alert. None: the subscription is gone.
+async def send(client: httpx.AsyncClient, endpoint: str) -> Result:
+    """Send one alert. Never raises: one bad subscription must not stop the others."""
+    try:
+        async with asyncio.timeout(TIMEOUT_SECONDS):
+            return await _send(client, endpoint)
+    except (TimeoutError, httpx.TimeoutException):
+        logger.warning("web push: no answer in time")
+        return "unknown"
+    except (httpx.ConnectError, httpx.UnsupportedProtocol, httpx.InvalidURL) as exc:
+        logger.warning("web push failed: %s", type(exc).__name__)
+        return "refused"
+    except Exception as exc:  # noqa: BLE001 -- see above
+        logger.warning("web push failed: %s", type(exc).__name__)
+        return "unknown"
 
-    True does not say that the device showed it: no push service tells that.
-    """
+
+async def _send(client: httpx.AsyncClient, endpoint: str) -> Result:
     key = _private_key(settings.web_push_private_key)
     if key is None or not endpoint_allowed(endpoint):
-        return False
+        return "refused"
     url = urlsplit(endpoint)
     token = jwt.encode(
         {
@@ -91,24 +116,21 @@ async def send(client: httpx.AsyncClient, endpoint: str) -> bool | None:
         key,
         algorithm="ES256",
     )
-    try:
-        resp = await client.post(
-            endpoint,
-            headers={
-                "Authorization": f"vapid t={token}, k={public_key()}",
-                # A phone that is off for longer gets no old alert.
-                "TTL": str(settings.support_answer_seconds),
-                "Urgency": "high",  # also wakes a phone that sleeps
-            },
-        )
-    except httpx.HTTPError as exc:
-        logger.warning("web push failed: host=%s error=%s", url.hostname, type(exc).__name__)
-        return False
+    resp = await client.post(
+        endpoint,
+        headers={
+            "Authorization": f"vapid t={token}, k={public_key()}",
+            # A phone that is off for longer gets no old alert.
+            "TTL": str(settings.support_answer_seconds),
+            "Urgency": "high",  # also wakes a phone that sleeps
+        },
+    )
+    if resp.is_success:
+        return "sent"
     if resp.status_code in (404, 410):
-        return None
-    if not resp.is_success:
-        logger.warning("web push refused: host=%s status=%d", url.hostname, resp.status_code)
-    return resp.is_success
+        return "gone"
+    logger.warning("web push refused: host=%s status=%d", url.hostname, resp.status_code)
+    return "refused"
 
 
 def http_client() -> httpx.AsyncClient:

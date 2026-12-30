@@ -13,10 +13,13 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from sqlalchemy import delete, func, select, update
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+import app.db as db_module
+import app.routers.support as support_router
 from app.core.firebase_auth import AuthError, FirebaseTokenVerifier, SupportPrincipal
 from app.models import PushSubscription, Session, SessionParticipant, SupportDuty, SupportRequest
-from app.services import support_requests, web_push
+from app.services import rate_limit, support_requests, web_push
 
 from .test_join_guard import YES, _call, _code
 
@@ -68,16 +71,19 @@ def _as(name: str) -> dict[str, str]:
 
 
 async def _duty(client, name: str, on: bool = True, endpoint: str | None = None):
-    return await client.post(
+    """Switch the duty. The page stays open with its sound on."""
+    resp = await client.post(
         "/v1/support/duty", json={"on_duty": on, "push_endpoint": endpoint}, headers=_as(name)
     )
+    await client.get("/v1/support/waiting?rings=true", headers=_as(name))
+    return resp
 
 
 async def _close_page(db, name: str, ago: timedelta = timedelta(minutes=5)) -> None:
     await db.execute(
         update(SupportDuty)
         .where(SupportDuty.user_id == f"s:{name}")
-        .values(page_seen_at=datetime.now(UTC) - ago)
+        .values(page_seen_at=datetime.now(UTC) - ago, page_rings_at=datetime.now(UTC) - ago)
     )
     await db.commit()
 
@@ -185,7 +191,8 @@ async def test_old_duty_and_lost_permission_do_not_count(db, client, push, monke
     assert (await _ask(client, call)).json()["state"] == "nobody_on_duty"
 
 
-async def test_limit_for_a_call(db, client, push):
+async def test_limit_for_a_call(db, client, push, monkeypatch):
+    monkeypatch.setattr(support_requests.settings, "support_alerts_per_address", 9)
     await _duty(client, "dana", endpoint=PUSH + "dana")
     call = await _call(client)
     assert (await _ask(client, call)).json()["state"] == "alerted"
@@ -324,6 +331,10 @@ async def test_list_is_for_supporters_only(app, client, push):
         "https://fcm.googleapis.com:bad/x",
         "https://metadata.google.internal/x",
         "file:///etc/passwd",
+        "https://fcm.googleapis.com/\x01",
+        "https://fcm.googleapis.com/\x7f",
+        "https://fcm.googleapis.com/\u2100",
+        "https://\u2100.push.apple.com/x",
         "",
     ],
 )
@@ -421,3 +432,135 @@ async def test_the_log_has_no_push_address(client, push, caplog):
     assert "secret-address" not in caplog.text
 
 
+
+
+async def test_one_bad_address_does_not_stop_the_others(db, client, push):
+    """Review 4: an address that httpx refuses, stored before the check was strict."""
+    await _duty(client, "dana", endpoint=PUSH + "dana")
+    await _duty(client, "mal", endpoint=PUSH + "mal")
+    for name in ("dana", "mal"):
+        await _close_page(db, name)
+    await db.execute(
+        update(PushSubscription)
+        .where(PushSubscription.user_id == "s:mal")
+        .values(endpoint="https://fcm.googleapis.com/\x01")
+    )
+    await db.commit()
+    resp = await _ask(client, await _call(client))
+    assert (resp.status_code, resp.json()["state"], resp.json()["people"]) == (200, "alerted", 1)
+
+
+async def test_an_error_nobody_expected_is_unknown(db, client, push, monkeypatch):
+    async def broken(*args):
+        raise RuntimeError
+
+    monkeypatch.setattr(web_push, "_send", broken)
+    await _duty(client, "dana", endpoint=PUSH + "dana")
+    await _close_page(db, "dana")
+    assert (await _ask(client, await _call(client))).json()["state"] == "unknown"
+
+
+async def test_while_the_push_is_on_its_way(db, client, push, monkeypatch):
+    """Review 5: no "not reached" before the push service answered."""
+    gate, send = asyncio.Event(), web_push.send
+
+    async def slow(http, endpoint):
+        await gate.wait()
+        return await send(http, endpoint)
+
+    monkeypatch.setattr(web_push, "send", slow)
+    await _duty(client, "dana", endpoint=PUSH + "dana")
+    await _close_page(db, "dana")
+    call = await _call(client)
+    first = asyncio.create_task(_ask(client, call))
+    await asyncio.sleep(0.5)
+    assert (await _ask(client, call, voice=True)).json()["state"] == "sending"
+    gate.set()
+    assert (await first).json()["state"] == "alerted"
+
+
+async def test_the_backend_stopped_while_it_sent(db, client, push, monkeypatch):
+    async def stop(ids):
+        raise asyncio.CancelledError
+
+    await _duty(client, "dana", endpoint=PUSH + "dana")
+    call = await _call(client)
+    with monkeypatch.context() as m:
+        m.setattr(support_requests, "push_to", stop)
+        with pytest.raises(asyncio.CancelledError):
+            await support_requests.ask(uuid.UUID(call["session_id"]))
+    await _age_alert(db, call["session_id"], by=timedelta(seconds=11))
+    assert (await _ask(client, call)).json()["state"] == "unknown"
+
+
+async def test_a_slow_push_service(db, client, push, monkeypatch):
+    """Review 6: one limit for the whole request, and then no claim."""
+
+    async def drip(request):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(web_push, "TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(
+        web_push, "http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(drip))
+    )
+    await _duty(client, "dana", endpoint=PUSH + "dana")
+    await _close_page(db, "dana")
+    call = await _call(client)
+    started = asyncio.get_running_loop().time()
+    assert (await _ask(client, call)).json()["state"] == "unknown"
+    assert asyncio.get_running_loop().time() - started < 2
+
+
+async def test_an_alert_that_reached_nobody_does_not_count(db, client, push):
+    """Review 10."""
+    await _duty(client, "dana", endpoint=PUSH + "dana")
+    await _close_page(db, "dana")
+    push.status = {PUSH + "dana": 500}
+    call = await _call(client)
+    for _ in range(4):
+        assert (await _ask(client, call)).json()["state"] == "not_reached"
+        await _age_alert(db, call["session_id"])
+    push.status = {}
+    assert (await _ask(client, call)).json()["state"] == "alerted"
+
+
+async def test_a_silent_page_is_no_alert(db, client, push):
+    """Review 9: after a reload, the browser permits no sound before a click."""
+    await _duty(client, "dana")
+    await _close_page(db, "dana")
+    await client.get("/v1/support/waiting", headers=_as("dana"))
+    call = await _call(client)
+    assert (await _ask(client, call)).json()["state"] == "not_reached"
+    await _age_alert(db, call["session_id"])
+    await client.get("/v1/support/waiting?rings=true", headers=_as("dana"))
+    assert (await _ask(client, call)).json()["state"] == "alerted"
+
+
+async def test_one_address_uses_a_small_part_of_all():
+    fields = type(support_requests.settings).model_fields
+    part = fields["support_alerts_per_address"].default / fields["support_alerts_total"].default
+    assert part <= 0.1
+
+
+@pytest.mark.parametrize(("calls", "each"), [(2, 10), (20, 1)])
+async def test_the_connection_pool_stays_free(client, push, monkeypatch, calls, each):
+    """Review 1: with the pool of production, 5 + 10 connections."""
+    await _duty(client, "dana", endpoint=PUSH + "dana")
+    asked = [await _call(client) for _ in range(calls)]
+    engine = create_async_engine(db_module.engine.url, pool_timeout=3)
+    real = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+    for module in (support_requests, rate_limit, support_router):
+        monkeypatch.setattr(module, "AsyncSessionLocal", real)
+
+    async def bystander() -> float:
+        await asyncio.sleep(0.2)
+        started = asyncio.get_running_loop().time()
+        await rate_limit.check_rate_limit(key="other", limit=9, window_seconds=60)
+        return asyncio.get_running_loop().time() - started
+
+    *answers, waited = await asyncio.gather(
+        *(_ask(client, c) for c in asked for _ in range(each)), bystander()
+    )
+    await engine.dispose()
+    assert {a.status_code for a in answers} == {200}
+    assert waited < 2

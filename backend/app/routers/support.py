@@ -92,11 +92,13 @@ async def request_support(
 
 
 @support_router.get("/waiting", response_model=schemas.WaitingList)
-async def waiting_callers(support: SupportTokenPayload = Depends(require_support_user)):
-    """The waiting list. The open page asks every few seconds, so this also tells
-    the server that an alert reaches the page. Auth: support user."""
+async def waiting_callers(
+    rings: bool = False, support: SupportTokenPayload = Depends(require_support_user)
+):
+    """The waiting list. The open page asks every few seconds. ``rings``: its sound
+    is on, so an alert reaches the person also without web push. Auth: support user."""
     async with AsyncSessionLocal() as db:
-        on_duty = await support_requests.page_seen(db, support.user_id)
+        on_duty = await support_requests.page_seen(db, support.user_id, rings)
         callers = await support_requests.waiting(db)
         await db.commit()
     return schemas.WaitingList(
@@ -126,4 +128,5 @@ async def push_test(support: SupportTokenPayload = Depends(require_support_user)
         key=f"push-test:{support.user_id}", limit=5, window_seconds=60
     ):
         _error("rate_limit", "Too many tests. Wait a minute.", status.HTTP_429_TOO_MANY_REQUESTS)
-    return schemas.PushTestResult(sent=len(await support_requests.push_to([support.user_id])))
+    results = await support_requests.push_to([support.user_id])
+    return schemas.PushTestResult(sent=sum(result == "sent" for _, result in results))

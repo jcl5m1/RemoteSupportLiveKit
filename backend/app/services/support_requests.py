@@ -2,7 +2,7 @@
 
 The caller hears the result, so each state must be true. A supporter counts as
 alerted if a push service took the alert for one of the person's browsers, or if
-the person has the page of waiting callers open, which rings by itself.
+the person has the page of waiting callers open with its sound on.
 
 An alert holds no data about the caller. Only a signed-in supporter sees the list.
 """
@@ -33,7 +33,7 @@ from ..models import (
 from ..schemas import SupportRequestResult, WaitingCaller
 from . import consent, web_push
 from .join_guard import address_key
-from .rate_limit import check_rate_limit
+from .rate_limit import check_rate_limit, give_back
 
 logger = logging.getLogger("remote-support-backend")
 settings = get_settings()
@@ -41,6 +41,8 @@ settings = get_settings()
 # The open page asks every 5 s, but a browser slows a hidden page down to one
 # request in a minute.
 PAGE_OPEN = timedelta(seconds=75)
+# Longer than web_push.TIMEOUT_SECONDS and the database work after it.
+SENDING = timedelta(seconds=10)
 # A supporter who did not open the page for this long gets no alerts, for example
 # after the person left the company.
 DUTY_VALID = timedelta(days=14)
@@ -52,7 +54,7 @@ class CallNotActive(Exception):
 
 
 async def _on_duty(db: AsyncSession, now: datetime) -> dict[str, bool]:
-    """Supporters on duty: user id, and if the page is open."""
+    """Supporters on duty: user id, and if an open page of the person rings."""
     rows = await db.execute(
         select(SupportDuty).where(
             SupportDuty.on_duty.is_(True), SupportDuty.page_seen_at > now - DUTY_VALID
@@ -60,7 +62,7 @@ async def _on_duty(db: AsyncSession, now: datetime) -> dict[str, bool]:
     )
     allowed = get_support_verifier().email_allowed
     return {
-        d.user_id: d.page_seen_at is not None and d.page_seen_at > now - PAGE_OPEN
+        d.user_id: d.page_rings_at is not None and d.page_rings_at > now - PAGE_OPEN
         for d in rows.scalars()
         if allowed(d.email)
     }
@@ -76,37 +78,44 @@ async def _endpoints(user_ids: list[str]) -> list[tuple[str, str]]:
         return [(user_id, endpoint) for user_id, endpoint in rows]
 
 
-async def push_to(user_ids: list[str]) -> list[str]:
-    """Send one alert to each browser of these supporters. Returns the user id for
-    each browser whose push service took it."""
+async def push_to(user_ids: list[str]) -> list[tuple[str, web_push.Result]]:
+    """Send one alert to each browser of these supporters. Returns the supporter and
+    the result for each browser. Holds no database connection while it sends."""
     targets = await _endpoints(user_ids)
     async with web_push.http_client() as client:
         results = await asyncio.gather(*(web_push.send(client, e) for _, e in targets))
-    gone = [e for (_, e), ok in zip(targets, results, strict=True) if ok is None]
+    gone = [e for (_, e), result in zip(targets, results, strict=True) if result == "gone"]
     if gone:
         async with AsyncSessionLocal() as db:
             await db.execute(delete(PushSubscription).where(PushSubscription.endpoint.in_(gone)))
             await db.commit()
-    return [user for (user, _), ok in zip(targets, results, strict=True) if ok]
+    return [(user, result) for (user, _), result in zip(targets, results, strict=True)]
 
 
-async def _under_limits(db: AsyncSession, session_id: uuid.UUID) -> bool:
-    """The hourly limits. The address comes from the caller's consent: a request by
-    voice comes from the agent."""
+async def _address_key(db: AsyncSession, session_id: uuid.UUID) -> str:
+    """The address comes from the caller's consent: a request by voice comes from
+    the agent."""
     ip = await db.execute(
         select(ConsentEvent.ip_address)
         .where(ConsentEvent.session_id == session_id, ConsentEvent.role == consent.CALLER)
         .order_by(ConsentEvent.id.desc())
         .limit(1)
     )
-    address = address_key(str(ip.scalar_one_or_none()))
-    # The address first: one address must not use up the limit of all.
+    return f"support-alert:address:{address_key(str(ip.scalar_one_or_none()))}"
+
+
+_ALL_KEY = "support-alert:all"
+_HOUR = 3600
+
+
+async def _under_limits(db: AsyncSession, address: str) -> bool:
+    """The hourly limits. On the connection of the caller of this function, which
+    holds the lock on the call: a second connection can empty the pool. The address
+    first: one address must not use up the limit of all."""
     return await check_rate_limit(
-        key=f"support-alert:address:{address}",
-        limit=settings.support_alerts_per_address,
-        window_seconds=3600,
+        key=address, limit=settings.support_alerts_per_address, window_seconds=_HOUR, db=db
     ) and await check_rate_limit(
-        key="support-alert:all", limit=settings.support_alerts_total, window_seconds=3600
+        key=_ALL_KEY, limit=settings.support_alerts_total, window_seconds=_HOUR, db=db
     )
 
 
@@ -137,34 +146,47 @@ async def ask(session_id: uuid.UUID) -> SupportRequestResult:
         last = request.alerted_at
         if last is not None and now - last < timedelta(seconds=settings.support_answer_seconds):
             people = request.alerted_people
+            if people is None:
+                # The backend can also have stopped while it sent the alert.
+                return _result("sending" if now - last < SENDING else "unknown")
             return _result("waiting" if people else "not_reached", people)
         supporters = await _on_duty(db, now)
         if not supporters:
             await db.commit()  # the caller is on the list
             return _result("nobody_on_duty")
+        address = await _address_key(db, session_id)
         if request.alerts >= settings.support_alerts_per_call or not await _under_limits(
-            db, session_id
+            db, address
         ):
             await db.commit()
             logger.warning("support request over the limit: session=%s", session_id)
             return _result("limit")
         request.alerted_at = now
         request.alerts += 1
-        # Until the push services answered, only the open pages are sure.
-        request.alerted_people = sum(supporters.values())
+        request.alerted_people = None  # until the push services answered
         await db.commit()
 
-    pushed = await push_to(list(supporters))
-    people = len({u for u, page_open in supporters.items() if page_open} | set(pushed))
+    results = await push_to(list(supporters))
+    alerted = {u for u, rings in supporters.items() if rings}
+    alerted |= {u for u, result in results if result == "sent"}
+    unknown = not alerted and any(result == "unknown" for _, result in results)
     async with AsyncSessionLocal() as db:
-        row = await db.get(SupportRequest, session_id)
+        row = await db.get(SupportRequest, session_id, with_for_update=True)
         if row is not None:
-            row.alerted_people = people
+            row.alerted_people = None if unknown else len(alerted)
+            if not alerted and not unknown:
+                # Nobody was disturbed: this does not count for the limits.
+                row.alerts -= 1
+                await give_back(db, key=address, window_seconds=_HOUR)
+                await give_back(db, key=_ALL_KEY, window_seconds=_HOUR)
             await db.commit()
     logger.info(
-        "support request: session=%s on_duty=%d alerted=%d", session_id, len(supporters), people
+        "support request: session=%s on_duty=%d alerted=%d unknown=%s",
+        session_id, len(supporters), len(alerted), unknown,
     )
-    return _result("alerted" if people else "not_reached", people)
+    if unknown:
+        return _result("unknown")
+    return _result("alerted" if alerted else "not_reached", len(alerted))
 
 
 async def waiting(db: AsyncSession) -> list[WaitingCaller]:
@@ -234,10 +256,12 @@ async def set_duty(user_id: str, email: str, on_duty: bool, endpoint: str | None
         await db.commit()
 
 
-async def page_seen(db: AsyncSession, user_id: str) -> bool:
+async def page_seen(db: AsyncSession, user_id: str, rings: bool) -> bool:
     """The page of this supporter is open. Returns if the person is on duty."""
     duty = await db.get(SupportDuty, user_id)
     if duty is None or not duty.on_duty:
         return False
     duty.page_seen_at = datetime.now(UTC)
+    if rings:
+        duty.page_rings_at = duty.page_seen_at
     return True

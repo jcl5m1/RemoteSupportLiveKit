@@ -476,8 +476,10 @@ class SupportDuty(Base):
     email: Mapped[str] = mapped_column(Text, nullable=False)
     on_duty: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    # Last request of the open page. It rings by itself, also without web push.
+    # Last request of the open page.
     page_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The same, while its sound is on: this page rings by itself, without web push.
+    page_rings_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class PushSubscription(Base):
@@ -508,10 +510,10 @@ class SupportRequest(Base):
     )
     requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     # The last time that supporters were alerted, how often, and how many people
-    # the last alert reached.
+    # the last alert reached (None: not known, or not known yet).
     alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     alerts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    alerted_people: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    alerted_people: Mapped[int | None] = mapped_column(Integer)
 
 
 class CallEvent(Base):

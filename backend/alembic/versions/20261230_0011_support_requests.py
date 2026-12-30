@@ -23,6 +23,7 @@ def upgrade() -> None:
         sa.Column("on_duty", sa.Boolean(), nullable=False),
         sa.Column("changed_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("page_seen_at", sa.DateTime(timezone=True)),
+        sa.Column("page_rings_at", sa.DateTime(timezone=True)),
     )
     op.create_table(
         "push_subscriptions",
@@ -50,7 +51,7 @@ def upgrade() -> None:
         sa.Column("requested_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("alerted_at", sa.DateTime(timezone=True)),
         sa.Column("alerts", sa.Integer(), nullable=False),
-        sa.Column("alerted_people", sa.Integer(), nullable=False),
+        sa.Column("alerted_people", sa.Integer()),
     )
 
 

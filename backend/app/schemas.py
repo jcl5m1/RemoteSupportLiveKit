@@ -474,11 +474,22 @@ class SupportRequestResult(BaseModel):
     ``alerted``: an alert went to ``people`` supporters now. ``waiting``: the last
     alert is not old enough for a new one. ``nobody_on_duty``: no alert.
     ``not_reached``: supporters are on duty, but no alert could be sent.
+    ``sending``: another request sends the alert at this moment. ``unknown``: a push
+    service did not answer in time, so the alert can have gone out or not.
     ``limit``: too many alerts, so no new one. ``joined``: a supporter used the
     one place in this call.
     """
 
-    state: Literal["alerted", "waiting", "nobody_on_duty", "not_reached", "limit", "joined"]
+    state: Literal[
+        "alerted",
+        "waiting",
+        "nobody_on_duty",
+        "not_reached",
+        "sending",
+        "unknown",
+        "limit",
+        "joined",
+    ]
     people: int = 0
     # Until the caller hears that nobody answered.
     answer_seconds: int

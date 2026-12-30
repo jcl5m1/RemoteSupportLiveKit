@@ -66,7 +66,7 @@ class Settings(BaseSettings):
     support_answer_seconds: int = 120
     # Limits of the alerts: one call; then in one hour from one address and in all.
     support_alerts_per_call: int = 3
-    support_alerts_per_address: int = 6
+    support_alerts_per_address: int = 3
     support_alerts_total: int = 30
     # Private VAPID key for web push. Empty: alerts only ring in the open page.
     # To make one, see .env.example.
