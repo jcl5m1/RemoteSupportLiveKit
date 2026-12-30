@@ -98,10 +98,12 @@ The answer to that question (`answer_to_question`, #2751):
 | a clear no: "No", "Don't hang up" | "The call goes on." |
 | not clear: "Yes, I know him", "What?" | the question again, at most 3 times |
 | noise, or the question itself from the speaker of the phone | the question stays open |
-| a request next to other words: "He scares me, hang up" | the question again; the second time the call ends |
+| "hang up" or "end the call" next to other words: "He scares me, hang up" | a normal turn for the AI; if the AI does not answer, the question one more time |
 | all other words: "There is a fire", "Yes, 911", another language | the question stops, and the words are a normal turn for the AI |
 
-An answer must consist only of phrases about the question. So there is no list of
+**Only words that say nothing except "end the call" can end the call**, also before the
+question. A sentence with other words never does, however many times it comes. An answer
+must consist only of phrases about the question. So there is no list of
 emergencies, and a sentence that no rule knows goes to the AI. The question plays without
 interruption, and the SDK drops a turn in that time, so these words stop it at once. This
 is also true for "Ending the call." after a yes: "Yes ... there is a fire" does not end
