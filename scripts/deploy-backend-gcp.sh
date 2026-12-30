@@ -87,7 +87,13 @@ gscp() {
 # settings on the VM, callers would only hear that the AI is not available.
 if [ "$COMPONENT" = agent ] && [ -f "$ROOT/agent/agent/gemma.py" ]; then
   # shellcheck disable=SC2016  # the VM expands this
-  if ! gssh 'sudo grep -q "^LLM_MODEL=local:" "$(dirname "$(sudo find /home /root -maxdepth 3 -name docker-compose.prod.yml -path "*remote-support*" | head -1)")/agent.env"'; then
+  found=0
+  gssh 'sudo grep -q "^LLM_MODEL=local:" "$(dirname "$(sudo find /home /root -maxdepth 3 -name docker-compose.prod.yml -path "*remote-support*" | head -1)")/agent.env"' || found=$?
+  if [ "$found" -gt 1 ]; then  # 1: no such line. More: ssh or grep did not work.
+    echo "STOPPED: nothing was changed. agent.env on the VM could not be read (exit $found). Try again." >&2
+    exit 1
+  fi
+  if [ "$found" = 1 ]; then
     cat >&2 <<'MSG'
 REFUSED: nothing was changed.
 This code uses our own Gemma, but agent.env on the VM has no "LLM_MODEL=local:" line.
