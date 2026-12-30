@@ -46,12 +46,14 @@ from .support_transcriber import SupportTranscriber
 from .transcript_sink import TranscriptSink
 from .vision_input import NO_CAMERA_NOTE, VISION_NOTE, CallerCamera
 from .voice_upload import VoiceUploader
+from .warmup import warm_up
 
 logger = logging.getLogger("support-agent")
 
 # The default prod load threshold (0.7) measures whole-system CPU and sheds
 # jobs on shared hosts; keep accepting jobs unless the box is truly saturated.
 server = agents.AgentServer(
+    setup_fnc=warm_up,
     load_threshold=float(os.environ.get("AGENT_LOAD_THRESHOLD", "0.95")),
     # Local health page of the worker. 0: a free port, for a second worker on a host.
     port=int(os.environ.get("AGENT_STATUS_PORT", "8081")),
@@ -407,9 +409,13 @@ async def _run_session(
 
 def _say_ai_is_back(session: AgentSession, state: SessionState) -> None:
     """The caller heard that the AI is not available; correct that."""
-    if not state.ai_enabled or state.mode is AgentMode.WRAP_UP:
+    if not state.ai_enabled or state.mode is AgentMode.WRAP_UP or not session.llm.available:
         return
     try:
+        feedback = getattr(session.current_agent, "feedback", None)
+        if feedback is not None and feedback.active:  # not into the caller's spoken feedback
+            asyncio.get_running_loop().call_later(1.0, _say_ai_is_back, session, state)
+            return
         assisted = state.mode is AgentMode.ASSISTED
         session.say(gemma.BACK_ASSISTED if assisted else gemma.BACK)
     except RuntimeError:  # the session is closed

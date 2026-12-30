@@ -119,8 +119,11 @@ _ALL_CLEAR = _p(
     r"\bno (fire|smoke|gas|danger)\b|\b(fire|smoke|gas) is (out|gone|off)\b",
     r"\b(false alarm|(everything|all|it) is (fine|okay|ok|good|safe)( now)?|(they|firefighters|police|ambulance) (are|is) here)\b",
 )
+# A question about what to do. "What time is it?" is none.
 _FOLLOWS = _p(
-    r"\?", r"\b(what|how|where|who|should i|shall i|do i|can i|must i|now what|and now|help|hello)\b",
+    r"\bwhat (now|next|else|to do|do i do|do we do|can i do|can we do|should|shall|must)\b",
+    r"\b(now what|and now|help)\b|\b(should|shall|must) (i|we)\b|^\W*hello\W*$",
+    r"\b(can|may|do|how do|how can) (i|we) (have to|need to|go|get out|open|stay|leave|call|stop|use|pour|touch|put)\b",
 )
 
 _GAS = _p(
