@@ -750,12 +750,90 @@ DANGER = [
     "He told me, hang up, he has a knife", "He scares me, hang up.", "Yes, hang up, he wants money.",
     "He is a scammer, disconnect him", "I am scared, please end this call", "Cut the line, it burns!",
     "There are 2 men here, hang up", "Hang up, he is a scammer!", "Fire! Hang up!",
+    "Help! There is blood, hang up!", "Help, my chest hurts, hang up", "Help! Hang up! 911!",
+    "Hang up! Помогите!", "Hang up, there is a fire", "Help him, hang up",
+    "I'm scared of the fire, hang up", "Help! Don't hang up!", "If he is a scammer, hang up",
+    "Stop it! The cable burns, disconnect it!", "Help, get rid of him!",
 ]
+# A frightened caller with a supporter without sign-in: these words change nothing.
+FEAR = [
+    "He scares me, hang up.", "I am scared, please end this call", "Hang up, he is a scammer!",
+    "Help! Hang up!", "Help me hang up please", "Hang up, quick!", "Oh my God, hang up!",
+    "Goodbye, hang up.", "Stop it! Hang up!", "He’s scaring me! End the call!",
+    "Hang up! Hang up! They are scammers! Help!", "Help! I don't know him, hang up!",
+]
+SIGNED_IN = _person("support-abc", "Kim", "true")
+
+
+@pytest.mark.parametrize("words", FEAR)
+@pytest.mark.parametrize("asked", [True, False])
+async def test_a_frightened_caller_ends_the_call(words, asked):
+    async with _Call(UNVERIFIED) as call:
+        await call.settle()
+        call.notice._answers = lambda text: False
+        if asked:
+            await call.hear("Disconnect.")
+        await call.hear(words)
+        assert len(call.requests) == 1
+
+
+@pytest.mark.parametrize("words", ["Help! Hang up!", *FEAR[:3]])
+@pytest.mark.parametrize("people", [(), (SIGNED_IN,)])
+async def test_the_words_of_fear_change_nothing_without_an_unverified_supporter(words, people):
+    async with _Call(*people) as call:
+        await call.settle()
+        for _ in range(4):
+            await call.hear(words)
+            assert call.requests == []
+
+
+@pytest.mark.parametrize("words", ["Help!", "He scares me.", "Stop it!", "Quick, he is a scammer!"])
+async def test_the_words_of_fear_alone_are_no_request(words):
+    async with _Call(UNVERIFIED) as call:
+        await call.settle()
+        for _ in range(3):
+            await call.hear(words)
+        assert call.requests == [] and "Ending the call." not in call.said
+
+
+@pytest.mark.parametrize("words", ["Hang up! 911!", "End the call 911", "Yes, 2", "Okay, 5.", "Hang up! Помогите!", "Yes, 火事"])
+@pytest.mark.parametrize("asked", [True, False])
+async def test_digits_and_other_letters_never_end_the_call(words, asked):
+    async with _Call() as call:
+        if asked:
+            await call.hear("Disconnect.")
+        await call.hear(words)
+        assert call.requests == []
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["Do you want to end the call? Yes.", "Do you want to end the call? Yes, please.",
+     "You want to end the call, yes", "Do you want to end the call? So yes."],
+)
+async def test_our_question_with_a_yes_asks_again(words):
+    """Possibly only the echo: speech-to-text lost the "say"."""
+    async with _Call() as call:
+        await call.hear("Disconnect.")
+        await call.hear(words)
+        assert call.requests == [] and call.said == [CONFIRM_TEXT] * 2
+        await call.hear("Yes.")
+        assert len(call.requests) == 1
+
+
+async def test_our_question_with_a_yes_and_a_danger_is_for_the_ai():
+    async with _Call() as call:
+        await call.hear("Disconnect.")
+        await call.hear("Do you want to end the call? Yes, there is a fire.")
+        assert call.requests == [] and call.said == [CONFIRM_TEXT]
+        assert not call.notice.claims("There is a fire.")
 
 
 @pytest.mark.parametrize("answers", [True, False])
-@pytest.mark.parametrize("people", [(), (UNVERIFIED,)])
-@pytest.mark.parametrize("words", DANGER)
+@pytest.mark.parametrize(
+    ("words", "people"),
+    [(w, ()) for w in DANGER] + [(w, (UNVERIFIED,)) for w in DANGER if w not in FEAR],
+)
 async def test_a_sentence_with_other_words_never_ends_the_call(words, people, answers):
     """However many times it comes, and whoever answers it."""
     async with _Call(*people) as call:
@@ -771,7 +849,7 @@ async def test_a_sentence_with_other_words_never_ends_the_call(words, people, an
             assert call.requests == []
 
 
-@pytest.mark.parametrize("words", ["He scares me, hang up.", "There are 2 men here, hang up"])
+@pytest.mark.parametrize("words", ["He told me he is ill, hang up.", "There are 2 men here, hang up"])
 async def test_hang_up_with_other_words_during_the_question(words):
     async with _Call(UNVERIFIED) as call:
         await call.settle()

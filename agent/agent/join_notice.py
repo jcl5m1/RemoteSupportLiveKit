@@ -250,8 +250,40 @@ _DIRECT = re.compile(rf"\b{_STRONG}\b")
 MAX_ANSWER_WORDS = 25
 
 
-def _only_end(words: str) -> bool:
-    return len(words.split()) <= MAX_ANSWER_WORDS and _ONLY_END.fullmatch(words) is not None
+# The words of a frightened caller. Next to a direct "hang up", they change nothing, but
+# only with a supporter without sign-in. A short closed list: "fire", "blood" or an
+# illness are never in it, because these words are for the AI.
+_HE_IS = r"(?:(?:he|she|it|this|that)(?:'s| is)|they(?:'re| are))"
+_FEAR = re.compile(
+    r"\b(?:(?:please )?help(?: me)?(?: please)?|quick(?:ly)?|hurry(?: up)?"
+    r"|oh my god|oh god|for god's sake|stop it|good ?bye|bye(?: bye)?"
+    rf"|(?:he|she|they) (?:scares?|frightens?) me|{_HE_IS} (?:scaring|frightening) me"
+    r"|(?:i'm|i am) (?:(?:so|very|really) )?(?:scared|afraid|frightened)(?: of (?:him|her|them))?"
+    rf"|{_HE_IS} (?:a )?(?:scam|scammers?))\b",
+    re.IGNORECASE,
+)
+# Our question from the speaker of the phone. Without "say", the "yes" is possibly ours.
+_QUESTION_CUT = re.compile(r"(?:do )?you want to end the call (?!say yes\b)(.+)")
+
+
+def _has_other_signs(text: str) -> bool:
+    """Digits, or letters that are not ASCII: ``_words`` does not keep them."""
+    return any(ch.isdigit() or (ch.isalpha() and not ch.isascii()) for ch in text)
+
+
+def _only_end(text: str) -> bool:
+    words = _words(text)
+    return (
+        not _has_other_signs(text)
+        and len(words.split()) <= MAX_ANSWER_WORDS
+        and _ONLY_END.fullmatch(words) is not None
+    )
+
+
+def _without_fear(text: str) -> str:
+    """ "Help! Hang up!" is "Hang up!". With other words, the text stays as it is."""
+    rest = _FEAR.sub(" ", text.replace("\u2019", "'"))
+    return rest if _DIRECT.search(_words(rest)) and _only_end(rest) else text
 
 
 def _own_words_removed(words: str) -> str:
@@ -299,17 +331,14 @@ def _without_own_text(text: str, spoken: Iterable[str]) -> str:
 
 def answer_to_question(text: str, clear: EndRequest) -> Answer:
     """``clear`` is the ``end_request`` of the text."""
-    words = _words(text)
-    if any(ch.isdigit() for ch in text):  # "911"
+    if _has_other_signs(text):  # "911", another language
         return Answer.OTHER
-    if not words:  # also a language with other letters
-        return Answer.OTHER if any(ch.isalpha() for ch in text) else Answer.NONE
+    words = _words(text)
     words = _own_words_removed(words)
     if not words or _IS_NOISE.fullmatch(words):
         return Answer.NONE
-    foreign = any(ch.isalpha() and not ch.isascii() for ch in text)
     short = len(words.split()) <= MAX_ANSWER_WORDS
-    about = short and not foreign and _IS_ANSWER.fullmatch(words) is not None
+    about = short and _IS_ANSWER.fullmatch(words) is not None
     if (yes := _STARTS_YES.match(words)) is not None:
         if _HAS_NEGATED_END.search(words):
             return Answer.UNCLEAR if about else Answer.OTHER
@@ -596,9 +625,11 @@ class JoinNotice:
     def _request(self, text: str) -> EndRequest:
         """Outside the question. Only words that say nothing else end the call. If the
         AI answers the words, it gets each text without a direct "hang up"."""
+        if self._unverified_here():
+            text = _without_fear(text)
         request = end_request(text)
         words = _words(text)
-        if request is not EndRequest.NO and _only_end(words):
+        if request is not EndRequest.NO and _only_end(text):
             return request
         if request is not EndRequest.NO and _DIRECT.search(words):
             return EndRequest.ASK
@@ -632,7 +663,8 @@ class JoinNotice:
             and any(_is_part(_words(text), own) for own in spoken if own != CONFIRM_TEXT)
         ):
             return  # only the echo of our text
-        text = more
+        question = _QUESTION_CUT.fullmatch(_words(text))
+        text = _without_fear(more) if self._unverified_here() else more
         words = _words(text)
         clear = end_request(text)
         request = self._request(text)
@@ -640,6 +672,8 @@ class JoinNotice:
         # The text after an answer still plays: "Yes ... there is a fire", in two parts.
         if confirming or self._answer_tasks:
             answer = answer_to_question(text, clear)
+            if question and answer_to_question(question[1], EndRequest.NO) is Answer.YES:
+                answer = Answer.UNCLEAR  # "Do you want to end the call? Yes."
             if words and now - at < 4 and not _own_words_removed(f"{before} {words}"):
                 answer = Answer.NONE  # "Do you want to end the call? Say", "yes"
             if (

@@ -97,12 +97,17 @@ The answer to that question (`answer_to_question`, #2751):
 | a clear yes: "Yes", "Yes, I don't know him" | the call ends |
 | a clear no: "No", "Don't hang up" | "The call goes on." |
 | not clear: "Yes, I know him", "What?" | the question again, at most 3 times |
+| the question and a "yes" in one text (possibly only the speaker of the phone) | the question again |
 | noise, or the question itself from the speaker of the phone | the question stays open |
-| "hang up" or "end the call" next to other words: "He scares me, hang up" | a normal turn for the AI; if the AI does not answer, the question one more time |
+| "hang up" or "end the call" next to other words: "My lamp is red, hang up" | a normal turn for the AI; if the AI does not answer, the question one more time |
 | all other words: "There is a fire", "Yes, 911", another language | the question stops, and the words are a normal turn for the AI |
 
 **Only words that say nothing except "end the call" can end the call**, also before the
-question. A sentence with other words never does, however many times it comes. An answer
+question. A sentence with other words never does, however many times it comes. A digit or a
+letter that is not ASCII counts as other words. One exception: while a supporter without
+sign-in is in the call, a short fixed list of words of fear next to a direct "hang up" or
+"end the call" changes nothing (`_FEAR`: "Help! Hang up!", "He scares me, hang up"). Never
+add fire, blood, numbers or medical words to this list. An answer
 must consist only of phrases about the question. So there is no list of
 emergencies, and a sentence that no rule knows goes to the AI. The question plays without
 interruption, and the SDK drops a turn in that time, so these words stop it at once. This
