@@ -13,9 +13,10 @@ import logging
 from collections.abc import Callable
 
 from livekit import rtc
-from livekit.agents import llm, stt
+from livekit.agents import stt
 
 from .models import make_stt
+from .replay import support_line
 
 logger = logging.getLogger("support-agent.support-stt")
 
@@ -39,6 +40,7 @@ class SupportTranscriber:
         # A separate STT instance -- sharing one across two streams is not safe.
         self._stt = make_stt(settings.effective_support_stt_model, settings, streaming=True)
         self._task: asyncio.Task | None = None
+        self._track_sid: str | None = None
 
     async def watch(self, room: rtc.Room) -> None:
         """Attach when the support participant publishes audio."""
@@ -49,22 +51,32 @@ class SupportTranscriber:
             publication: rtc.TrackPublication,
             participant: rtc.RemoteParticipant,
         ):
-            if not participant.identity.startswith("support-"):
-                return
-            if track.kind != rtc.TrackKind.KIND_AUDIO:
-                return
-            self._task = asyncio.create_task(self.attach(track, participant.identity))
-            self._task.add_done_callback(self._task_done)
+            self._listen(track, participant.identity)
 
         @room.on("track_unsubscribed")
         def _on_track_unsubscribed(
+            track: rtc.Track,
             publication: rtc.TrackPublication,
             participant: rtc.RemoteParticipant,
         ):
-            if not participant.identity.startswith("support-"):
-                return
-            if self._task is not None and not self._task.done():
+            if track.sid == self._track_sid and self._task is not None:
                 self._task.cancel()
+
+        # Tracks from before this job started cause no event: the supporter was
+        # faster than the agent, or the job started again during the call.
+        for participant in list(room.remote_participants.values()):
+            for publication in participant.track_publications.values():
+                if publication.track is not None:
+                    self._listen(publication.track, participant.identity)
+
+    def _listen(self, track: rtc.Track, identity: str) -> None:
+        if not identity.startswith("support-") or track.kind != rtc.TrackKind.KIND_AUDIO:
+            return
+        if self._task is not None:
+            self._task.cancel()  # the track of an older connection
+        self._track_sid = track.sid
+        self._task = asyncio.create_task(self.attach(track, identity))
+        self._task.add_done_callback(self._task_done)
 
     def _task_done(self, task: asyncio.Task) -> None:
         """The task has no awaiter: without this, an STT failure is silent."""
@@ -105,6 +117,15 @@ class SupportTranscriber:
             confidence=alt.confidence,
         )
 
-        chat_ctx = self._session.history.copy()
-        chat_ctx.add_message(llm.ChatMessage(role="user", content=[f"[SUPPORT] {alt.text}"]))
-        await self._agent.update_chat_ctx(chat_ctx)
+        # With the AI off, nothing that people say is kept for the LLM.
+        if not self._state.ai_enabled:
+            return
+        try:
+            chat_ctx = self._agent.chat_ctx.copy()
+            chat_ctx.add_message(role="user", content=[support_line(alt.text)])
+            await self._agent.update_chat_ctx(chat_ctx)
+        except Exception as exc:
+            # The transcript is more important than the context of the AI.
+            logger.exception("support speech not added to the context")
+            if self._on_error is not None:
+                self._on_error(exc)

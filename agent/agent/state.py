@@ -47,6 +47,8 @@ class SessionState:
     loaded_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     _start_task: asyncio.Task | None = field(default=None, repr=False)
     chat_context: llm.ChatContext = field(default_factory=llm.ChatContext)
+    # The agent spoke in this call before: this job started again (#2689).
+    resumed: bool = False
     _http: httpx.AsyncClient | None = field(default=None, repr=False)
 
     @classmethod
@@ -96,11 +98,19 @@ class SessionState:
             _http=client,
         )
         state.set_started(data.get("started_at"))
-        await state._replay_transcript()
+        await state._replay_transcript(settings)
         return state
 
-    async def _replay_transcript(self) -> None:
-        """Fetch prior finals and reconstruct a read-only chat context."""
+    async def _replay_transcript(self, settings) -> None:
+        """Fetch prior finals and reconstruct a read-only chat context.
+
+        No problem here may keep the agent out of the call: without the old
+        words, it starts with an empty context.
+        """
+        # Not at the top: both modules import this one.
+        from .prompts import is_direct_address
+        from .replay import build_context
+
         if self._http is None:
             return
         try:
@@ -109,19 +119,14 @@ class SessionState:
                 params={"since_ms": 0, "limit": 1000},
             )
             r.raise_for_status()
-        except httpx.HTTPError:
-            # A transient backend error should not prevent the agent from joining;
-            # it will simply start with an empty context.
-            return
-
-        chat_ctx = llm.ChatContext()
-        for u in r.json().get("utterances", []):
-            role = "assistant" if u.get("source") == "agent_llm" else "user"
-            text = u.get("text", "")
-            if u.get("role") == "support":
-                text = f"[SUPPORT] {text}"
-            chat_ctx.add_message(llm.ChatMessage(role=role, content=[text]))
-        self.chat_context = chat_ctx
+            rows = r.json().get("utterances", [])
+            self.resumed = any(row["role"] == "agent" for row in rows)
+            wake = getattr(settings, "wake_phrases", ())
+            self.chat_context = build_context(
+                rows, addressed=lambda text: is_direct_address(text, wake_phrases=wake)
+            )
+        except Exception as exc:  # noqa: BLE001 -- see above
+            logger.error("old transcript not used: %s", type(exc).__name__)
 
     def set_started(self, value: str | None) -> None:
         """``started_at`` of a session response. Written once, never changed."""

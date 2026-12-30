@@ -154,6 +154,7 @@ def app():
     import app.routers.translation as translation_module
     import app.routers.webhooks as webhooks_module
     import app.services.agent_voice as agent_voice_module
+    import app.services.agent_watch as agent_watch_module
     import app.services.call_events as call_events_module
     import app.services.consent as consent_module
     import app.services.egress as egress_module
@@ -168,6 +169,7 @@ def app():
         sessions_module,
         agent_module,
         agent_voice_module,
+        agent_watch_module,
         agent_voice_router_module,
         transcripts_module,
         recordings_module,

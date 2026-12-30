@@ -365,7 +365,10 @@ async def _handle_participant_left(request: Request, event) -> None:
                 joined_at=_joined_at(event.participant),
             )
             db.add(participant)
-        participant.left_at = _event_time(event)
+        if role != ParticipantRole.AGENT or participant.identity == identity:
+            # Each agent job has its own identity. The end of an old job can be
+            # reported after the start of the next one.
+            participant.left_at = _event_time(event)
 
         is_human = role in (ParticipantRole.CALLER, ParticipantRole.SUPPORT)
         if is_human and session.agent_mode != AgentMode.WRAP_UP:
