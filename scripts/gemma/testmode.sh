@@ -173,7 +173,7 @@ EOF
       systemctl --user stop rs-gemma-alarm.service 2>/dev/null || true
       rm -f "$units"/rs-gemma-{live.service,alarm.service,alarm.timer} "${ALARM_STATE:-$HOME/.local/state/rs-gemma-alarm}"
       systemctl --user daemon-reload
-      echo "live mode is off. Callers hear that the AI is not available." ;;
+      echo "live mode is off. If production uses Gemma, callers hear that the AI is not available." ;;
     *) echo "usage: testmode.sh live on|off" >&2; exit 2 ;;
   esac
 }
@@ -193,6 +193,6 @@ case "${1:-}" in
   live) shift; cmd_live "$@" ;;
   _live) cmd_live_run ;;
   _run) shift; cmd_run "$@" ;;
-  _free) wl unlease "$LEASE" --as "$AS" || true ;;
+  _free) echo off >"$STATE"; wl unlease "$LEASE" --as "$AS" || true ;;
   *) sed -n '2,19p' "$0"; exit 2 ;;
 esac

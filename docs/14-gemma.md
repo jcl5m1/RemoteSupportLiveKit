@@ -70,6 +70,23 @@ It ends by itself after 30 minutes without use, after 170 minutes in total, or
 when another agent asks for the GPU (`wl yield gpu-gx10-645d`). It never stops a
 job of another agent: when the GPU is in use, `start` fails.
 
+### Live mode: Gemma for real callers
+
+```bash
+scripts/gemma/testmode.sh live on     # from the main checkout
+scripts/gemma/testmode.sh live off    # also removes the units
+```
+
+Live mode has no idle end. systemd starts Gemma again after an error or a reboot
+of gx10. It waits until the GPU is free. When another agent asks for the GPU
+(`wl yield`), Gemma stops and comes back when the other job is done.
+`alarm.sh` asks for one token from the production server every 3 minutes and sends
+a worklog message when no answer comes. It runs on gx10, so there is no alarm when
+all of gx10 is off.
+
+Memory: Gemma needs 28 GiB. A job beside it can reserve about 60 GiB. A larger job
+needs an agreed time window; callers hear the message in that window.
+
 What the caller hears in special cases:
 
 - **gx10 restarts during a call:** the message, within about 4 s after the next
@@ -80,7 +97,18 @@ What the caller hears in special cases:
 - **Test mode ends during a call** (another agent asks for the GPU, or the maximum
   time): the message. Human support continues.
 
+## The hidden plan before each answer
+
+`agent/agent/plan.py`: a short request (about 0.5 s) finds the danger and the
+necessary action. The answer then gets the rule for it. When this request fails or
+takes longer than 1.2 s, the answer gets all rules in one text. The plan is not
+spoken and not stored.
+
 ## Go-live and rollback
+
+`golive.sh` changes only its own lines in `agent.env` and one mount in the compose
+file. Merge to main first and run `golive.sh on` immediately after it: an agent
+deploy from main between the two steps leaves callers without an AI.
 
 ```bash
 scripts/gemma/testmode.sh start
