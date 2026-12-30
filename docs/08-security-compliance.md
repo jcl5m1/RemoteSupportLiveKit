@@ -146,6 +146,8 @@ before launch.
 - **On request:** `DELETE /v1/sessions/{id}/data` purges GCS objects, transcript
   rows, and exports; writes a `data_purges` tombstone; sets `state='purged'`.
   Requires an `admin` claim.
+  Database backups keep the purged rows for at most 14 days; see
+  `docs/runbooks/database-backup.md`.
 
 The tombstone is deliberate. Deleting the session row entirely would make the
 audit log lie by omission — you could not distinguish "never existed" from

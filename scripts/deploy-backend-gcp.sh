@@ -29,6 +29,8 @@
 #   android-build with release=true for that commit. The Android build of that
 #   mobile/ tree becomes the GitHub release (/releases/latest). ANDROID_RELEASE=0
 #   skips this step. The step needs the gh CLI and a commit that is on GitHub.
+# Database backup (#2633): a backend deploy first makes a dump on the VM and in the
+#   bucket (scripts/db-backup/). DB_BACKUP=0 skips it.
 set -euo pipefail
 
 COMPONENT=${1:-backend}
@@ -120,6 +122,11 @@ sudo docker build -q -t $IMAGE -f /tmp/rs-src/infra/Dockerfile.$COMPONENT /tmp/r
   fi
 done
 cd "\$DEPLOY_DIR"
+# The backend runs the migrations at its start, so save the database first (#2633).
+# A failed backup stops the deploy; the running containers stay as they are.
+if [ "$COMPONENT" = backend ] && [ "${DB_BACKUP:-1}" = 1 ]; then
+  sudo /usr/local/sbin/rs-db-backup backup pre-deploy
+fi
 sudo docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate $COMPONENT
 if [ "$COMPONENT" = backend ]; then
   for i in \$(seq 1 30); do
