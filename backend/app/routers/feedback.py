@@ -1,12 +1,13 @@
-"""Spoken feedback of callers (#2617): the agent worker writes, admins read.
+"""Spoken feedback of callers (#2617): the agent worker writes, support reads.
 
-One session with its feedback: GET /v1/admin/failures/{session_id}. The admin
+One session with its feedback: GET /v1/admin/failures/{session_id}. The
 page is static/support-web/failures/index.html.
 """
 
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
@@ -17,8 +18,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import schemas
 from ..db import AsyncSessionLocal
-from ..deps import SupportTokenPayload, require_admin, require_service_key
+from ..deps import SupportTokenPayload, require_service_key, require_support_user
 from ..models import ConsentEvent, Session, SessionFeedback, SessionState
+from ..services import media_access
 
 router = APIRouter(prefix="/v1/sessions", tags=["feedback"])
 admin_router = APIRouter(prefix="/v1/admin/feedback", tags=["feedback"])
@@ -114,7 +116,7 @@ async def delete_feedback(
 
 @admin_router.get("", response_model=schemas.FeedbackPage)
 async def list_feedback(
-    _admin: Annotated[SupportTokenPayload, Depends(require_admin)],
+    support: Annotated[SupportTokenPayload, Depends(require_support_user)],
     days: Annotated[int, Query(ge=1, le=365)] = 30,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     before: datetime | None = None,
@@ -133,6 +135,9 @@ async def list_feedback(
         query = query.where(SessionFeedback.occurred_at < before)
     async with AsyncSessionLocal() as db:
         rows = (await db.execute(query)).all()
+    # The list has the words of callers, as a transcript (#2628).
+    for session_id, items in Counter(f.session_id for f, _, _ in rows[:limit]).items():
+        await media_access.record(support.email, "feedback", f"session/{session_id}", items)
     return schemas.FeedbackPage(
         feedback=[
             schemas.FeedbackListItem(

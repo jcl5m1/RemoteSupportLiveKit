@@ -9,9 +9,10 @@ import pytest
 from sqlalchemy import select, text
 
 from app.config import get_settings
-from app.deps import require_admin
+from app.deps import require_admin, require_support_user
 from app.models import (
     ConsentEvent,
+    MediaAccess,
     ParticipantRole,
     Recording,
     RecordingKind,
@@ -161,16 +162,20 @@ async def test_session_keeps_the_app_version(client, db) -> None:
     ]
 
 
-# --- admin -------------------------------------------------------------------
+# --- the support page --------------------------------------------------------
 
 
-async def test_admin_only(client) -> None:
+def _supporter():
+    return type("S", (), {"email": "s@example.com"})()
+
+
+async def test_support_only(client) -> None:
     assert (await client.get("/v1/admin/feedback")).status_code == 401
     assert (await client.get("/v1/admin/feedback", headers=KEY)).status_code == 401
 
 
-async def test_admin_sees_feedback_of_a_session_without_failures(app, client, db) -> None:
-    app.dependency_overrides[require_admin] = lambda: None
+async def test_support_sees_feedback_of_a_session_without_failures(app, client, db) -> None:
+    app.dependency_overrides[require_support_user] = _supporter
     start = datetime.now(UTC) - timedelta(minutes=5)
     sid = await _session(
         db, (True, "v1.0"), started_at=start, app_version="261230_010203", app_platform="android"
@@ -209,10 +214,14 @@ async def test_admin_sees_feedback_of_a_session_without_failures(app, client, db
     assert [
         (x["app_version"], x["app_platform"]) for x in listed if x["session_id"] == str(sid)
     ] == [("261230_010203", "android")]
+    log = await db.execute(
+        select(MediaAccess.viewer, MediaAccess.kind).where(MediaAccess.target == f"session/{sid}")
+    )
+    assert sorted(log.all()) == [("s@example.com", "failure_detail"), ("s@example.com", "feedback")]
 
 
-async def test_admin_list_pages(app, client, db) -> None:
-    app.dependency_overrides[require_admin] = lambda: None
+async def test_list_pages(app, client, db) -> None:
+    app.dependency_overrides[require_support_user] = _supporter
     await db.execute(text("TRUNCATE session_feedback"))
     await db.commit()
     sid = await _session(db, (True, "v2.0"))

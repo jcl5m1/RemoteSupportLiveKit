@@ -357,8 +357,9 @@ Auth: service key. The caller took the feedback back in the call. `204`.
 
 ### `GET /v1/admin/feedback`
 
-Auth: support user with `admin` claim. All comments, newest first. Query: `days`,
-`limit` and `before`, as `GET /v1/admin/failures`.
+Auth: support user. All comments, newest first. Query: `days`, `limit` and
+`before`, as `GET /v1/admin/failures`. Each read is stored in `media_access`, one
+entry for each session.
 
 ---
 
