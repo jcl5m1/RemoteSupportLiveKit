@@ -76,7 +76,7 @@ Look first, on the VM: `sudo grep ^LLM_MODEL= agent.env`. If it shows `local:gem
   only one bad agent change, revert the commit in main and deploy the agent.
 - It uses Kimi again, an outside LLM: get the approval of the project owner first.
 - Do not deploy the agent from a checkout from before Gemma. It has no guard, and the
-  effect is the same as with the image `agent:rollback`. Merge main first.
+  effect is the same as with an image from before Gemma. Merge main first.
 
 ### Without Gemma
 
