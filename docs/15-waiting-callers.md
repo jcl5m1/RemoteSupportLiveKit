@@ -100,19 +100,30 @@ Nobody can know if the person saw the alert. So the agent says "I sent an alert"
 
 ## Release
 
-Do the steps in this order, with no active call. All commands for the VM run in the
+Do the steps in this order, with no active call: `NO_CALL_BEFORE_RESTART=1` makes the
+deploy script look, and it stops before the restart when a call is active. All commands for the VM run in the
 folder of `docker-compose.prod.yml`.
 
 **0. Before:** the backend that is live must have the check for a newer database
 (`database_is_newer` in `backend/alembic/env.py`). Then a rollback needs no downgrade.
+This is so since `a8543cb` (2026-12-30).
+
+The merge to main changes `mobile/`, so GitHub builds the app at once, as a prerelease.
+This is before the backend deploy. Phones do not get it by themselves, but do the deploy
+soon after the merge.
 
 **1. The key for web push**, one time, on the VM, before the deploy. It goes into
 `backend.env`, and nobody sees it. If a key is there already, the command changes nothing.
 
 ```bash
-sudo grep -q '^WEB_PUSH_PRIVATE_KEY=.' backend.env ||
+( set -e
+  sudo test -s backend.env || { echo "STOPPED: no backend.env in this folder" >&2; exit 1; }
+  if sudo grep -q '^WEB_PUSH_PRIVATE_KEY=.' backend.env; then echo "a key is there"; exit 0; fi
+  # Without a newline at the end, the key would join the last setting.
+  [ -z "$(sudo tail -c1 backend.env)" ] || echo | sudo tee -a backend.env >/dev/null
   python3 -c "import secrets,base64; n=secrets.randbelow(2**255)+1; print('WEB_PUSH_PRIVATE_KEY='+base64.urlsafe_b64encode(n.to_bytes(32,'big')).decode().rstrip('='))" |
-  sudo tee -a backend.env >/dev/null
+    sudo tee -a backend.env >/dev/null
+  sudo grep -q '^WEB_PUSH_PRIVATE_KEY=.' backend.env && echo "key added" )
 ```
 
 Never print the key or put it in a message. A new key makes all subscriptions invalid:
@@ -124,8 +135,8 @@ app use the new request of the backend. An agent from before this release works 
 new backend.
 
 ```bash
-scripts/deploy-backend-gcp.sh backend   # also starts the Android release of this commit
-scripts/deploy-backend-gcp.sh agent
+NO_CALL_BEFORE_RESTART=1 scripts/deploy-backend-gcp.sh backend   # also starts the Android release
+NO_CALL_BEFORE_RESTART=1 scripts/deploy-backend-gcp.sh agent
 ```
 
 **3. Check.** Expected: `True`, the revision `20261230_0011_support_requests`, then
@@ -140,10 +151,15 @@ $C exec -T postgres psql -U rs -d remote_support -Atc "select version_num from a
 U=https://remotesupport.lgitech.net/livekit
 curl -s -o /dev/null -w '%{http_code}\n' $U/support-web/waiting/
 curl -s -o /dev/null -w '%{http_code}\n' $U/v1/support/waiting
-# the Android release: the newest build must name the deployed commit
+# the Android release, in a checkout of the deployed commit
 gh run list --workflow android-build.yml --limit 1
-gh release view --json tagName,body
+gh release view --json body --jq .body | grep -E '^(build-key|Deployed to production)'
+git rev-parse HEAD HEAD:mobile
 ```
+
+In the Android release, "deployed commit" must be the deployed commit, and `build-key`
+must start with the tree `HEAD:mobile`. The line "Android build … of" at the top can name
+an older commit: that commit has the same app, and there is no second build.
 
 Then a supporter opens the page, switches "On duty" on, and uses "Send a test alert to
 me" with the page closed.
@@ -152,19 +168,24 @@ me" with the page closed.
 
 | Goal | How |
 |---|---|
-| Undo only this change | Revert its commit on main. Deploy the agent, then the backend, with the deploy script |
+| Undo only this change | Revert its commit on main, but **keep the file** `backend/alembic/versions/20261230_0011_support_requests.py`. Deploy the agent, then the backend, with the deploy script |
 | The agent before Gemma | **Only `scripts/gemma/golive.sh rollback`.** The image `agent:rollback` finds no AI. It uses an outside LLM: the project owner must approve it |
 | Only the backend | The commands of the [runbook](runbooks/agent-worker-down.md) |
 
-- **An older backend and the database.** The images `backend:rollback` and
-  `backend:before-gemma` (saved by `golive.sh on`) start with the newer database only if
-  they have the check of step 0. `backend:before-gemma` is from commit `1aadc56` and does
-  **not** have it. Before you start such an image, do the downgrade in the runbook with
-  `OLD=20261230_0010_join_guard`. Else the backend stops at each start. The downgrade
-  removes the duty and the browsers of the supporters.
-- `golive.sh rollback` stops when the backend is newer than the saved agent. With
-  `--keep-backend`, the backend of this release stays, and no downgrade is necessary. The
-  saved agent works with it, because it already sends the heartbeat of #2716.
+- **Keep the migration file.** The database stays at `0011`. Without the file, the backend
+  does not know this revision and runs no migration, also no later one. The start then
+  stops if the database does not fit the models. To remove the tables, make a new
+  migration.
+- **An older backend and the database.** The image `backend:before-gemma` is from commit
+  `a8543cb` since 2026-12-30 and has the check of step 0: it starts with the newer
+  database, with no downgrade. `backend:rollback` has the check too, if the backend before
+  the deploy was `a8543cb` or newer. An image from before it, for example
+  `backend:1aadc56`, stops at each start: do the downgrade in the runbook first, with
+  `OLD=20261230_0010_join_guard`. It removes the duty and the browsers of the supporters.
+- After this release, the backend is newer than `backend:before-gemma`. So
+  `golive.sh rollback` stops, and shows how to roll back the backend first. The one command
+  that keeps the backend of this release is `golive.sh rollback --keep-backend`. The saved
+  agent works with it, because it already sends the heartbeat of #2716.
 - With a new agent and an old backend, the caller hears "I do not know if the alert went
   out". The app shows the same. To take the app back, run
   `gh workflow run android-build.yml -f commit=<old commit> -f release=true`.

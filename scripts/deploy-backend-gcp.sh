@@ -155,7 +155,7 @@ fi
 if [ "${NO_CALL_BEFORE_RESTART:-}" = 1 ]; then
   n=\$(echo "select count(*) from sessions s where state = 'active' and exists (select 1 from session_participants p where p.session_id = s.id and p.role <> 'agent' and p.left_at is null)" |
     sudo docker compose -f docker-compose.prod.yml exec -T postgres psql -U rs -d remote_support -At)
-  [ "\$n" = 0 ] || { echo "a call started during the build (\$n active): the agent was not restarted" >&2; exit 1; }
+  [ "\$n" = 0 ] || { echo "a call started during the build (\$n active): the $COMPONENT was not restarted" >&2; exit 1; }
 fi
 sudo docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate $COMPONENT
 if [ "$COMPONENT" = backend ]; then

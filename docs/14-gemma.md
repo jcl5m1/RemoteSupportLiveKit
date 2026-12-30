@@ -156,6 +156,11 @@ scripts/gemma/golive.sh rollback    # Kimi again (--now: also with an active cal
 
 `rollback` stops when the backend is newer than the saved agent, and shows how to roll back
 the backend first (`--keep-backend`: go on). Each agent fix after `on` is lost.
+The backend that it compares is the image `backend:before-gemma` on the VM. Since
+2026-12-30 this is `a8543cb`, which differs from the saved one (`1aadc56`, still there as
+`backend:1aadc56`) only in the start of the migrations. So `rollback` is one command until
+the next backend deploy. After that, a person must decide if the old agent works with the
+new backend.
 Test after a change of the script: `scripts/gemma/test_golive.sh`.
 
 **Only `golive.sh rollback` is a valid way back.** The rollback commands in

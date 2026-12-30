@@ -17,7 +17,10 @@ BACKEND_URL = os.environ.get("BACKEND_URL", "http://127.0.0.1:8000").rstrip("/")
 AUTH = """
 const user = { email: 'dana@lgitech.net' }; const auth = { currentUser: null }; let changed;
 export const getAuth = () => auth; export class GoogleAuthProvider {}
-export const getIdToken = async () => 'token-of-dana';
+export const getIdToken = async (u) => {
+  if (!u) throw new TypeError("Cannot read properties of null (reading 'getIdToken')");
+  return 'token-of-dana';
+};
 export const signInWithPopup = async () => { auth.currentUser = user; changed(user); };
 export const signOut = async () => { auth.currentUser = null; changed(null); };
 export const onAuthStateChanged = (a, f) => { changed = f; f(a.currentUser); };
@@ -194,6 +197,32 @@ def test_an_old_answer_does_not_switch_the_duty_on(opened, change) -> None:
     page.wait_for_timeout(1_000)
     assert api.on_duty is False
     assert [r["on_duty"] for r in api.duty_requests] == [True, False]
+
+
+@pytest.mark.parametrize("status", [200, 500])
+def test_after_the_sign_out_the_page_is_quiet(opened, status) -> None:
+    """The list was asked before the sign-out. Its answer comes after it, and shows no
+    name and no technical error. The page also does not ask again."""
+    page, api = opened
+    held = []
+    _sign_in(page)
+    expect(page.locator("#count")).to_have_text("Nobody waits.")
+    page.route(re.compile(r"/v1/support/waiting"), lambda route: held.append(route))
+    for _ in range(80):
+        page.wait_for_timeout(100)
+        if held:
+            break
+    page.get_by_role("button", name="Sign out").click()
+    message = page.get_by_role("alert")
+    expect(message).to_contain_text("Sign in with your lgitech.net account")
+    held[0].fulfill(status=status, json={
+        "on_duty": True, "push_public_key": None, "waiting": [_caller()],
+    })
+    page.wait_for_timeout(7_000)
+    expect(message).to_have_text("Sign in with your lgitech.net account to see the callers.")
+    expect(page.locator("#callers li")).to_have_count(0)
+    assert len(held) == 1
+    assert api.on_duty is False
 
 
 def test_sign_out_also_after_an_error(opened) -> None:

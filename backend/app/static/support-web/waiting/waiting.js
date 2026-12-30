@@ -13,6 +13,9 @@ const $ = (id) => document.getElementById(id);
 let token = null; // gives the ID token of the signed-in supporter
 let pushKey = null;
 let onDuty = false;
+let signedIn = false;
+let visits = 0; // each sign-in and sign-out: the result of older work does not count
+let signOutProblem = '';
 let changes = 0; // of the duty, on this page: an older answer of the server does not count
 let pushReady = false; // this browser gets alerts when the page is closed
 let audio = null;
@@ -34,13 +37,16 @@ async function api(path, body) {
   return resp.json();
 }
 
+/** Shows the error of ``work``, but not after a sign-in or a sign-out in that time. */
 async function guarded(work) {
+  const visit = visits;
+  let message = '';
   try {
     await work();
-    $('message').textContent = '';
   } catch (err) {
-    $('message').textContent = err.message;
+    message = err.message;
   }
+  if (visit === visits) $('message').textContent = message;
 }
 
 /* --- sound ------------------------------------------------------------ */
@@ -186,6 +192,8 @@ async function closeOldNotifications() {
 
 async function poll() {
   clearTimeout(timer);
+  if (!signedIn) return;
+  const visit = visits;
   await guarded(async () => {
     const before = changes;
     const page = await api(`/v1/support/waiting?rings=${soundOn()}`);
@@ -209,6 +217,7 @@ async function poll() {
     }
     if (onDuty && Date.now() < ringUntil) ring();
   });
+  if (visit !== visits) return;
   clearTimeout(timer);
   timer = setTimeout(poll, POLL_MS);
 }
@@ -258,32 +267,34 @@ async function start() {
   });
   $('signOut').onclick = () => guarded(async () => {
     // Else this person still gets alerts, on a computer that others use.
-    let dutyEnded = true;
-    await setDuty(false).catch(() => { dutyEnded = false; });
+    signOutProblem = '';
+    await setDuty(false).catch(() => {
+      signOutProblem = 'You are signed out. The server did not confirm the end of your duty, so your other browsers can still get alerts.';
+    });
     try {
       const registration = await navigator.serviceWorker?.getRegistration('./');
       await (await registration?.pushManager?.getSubscription())?.unsubscribe();
     } catch { /* the sign-out is more important */ }
-    changes += 1;
     await authMod.signOut(auth);
-    if (!dutyEnded) {
-      throw new Error('You are signed out. The server did not confirm the end of your duty, so your other browsers can still get alerts.');
-    }
   });
   authMod.onAuthStateChanged(auth, (user) => {
     clearTimeout(timer);
+    signedIn = !!user;
+    visits += 1;
+    changes += 1;
     $('signIn').hidden = !!user;
     $('signOut').hidden = !user;
     $('view').hidden = !user;
     $('who').textContent = user ? user.email : '';
     if (user) {
+      $('message').textContent = signOutProblem = '';
       showDuty();
       poll();
     } else {
       onDuty = pushReady = false;
       alertsSeen.clear();
       showCallers([]);
-      $('message').textContent = 'Sign in with your lgitech.net account to see the callers.';
+      $('message').textContent = signOutProblem || 'Sign in with your lgitech.net account to see the callers.';
     }
   });
 }
