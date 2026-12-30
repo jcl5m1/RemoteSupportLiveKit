@@ -6,7 +6,7 @@
 #   testmode.sh status
 #   testmode.sh live on | off                    Gemma for real callers: no idle end, starts
 #                                                again after a reboot or an error, with an alarm
-#   testmode.sh live pause MIN | resume          an agreed window for a job over 60 GiB
+#   testmode.sh live pause MIN | resume          an agreed window for a job over 55 GiB
 #
 # start takes the GPU lease and the heavy gpu slot, loads Gemma, checks one
 # answer, and opens the tunnel to the VM. The agent worker on the VM then finds
@@ -18,7 +18,8 @@
 # maximum time, or when another agent asks for the GPU (wl yield).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-PORT=${GEMMA_PORT:-8420}
+SOCK=${GEMMA_SOCK:-${GEMMA_HOME:-$HOME/rs-gemma}/run/llm.sock}
+LIVE_DIR=${GEMMA_HOME:-$HOME/rs-gemma}/live   # copies of the scripts for the live units
 LEASE=${GEMMA_LEASE:-gpu-gx10-645d}
 # Its own name: a lease of another job with our agent name must not be renewed or
 # released by this script.
@@ -31,9 +32,12 @@ say() { echo "$(date +%H:%M:%S) $*"; }
 active() { systemctl --user is-active --quiet rs-gemma-mode.service; }
 live() { systemctl --user is-active --quiet rs-gemma-live.service; }
 
+# /health needs no answer from the model, so it does not count as use.
+up() { curl -fsS -m 5 -o /dev/null --unix-socket "$SOCK" http://gemma/health 2>/dev/null; }
+
 # Finished and running answers. The number changes only when someone uses Gemma.
 used() {
-  curl -fsS -m 5 "http://127.0.0.1:$PORT/metrics" |
+  curl -fsS -m 5 --unix-socket "$SOCK" http://gemma/metrics |
     awk '/^vllm:request_success_total/ {n += $NF} /^vllm:num_requests_running/ {r += $NF} END {print n + 0, r + 0}'
 }
 
@@ -42,7 +46,7 @@ cmd_run() {  # the systemd unit: server, tunnel and watch; systemd ends all of i
   local job=(--class gpu --max-wait 30 --name "AI test mode: Gemma for RemoteSupport (#2634)")
   if [ "$idle" = 0 ]; then
     # Production: prio prod is never paused by heavy. The class rs-gemma has its own
-    # slot, so that jobs of about 55 to 60 GiB can use the gpu slot beside it.
+    # slot, so that jobs of at most 55 GiB can use the gpu slot beside it.
     job=(--class rs-gemma --prio prod --max-wait 3600 --name "prod: Gemma for RemoteSupport callers (#2634)")
     limit=4500
     # heavy counts GPU memory (#2736) but does not limit it (unified memory): look at
@@ -72,7 +76,7 @@ cmd_run() {  # the systemd unit: server, tunnel and watch; systemd ends all of i
     if [ "$u" != "$last" ] || [ "${u##* }" != 0 ]; then seen=$now; last=$u; fi
     if [ "$idle" = 0 ]; then
       # Live: no end by time and no lease. A server that does not answer is started again.
-      if curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$PORT/health"; then bad=0; else bad=$((bad + 1)); fi
+      if up; then bad=0; else bad=$((bad + 1)); fi
       if [ $bad -ge 4 ]; then say "end: no answer from Gemma"; echo "failed: no answer" >"$STATE"; return 1; fi
       continue
     elif [ $((now - seen)) -ge $((idle * 60)) ]; then say "end: not used for $idle min"; break
@@ -93,7 +97,7 @@ cmd_start() {
     esac
   done
   if active || live; then echo "Gemma is on already"; cmd_status; return; fi
-  if [ -n "$(ss -Hltn "sport = :$PORT")" ]; then echo "port $PORT is in use" >&2; exit 1; fi
+  if up; then echo "a Gemma server answers already on $SOCK" >&2; exit 1; fi
   # Look before the lease: another job can have the slot without a lease.
   if ! heavy status | grep "^gpu: 0/" >/dev/null; then
     echo "the GPU is in use; AI test mode did not start:" >&2
@@ -103,8 +107,8 @@ cmd_start() {
   wl lease "$LEASE" --ttl $((max * 60 + 600)) --why "AI test mode #2634" --as "$AS"
   rm -f "$STATE"
   systemd-run --user --quiet --collect --unit rs-gemma-mode --setenv=PATH="$PATH" \
-    --setenv=GEMMA_MEM="$MEM" --setenv=GEMMA_PORT="$PORT" --setenv=GEMMA_TUNNEL="${GEMMA_TUNNEL:-1}" --setenv=GEMMA_POLL="$POLL" \
-    ${GEMMA_REMOTE_DIR:+--setenv=GEMMA_REMOTE_DIR="$GEMMA_REMOTE_DIR"} \
+    --setenv=GEMMA_MEM="$MEM" --setenv=GEMMA_SOCK="$SOCK" --setenv=GEMMA_AS="$AS" --setenv=GEMMA_LEASE="$LEASE" --setenv=GEMMA_TUNNEL="${GEMMA_TUNNEL:-1}" --setenv=GEMMA_POLL="$POLL" \
+    ${GEMMA_TUNNEL_NAME:+--setenv=GEMMA_TUNNEL_NAME="$GEMMA_TUNNEL_NAME"} \
     -p TimeoutStopSec=180 -p ExecStopPost="$HERE/testmode.sh _free" "$HERE/testmode.sh" _run "$idle" "$max"
   echo "loading Gemma (about 2 min) ..."
   while true; do
@@ -134,8 +138,11 @@ cmd_live() {
   case "${1:-}" in
     on)
       if active; then echo "AI test mode is on; stop it first" >&2; exit 1; fi
-      case $HERE in *-wt-*) [ -n "${GEMMA_LIVE_TEST:-}" ] || { echo "run this from the main checkout: the units point to it" >&2; exit 1; } ;; esac
       command -v heavy >/dev/null || { echo "heavy is not on the PATH" >&2; exit 1; }
+      # The units use copies: work in the checkout must not break a restart.
+      install -d -m 700 "$LIVE_DIR"
+      install -m 755 "$HERE"/{gemma,testmode,tunnel,alarm}.sh "$LIVE_DIR/"
+      git -C "$HERE" log -1 --format='%H %s' >"$LIVE_DIR/commit.txt" 2>/dev/null || true
       mkdir -p "$units"
       cat >"$units/rs-gemma-live.service" <<EOF
 [Unit]
@@ -146,8 +153,8 @@ StartLimitIntervalSec=0
 Environment=PATH=$PATH
 Environment=GEMMA_POLL=$POLL
 ${GEMMA_LIVE_ENV:-}
-ExecStart=$HERE/testmode.sh _live
-ExecStopPost=$HERE/testmode.sh _ended
+ExecStart=$LIVE_DIR/testmode.sh _live
+ExecStopPost=$LIVE_DIR/testmode.sh _ended
 Restart=always
 RestartSec=20
 TimeoutStopSec=180
@@ -162,7 +169,7 @@ Description=Alarm when Gemma does not answer the production server (#2634)
 [Service]
 Type=oneshot
 Environment=PATH=$PATH
-ExecStart=$HERE/alarm.sh
+ExecStart=$LIVE_DIR/alarm.sh
 SuccessExitStatus=1
 EOF
       cat >"$units/rs-gemma-alarm.timer" <<EOF
@@ -199,10 +206,9 @@ EOF
 }
 
 cmd_status() {
-  if live; then echo "live mode: on ($(cat "$STATE" 2>/dev/null))"; curl -fsS -m 5 "http://127.0.0.1:$PORT/health" >/dev/null && echo "gemma: up" || echo "gemma: not up"; return; fi
+  if live; then echo "live mode: on ($(cat "$STATE" 2>/dev/null))"; up && echo "gemma: up" || echo "gemma: not up"; return; fi
   if active; then echo "AI test mode: on ($(cat "$STATE" 2>/dev/null))"
-    # /health needs no answer from the model, so it does not count as use.
-    curl -fsS -m 5 "http://127.0.0.1:$PORT/health" >/dev/null && echo "gemma: up" || echo "gemma: not up"
+    up && echo "gemma: up" || echo "gemma: not up"
   else echo "AI test mode: off"; fi
 }
 

@@ -56,6 +56,8 @@ class FakeGemma:
             self.requests.append(body)
             if "Bearer right-key" not in head:
                 await self._reply(writer, "401 Unauthorized", b"{}")
+            elif self.mode == "too_long" and body.get("stream"):
+                await self._reply(writer, "400 Bad Request", b'{"error": {"message": "context"}}')
             elif self.mode == "error":
                 await self._reply(writer, "500 Server Error", b"{}")
             elif self.mode == "hang":
@@ -68,13 +70,15 @@ class FakeGemma:
                     b"Transfer-Encoding: chunked\r\n\r\n"
                 )
                 words = [] if self.mode == "empty" else ["Press the ", "red button."]
+                if self.mode == "drip":
+                    words = ["word "] * 40
                 for i, word in enumerate(words):
                     if self.mode == "cut" and i == 1:
                         writer.transport.abort()
                         return
                     self._event(writer, json.dumps(self._chunk(word, "delta")))
                     await writer.drain()
-                    await asyncio.sleep(0.01)
+                    await asyncio.sleep(0.1 if self.mode == "drip" else 0.01)
                 self._event(writer, "[DONE]")
                 writer.write(b"0\r\n\r\n")
                 await writer.drain()
@@ -233,6 +237,26 @@ async def test_connection_lost_in_the_middle_of_an_answer(server) -> None:
         text = await call.turn()
         assert text.startswith("Press the") and text.endswith(gemma.CUT_OFF.strip())
         assert len(call.down) == 1 and not call.closed
+
+
+async def test_a_refused_request_is_no_outage(server) -> None:
+    """HTTP 400: no "not available", no failure entry, and no "is back" (#2634)."""
+    server.mode = "too_long"
+    async with Call(_uds(server)) as call:
+        for _ in range(4):
+            assert await call.turn() == gemma.NOT_ACCEPTED
+        assert call.down == [] and not call.up.is_set() and not call.closed
+        server.mode = "ok"
+        assert await call.turn() == "Press the red button."
+
+
+async def test_a_slow_answer_has_a_total_limit(server, monkeypatch) -> None:
+    monkeypatch.setattr(gemma, "_TOTAL_S", 0.3)
+    server.mode = "drip"
+    async with Call(_uds(server, llm_plan=False)) as call:
+        started = asyncio.get_running_loop().time()
+        assert (await call.turn()).endswith(gemma.CUT_OFF.strip())
+        assert asyncio.get_running_loop().time() - started < 2
 
 
 async def test_wrong_key_is_an_outage(server) -> None:

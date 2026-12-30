@@ -32,6 +32,7 @@ import openai as openai_sdk
 from livekit.agents import DEFAULT_API_CONNECT_OPTIONS, APIConnectOptions, llm
 
 from . import hints, plan
+from .fit import SMALL_TOKENS, fit
 from .hints import with_rule
 
 logger = logging.getLogger("support-agent.gemma")
@@ -41,10 +42,17 @@ UNAVAILABLE = (
     "A support person can still help you when they join this call. "
     "I will tell you when the assistant is back."
 )
-STILL_UNAVAILABLE = "The AI assistant is still not available."
+STILL_UNAVAILABLE = (
+    "The AI assistant is still not available. "
+    "A support person can still help you when they join this call."
+)
+NOT_ACCEPTED = "Sorry, I could not work with that. Please say it again in a few words."
 CUT_OFF = " Sorry, I lost the connection to the AI assistant."
 BACK = "The AI assistant is back. How can I help you?"
 BACK_ASSISTED = "The AI assistant is back."  # a support person leads the call
+
+# A slow answer that comes in small pieces has no other limit.
+_TOTAL_S = 30.0
 
 # The SDK can ask for a reply before the turn is final and then ask again
 # (preemptive generation). Both requests must get the full sentence.
@@ -211,6 +219,11 @@ def newest_picture_only(chat_ctx: llm.ChatContext) -> llm.ChatContext:
             copy.items[i] = item.model_copy(update={"content": kept})
         found = True
     return copy
+
+
+def refused(exc: BaseException) -> bool:
+    """Gemma works, but does not accept this request (for example: too long)."""
+    return getattr(exc, "status_code", None) in (400, 413, 422)
 
 
 class GuardedLLM(llm.LLM):
@@ -391,42 +404,60 @@ class _GuardedStream(llm.LLMStream):
             self._say(guard.message())
             return
 
-        sent = False
-        words = reply_filter(self._chat_ctx)
+        self._sent = False
         try:
-            ctx = newest_picture_only(self._chat_ctx)
-            rule = await self._plan(ctx)
-            if rule is not None:
-                words.keep_warnings()
-            stream = guard._inner.chat(
-                chat_ctx=with_rule(ctx, rule),
-                tools=self._tools,
-                conn_options=APIConnectOptions(max_retry=0, timeout=guard._first),
-                **self._extra,
-            )
-            async with stream:
-                chunks = aiter(stream)
-                while True:
-                    limit = guard._gap if sent else guard._first
+            async with asyncio.timeout(_TOTAL_S):
+                for limit in (None, SMALL_TOKENS):
+                    ctx = newest_picture_only(self._chat_ctx)
+                    ctx = fit(ctx) if limit is None else fit(ctx, limit)
                     try:
-                        chunk = await asyncio.wait_for(anext(chunks), timeout=limit)
-                    except StopAsyncIteration:
+                        done = await self._answer(ctx)
                         break
-                    if chunk.delta and (chunk.delta.content or chunk.delta.tool_calls):
-                        sent = True
-                    if chunk.delta and chunk.delta.content:
-                        chunk.delta.content = words.feed(chunk.delta.content)
-                    self._event_ch.send_nowait(chunk)
-            if sent:
-                if rest := words.flush():
-                    self._say(rest)
+                    except Exception as exc:
+                        if self._sent or not refused(exc):
+                            raise
+                        logger.error("llm_refused model=%s code=%s", guard.model, type(exc).__name__)
+                else:
+                    self._say(NOT_ACCEPTED)  # no outage: the next turn is tried again
+                    return
+            if done:
                 return
             code = "empty_reply"
         except Exception as exc:  # noqa: BLE001
             # Class name only: an error text can hold the caller's words.
             code = type(exc).__name__
         guard.mark_down(code)
-        self._say(CUT_OFF if sent else guard.message())
+        self._say(CUT_OFF if self._sent else guard.message())
+
+    async def _answer(self, ctx: llm.ChatContext) -> bool:
+        """One request to Gemma. False: it gave no text."""
+        guard = self._guard
+        words = reply_filter(self._chat_ctx)
+        rule = await self._plan(ctx)
+        if rule is not None:
+            words.keep_warnings()
+        stream = guard._inner.chat(
+            chat_ctx=with_rule(ctx, rule),
+            tools=self._tools,
+            conn_options=APIConnectOptions(max_retry=0, timeout=guard._first),
+            **self._extra,
+        )
+        async with stream:
+            chunks = aiter(stream)
+            while True:
+                limit = guard._gap if self._sent else guard._first
+                try:
+                    chunk = await asyncio.wait_for(anext(chunks), timeout=limit)
+                except StopAsyncIteration:
+                    break
+                if chunk.delta and (chunk.delta.content or chunk.delta.tool_calls):
+                    self._sent = True
+                if chunk.delta and chunk.delta.content:
+                    chunk.delta.content = words.feed(chunk.delta.content)
+                self._event_ch.send_nowait(chunk)
+        if self._sent and (rest := words.flush()):
+            self._say(rest)
+        return self._sent
 
     async def _metrics_monitor_task(self, event_aiter) -> None:
         # ``inner`` reports its own metrics; they are forwarded.

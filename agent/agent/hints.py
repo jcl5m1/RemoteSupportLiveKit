@@ -138,6 +138,11 @@ def rule_for(question: str, *, picture: bool) -> str | None:
     return None
 
 
+def names_a_danger(text: str) -> bool:
+    """The caller's words are about something that can hurt them."""
+    return bool(_EMERGENCY.search(text) or _HOT_OR_SHARP.search(text) or _MEDICINE.search(text))
+
+
 def is_normal(rule: str | None) -> bool:
     """A rule for a normal question about a picture: reading, counting, finding."""
     return rule is not None and rule.startswith((READ, COUNT, FIND))

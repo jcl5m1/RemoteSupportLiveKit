@@ -5,12 +5,14 @@
 #   gemma.sh run       the server in the foreground (testmode.sh calls this)
 #   gemma.sh health    one answer from the model; exit code 0 = good
 #
-# The server listens on 127.0.0.1 only and needs an API key. The production VM
+# The server listens on a Unix socket in a folder with mode 700 and needs an API key. The production VM
 # reaches it through the SSH tunnel of tunnel.sh.
 set -euo pipefail
 
 HOME_DIR=${GEMMA_HOME:-$HOME/rs-gemma}
-PORT=${GEMMA_PORT:-8420}
+# The server has no TCP port: other users of this machine could use it, and some
+# paths of vLLM need no key. Only our user can open the folder of the socket.
+SOCK=${GEMMA_SOCK:-$HOME_DIR/run/llm.sock}
 # Google Gemma 4 26B A4B (3.8B active), quantized by NVIDIA. Apache 2.0.
 MODEL=${GEMMA_MODEL:-nvidia/Gemma-4-26B-A4B-NVFP4}
 REVISION=${GEMMA_REVISION:-a19cfe00be84}
@@ -44,10 +46,12 @@ cmd_setup() {
 
 cmd_run() {
   load_key
+  install -d -m 700 "$(dirname "$SOCK")"
+  rm -f "$SOCK"  # left by a crash
   # The key is in the environment, not in the arguments (ps shows those).
   export HF_HOME=$HOME_DIR/hf HF_HUB_OFFLINE=1 VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
   exec "$HOME_DIR/venv/bin/vllm" serve "$MODEL" --revision "$REVISION" \
-    --served-model-name gemma --host 127.0.0.1 --port "$PORT" \
+    --served-model-name gemma --uds "$SOCK" \
     --gpu-memory-utilization "$FRACTION" --kv-cache-memory-bytes "$KV_CACHE" --max-model-len "$CONTEXT" --max-num-seqs 4 \
     --limit-mm-per-prompt '{"image": 2, "video": 0, "audio": 0}' \
     --reasoning-parser gemma4 --disable-log-requests
@@ -57,9 +61,9 @@ cmd_health() {
   load_key
   # The key goes in through stdin, so ps does not show it.
   printf 'header = "Authorization: Bearer %s"\n' "$VLLM_API_KEY" |
-    curl -fsS -m 10 -K - -H 'Content-Type: application/json' \
+    curl -fsS -m 10 -K - --unix-socket "$SOCK" -H 'Content-Type: application/json' \
       -d '{"model":"gemma","max_tokens":5,"messages":[{"role":"user","content":"Say OK."}]}' \
-      "http://127.0.0.1:$PORT/v1/chat/completions" >/dev/null && echo "gemma: answers"
+      http://gemma/v1/chat/completions >/dev/null && echo "gemma: answers"
 }
 
 case "${1:-}" in
