@@ -28,6 +28,8 @@ class Stub(BaseHTTPRequestHandler):
             choice = {"index": 0, "finish_reason": None, key: {"role": "assistant", "content": text}}
             return json.dumps({"id": "1", "object": "x", "created": 1, "model": "gemma", "choices": [choice]}).encode()
 
+        if not body.get("stream"):
+            time.sleep(float(sys.argv[3]) if len(sys.argv) > 3 else 0)
         self.send_response(200)
         if not body.get("stream"):
             data = chunk("message", "OK")

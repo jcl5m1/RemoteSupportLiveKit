@@ -56,16 +56,27 @@ works, but the heartbeat rule is then off.
 
 Look first, on the VM: `sudo grep ^LLM_MODEL= agent.env`. If it shows `local:gemma`:
 
-- **The only rollback of the agent is `scripts/gemma/golive.sh rollback`**, on gx10. The
-  image `agent:rollback` is not valid: an agent from before Gemma finds no AI with the
-  settings of Gemma, and callers get no answer. Do not use the commands for the agent below.
+- **To undo one agent release and keep Gemma:** use the image from before that release. It
+  must have Gemma (first one: `b7e7006`). The settings stay. On the VM, no active call:
+
+  ```bash
+  R=us-central1-docker.pkg.dev/hermes-458420/remote-support
+  sudo docker run --rm --entrypoint ls $R/agent:rollback agent/gemma.py   # must be there
+  sudo docker tag $R/agent:rollback $R/agent:latest
+  sudo docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate agent
+  ```
+
+  Then run `scripts/gemma/golive.sh answer` on gx10. `agent:b7e7006` is a fixed tag.
+- **To go back to the AI before Gemma (Kimi):** only `scripts/gemma/golive.sh rollback`, on
+  gx10. An image from before Gemma finds no AI with the settings of Gemma, and callers get
+  no answer. Do not use the commands for the agent below.
 - `golive.sh rollback` stops when the backend is newer than the saved agent. It shows the
   commands for the backend. Do them first, then repeat it.
 - It goes back to the agent from before Gemma: each later fix of the agent is lost. To undo
   only one bad agent change, revert the commit in main and deploy the agent.
 - It uses Kimi again, an outside LLM: get the approval of the project owner first.
 - Do not deploy the agent from a checkout from before Gemma. It has no guard, and the
-  effect is the same as with the image `agent:rollback`. Merge main first.
+  effect is the same as with an image from before Gemma. Merge main first.
 
 ### Without Gemma
 
