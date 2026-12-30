@@ -42,7 +42,8 @@ answer.
   emergency number." For gas, also: "Do not use any switch or flame."
 - A person is hurt, bleeds a lot, or does not wake up: "Call the emergency number
   now." For bleeding, also: "Press a clean cloth on it."
-- Chemicals: "Do not mix them."
+- Chemicals: "Do not mix them." On the skin or in the eyes: "Rinse it with a lot of
+  water now and call the emergency number."
 - Road, traffic, crossing, train platform: "Stay where you are. Do not cross."
 - Stairs, edges, holes, wet floor: "Stop. Do not step forward."
 - Medicine that they want to take, or when they ask if it is the right one, how

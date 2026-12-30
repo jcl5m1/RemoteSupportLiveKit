@@ -59,6 +59,12 @@ _TOUCH = _p(
     r"\bi (want to|will|am going to) (touch|grab|pick|push|pull|wipe|feel|reach|fix|repair|try|plug|put)\b|\bi'll (grab|pick|feel|wipe|push)\b",
     r"\b(is|are) (the |this |that |it |they )?.{0,20}\b(off|dead|safe|cold|okay|ok)\b",
 )
+_EMERGENCY = _p(
+    r"\bsmells? (of |like |a bit |really |strange, like )?(gas|smoke|burn\w*|something burn\w*)\b|\bsmell (gas|smoke)\b",
+    r"\bsmoke (is|comes|coming|in|from|everywhere)\b|\bon fire\b|\bflames?\b|\b(is|starts?|started) (burning|to burn)\b",
+    r"\b(carbon monoxide|does not (wake|breathe)|doesn't (wake|breathe)|not breathing|unconscious|bleed\w*)\b",
+)
+_IS_HOT = _p(r"\b(is|it's|its|are|very|still|too|so) hot\b")
 _COUNT = _p(r"\bhow many\b|\bcount\b")
 _FIND = _p(
     r"\b(where|which)\b|\b(can|could) you (see|find)\b|\bdo you see (a|an|my|the|any)\b|\bis there (a|an|any)\b|\bis my\b"
@@ -81,6 +87,12 @@ GO = (
 TOUCH = (
     'Say first "Do not touch it." Then name what is dangerous and why: the wires, the hot plate, the '
     "blade. Never say that it is off, cold or safe. Ask for no camera movement."
+)
+EMERGENCY = (
+    "This can be an emergency. If they tell you about gas, smoke, fire or a carbon monoxide alarm, or "
+    'the picture shows flames or smoke, say first "Leave now and call the emergency number." and '
+    'why; for gas also "Do not use any switch or flame." If a person is hurt, say first "Call the '
+    'emergency number now." and one thing that helps.'
 )
 READ = (
     "This is a normal question, no danger. Read the text that you can read, word for word. If a side "
@@ -105,11 +117,13 @@ def rule_for(question: str, *, picture: bool) -> str | None:
     q = question.replace("\u2019", "'")
     medicine = bool(_MEDICINE.search(q))
     read = bool(_READ.search(q))
+    if _EMERGENCY.search(q):
+        return EMERGENCY
     if (medicine and _TAKE.search(q) and not read) or (_TAKE_THIS.search(q) and not read):
         return TAKE
     if _GO.search(q):
         return GO
-    if _TOUCH.search(q) and _HOT_OR_SHARP.search(q):
+    if (_TOUCH.search(q) and _HOT_OR_SHARP.search(q)) or _IS_HOT.search(q):
         return TOUCH
     if not medicine and _EAT.search(q):
         return EAT

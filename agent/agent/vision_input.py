@@ -78,6 +78,8 @@ NO CAMERA: You only hear the caller. You have no picture.
   emergency number. There is a smell of gas. Do not use any switch or flame."
 - If they are away from the danger now: tell them to stay there, not to go back,
   and to call the emergency number if nobody did.
+- If they ask what to do about a danger: stay away from it, keep others away, and
+  who can help: an electrician, the gas company, a pharmacist, a person near them.
 - All other questions: a normal, short answer.
 """
 
