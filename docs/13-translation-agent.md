@@ -93,7 +93,8 @@ Every utterance and every relayed delivery is surfaced twice:
    the topic; subscribe only to your own `translation-<identity>` audio track).
 2. **Durable** — via `TranscriptSink` (originals as `translation_stt`, relays
    as `translation_relay` with the language field), when the job metadata
-   carries a `session_id` the backend knows about.
+   carries a `session_id` the backend knows about. No route sends one, so
+   translation calls store no transcript.
 
 ## Configuration (agent/.env)
 
@@ -117,7 +118,7 @@ translation.
 ## Client app: translation_mobile/
 
 A purpose-built Flutter client (`translation_mobile/`, Android-first) with
-17 widget/unit tests (`flutter test`):
+23 widget/unit tests (`flutter test`):
 
 - publishes **microphone only** — audio-only participants, no camera;
 - connects with `autoSubscribe=false` and subscribes ONLY to its own
@@ -127,13 +128,30 @@ A purpose-built Flutter client (`translation_mobile/`, Android-first) with
   + original) and plays the relay feed via the SDK's audio pipeline;
 - declares its preferred language on join and can switch the room relay
   mode from the call screen;
-- joins via deep link, which is how the emulator test harness drives it:
+- joins with a server address and a call code, or with a link that holds them.
+  A link never holds a token: only the server gives one, after the question.
 
 ```
-adb shell am start -a android.intent.action.VIEW \
-  -d "translationmobile://join?url=<wss-url>&token=<jwt>&identity=user-zh&lang=zh" \
-  -n dev.remotesupport.translation_mobile/.MainActivity
+adb shell "am start -a android.intent.action.VIEW \
+  -d 'translationmobile://join?server=<backend-url>&call=team-1&name=Li&lang=zh' \
+  dev.remotesupport.translation_mobile"
 ```
+
+## Consent
+
+The app gets its token from `POST /v1/translation-calls/{call_id}/join`. The
+server asks each person on each join, stores the answer, and gives no token,
+room or worker without a "yes" (#2641). "Do not agree" ends the attempt. The app
+asks for the microphone permission only after the "yes".
+
+The text is `TRANSLATION` in `backend/app/services/consent.py`. It is not the
+recording text v2.0, because these calls are not recorded. It is true only while
+no egress runs for `tr_` rooms, the job has no `session_id`, and the worker does
+not log speech text. A change of one of these needs a new text first.
+
+**The user has not accepted this text yet.** `TRANSLATION_CALLS_ENABLED` is off
+by default and must stay off in production until then. The production compose file
+on the VM also has no translation worker (checked on 2026-12-30).
 
 iOS: not buildable on this machine (no Xcode). The app code is
 platform-neutral; `flutter create --platforms=ios` plus `pod install` in a
@@ -141,14 +159,13 @@ macOS + Xcode environment is the remaining step.
 
 ## Live end-to-end test
 
-`scripts/translation-live-test.py` runs the whole pipeline against real
-LiveKit Cloud: creates a room, dispatches `translation-agent`, joins a
-synthetic Spanish-speaking peer (edge-tts audio published over real
-WebRTC), records the `translation-user-zh` feed — exactly what the app
-user hears — and re-transcribes it with local whisper, matching against
-the corpus references. `--reuse` re-runs against the room/tokens in
-`/tmp/translation_live_test.json` (the script recycles the room to evict
-stale agents). Requires the worker running and `agent/.env` credentials.
+`scripts/translation-live-test.py` joins a synthetic Spanish-speaking person
+through the backend, prints the link for the app, records the relay feed of the
+app user, and re-transcribes it with local whisper against the corpus
+references. `--listener` joins a second synthetic person instead of the app. It
+needs `BACKEND_URL` with `TRANSLATION_CALLS_ENABLED=true` and a running worker. It
+refuses a public backend without `APPROVED_LIVEKIT_USAGE=1`, because LiveKit Cloud
+quota needs the approval of the user.
 
 Verified 2026-10-17: `LIVE TEST PASS` — the recorded app feed transcribed
 to "screen broke and the touch isn't working." matching reference sentence

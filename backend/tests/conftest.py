@@ -151,6 +151,7 @@ def app():
     import app.routers.recordings as recordings_module
     import app.routers.sessions as sessions_module
     import app.routers.transcripts as transcripts_module
+    import app.routers.translation as translation_module
     import app.routers.webhooks as webhooks_module
     import app.services.agent_voice as agent_voice_module
     import app.services.call_events as call_events_module
@@ -180,6 +181,7 @@ def app():
         idle_sweeper_module,
         media_access_module,
         calls_module,
+        translation_module,
         consent_module,
         recorder_module,
     ):

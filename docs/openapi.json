@@ -2182,6 +2182,59 @@
         }
       }
     },
+    "/v1/translation-calls/{call_id}/join": {
+      "post": {
+        "tags": [
+          "translation"
+        ],
+        "summary": "Join Translation Call",
+        "description": "Mint a microphone-only LiveKit token for a translation call. Auth: none\n(code only), but ``403 consent_required`` / ``consent_declined`` without a\n\"yes\" to the translation text.",
+        "operationId": "join_translation_call_v1_translation_calls__call_id__join_post",
+        "parameters": [
+          {
+            "name": "call_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Call Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TranslationJoinRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranslationJoinResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/metrics": {
       "get": {
         "summary": "Metrics",
@@ -4428,6 +4481,51 @@
           "utterances"
         ],
         "title": "TranscriptPage"
+      },
+      "TranslationJoinRequest": {
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "consent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConsentRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "title": "TranslationJoinRequest"
+      },
+      "TranslationJoinResponse": {
+        "properties": {
+          "call_id": {
+            "type": "string",
+            "title": "Call Id"
+          },
+          "livekit": {
+            "$ref": "#/components/schemas/LiveKitCredentials"
+          }
+        },
+        "type": "object",
+        "required": [
+          "call_id",
+          "livekit"
+        ],
+        "title": "TranslationJoinResponse"
       },
       "UtteranceIn": {
         "properties": {

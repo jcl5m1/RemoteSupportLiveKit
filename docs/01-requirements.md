@@ -116,6 +116,8 @@ Requirement IDs are stable. Tests and acceptance criteria reference them.
   there is no unrecorded audio at the head of the call.
 - **FR-7.2** Consent decisions are stored with timestamp, IP, and the exact
   consent-text version shown.
+- **FR-7.5** Translation calls have the same gate with their own text, because
+  they are not recorded (#2641, [13](13-translation-agent.md#consent)).
 - **FR-7.3** "Do not agree" ends the attempt. The answer is stored.
 - **FR-7.4** `scripts/retention.py` applies the retention periods to media, rows
   and the local mirror: 5 years for calls under consent text v2.0. See

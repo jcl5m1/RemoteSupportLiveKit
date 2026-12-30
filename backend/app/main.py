@@ -36,6 +36,7 @@ from .routers import (
     recordings,
     sessions,
     transcripts,
+    translation,
     webhooks,
 )
 from .services import agent_voice as agent_voice_service
@@ -212,6 +213,7 @@ def create_app() -> FastAPI:
     app.include_router(feedback.admin_router)
     app.include_router(webhooks.router)
     app.include_router(calls.router)
+    app.include_router(translation.router)
 
     if get_settings().allow_test_endpoints:
         from .routers import testing

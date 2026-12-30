@@ -91,6 +91,7 @@ OPEN_CALLS_ENABLED=true
 # The record button shows (as in production); there is no egress service
 # locally, so starting a recording fails -- recording tests need LiveKit Cloud.
 OPEN_CALL_RECORDING_ENABLED=true
+TRANSLATION_CALLS_ENABLED=true
 ENVIRONMENT=testenv
 # Objects on local disk instead of GCS; /show may fetch the local test assets.
 LOCAL_STORAGE_DIR=$TESTENV/storage

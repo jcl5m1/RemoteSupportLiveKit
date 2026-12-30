@@ -1,7 +1,7 @@
 name: translation_mobile
 description: Audio-only multilingual translation call client for the LiveKit translation bridge.
 publish_to: "none"
-version: 0.1.0+1
+version: 0.2.0+2
 
 environment:
   sdk: ">=3.5.0 <4.0.0"
@@ -14,6 +14,7 @@ dependencies:
   livekit_client: ^2.11.0
   permission_handler: ^11.3.0
   app_links: ^6.3.0
+  http: ^1.2.0 # already in the app through livekit_client
 
 dev_dependencies:
   flutter_test:

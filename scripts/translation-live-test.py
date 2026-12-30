@@ -1,132 +1,110 @@
 #!/usr/bin/env python3
-"""Live end-to-end test of the translation bridge against real LiveKit Cloud.
+"""End-to-end test of a translation call through the backend (docs/13).
 
-Creates a room, dispatches the ``translation-agent`` worker, and joins a
-synthetic Spanish-speaking peer (user-es) that:
+A synthetic Spanish-speaking person joins a translation call as the app does:
+``POST /v1/translation-calls/<call>/join`` with an answer to the consent question
+(#2641). The script makes no LiveKit token itself. It then
 
   * publishes microphone audio (edge-tts generated speech from the test corpus),
-  * records the ``translation-user-zh`` feed — exactly what the app user
-   hears (a speaker never receives their own relay),
+  * records the ``translation-<identity>`` feed of the other person: what the
+    app user hears (a speaker never receives their own relay),
   * re-transcribes the recording with local whisper and compares it against
     the corpus reference translation.
 
-Connection details for the Flutter app (translation_mobile) are written to
-/tmp/translation_live_test.json so a second participant can join from the
-Android emulator while this runs:
+The other person is the app (translation_mobile): open the printed link on the
+emulator, and answer the question there. ``--listener`` joins a second synthetic
+person instead.
 
-    agent/.venv/bin/python scripts/translation-live-test.py          # fresh room
-    agent/.venv/bin/python scripts/translation-live-test.py --reuse  # same room/tokens
+    agent/.venv/bin/python scripts/translation-live-test.py              # with the app
+    agent/.venv/bin/python scripts/translation-live-test.py --listener   # without
 
-``--reuse`` re-dispatches the agent into the existing room from the JSON file
-(tokens stay valid for an hour), so the app side does not need reconfiguring
-between retries.
-
-Requires agent/.env credentials and the translation worker running
-(``python -m agent.translation_worker start``).
+BACKEND_URL (default http://127.0.0.1:8000) is a backend with
+TRANSLATION_CALLS_ENABLED=true, with the translation worker running
+(``python -m agent.translation_worker start``). Use a local stack without
+LiveKit Cloud. The script refuses a public backend unless APPROVED_LIVEKIT_USAGE=1
+is set, after the user approved the quota.
 """
 
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import os
 import sys
 import time
+import urllib.error
+import urllib.request
 import wave
-from datetime import timedelta
 from pathlib import Path
+from urllib.parse import urlencode, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent"))
 
-from livekit import api, rtc  # noqa: E402
+from livekit import rtc  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("translation-live-test")
 
-AGENT_DIR = Path(__file__).resolve().parent.parent / "agent"
-ENV_FILE = AGENT_DIR / ".env"
-OUT_FILE = Path("/tmp/translation_live_test.json")
+BACKEND_URL = os.environ.get("BACKEND_URL", "http://127.0.0.1:8000").rstrip("/")
 RELAY_WAV = Path("/tmp/relay-to-app.wav")
-AGENT_NAME = "translation-agent"
 ES_SENTENCE_IDX = [0, 7, 15]  # corpus sentences the synthetic peer speaks
 SPEAK_LANGUAGE = "es"
 EXPECTED_RELAY_LANGUAGE = "en"  # ENGLISH_RELAY is the default mode
 
 
-def _load_env(path: Path) -> dict[str, str]:
-    env: dict[str, str] = {}
-    for line in path.read_text().splitlines():
-        if "=" in line and not line.strip().startswith("#"):
-            k, v = line.split("=", 1)
-            env[k.strip()] = v.strip().strip('"').strip("'")
-    return env
-
-
-def _token_for(env: dict[str, str], identity: str, room: str) -> str:
-    return (
-        api.AccessToken(env["LIVEKIT_API_KEY"], env["LIVEKIT_API_SECRET"])
-        .with_identity(identity)
-        .with_grants(
-            api.VideoGrants(
-                room_join=True,
-                room=room,
-                can_publish=True,
-                can_subscribe=True,
-            )
-        )
-        .with_ttl(timedelta(hours=1))
-        .to_jwt()
+def _post(call: str, name: str, consent: dict | None) -> tuple[int, dict]:
+    request = urllib.request.Request(
+        f"{BACKEND_URL}/v1/translation-calls/{call}/join",
+        data=json.dumps({"display_name": name, "consent": consent}).encode(),
+        headers={"Content-Type": "application/json", "User-Agent": "translation-live-test"},
     )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as resp:
+            return resp.status, json.load(resp)
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.load(exc)
+
+
+def _join(call: str, name: str) -> dict:
+    """Join as a synthetic person: no person speaks, so the script agrees."""
+    status, body = _post(call, name, None)
+    if status != 403 or body["error"]["code"] != "consent_required":
+        raise SystemExit(f"the server did not ask for consent: HTTP {status} {body}")
+    version = body["error"]["details"]["consent_text_version"]
+    status, body = _post(call, name, {"accepted": True, "consent_text_version": version})
+    if status != 200:
+        raise SystemExit(f"join failed: HTTP {status} {body}")
+    return body["livekit"]
+
+
+def _refuse_cloud() -> None:
+    """A join starts the worker, so check before the first request."""
+    host = urlsplit(BACKEND_URL).hostname or ""
+    try:
+        local = ipaddress.ip_address(host).is_private
+    except ValueError:
+        local = host == "localhost"
+    if not local and os.environ.get("APPROVED_LIVEKIT_USAGE") != "1":
+        raise SystemExit(f"{host} is not a local backend: ask the user before you spend quota")
 
 
 async def main() -> int:
-    reuse = "--reuse" in sys.argv
-    env = _load_env(ENV_FILE)
-    url = env["LIVEKIT_URL"]
-
-    lkapi = api.LiveKitAPI(url, env["LIVEKIT_API_KEY"], env["LIVEKIT_API_SECRET"])
-
-    if reuse and OUT_FILE.exists():
-        conn = json.loads(OUT_FILE.read_text())
-        room_name = conn["room"]
-        es_token = conn["es_token"]
-        logger.info("reusing room %s", room_name)
-    else:
-        room_name = f"translation-live-{int(time.time())}"
-        await lkapi.room.create_room(api.CreateRoomRequest(name=room_name))
-        logger.info("room created: %s", room_name)
-        es_token = _token_for(env, "user-es", room_name)
-        OUT_FILE.write_text(
-            json.dumps(
-                {
-                    "server_url": url,
-                    "room": room_name,
-                    "app_identity": "user-zh",
-                    "app_token": _token_for(env, "user-zh", room_name),
-                    "app_language": "zh",
-                    "es_token": es_token,
-                },
-                indent=2,
-            )
-        )
-        logger.info("app connection details written to %s", OUT_FILE)
-
-    await lkapi.agent_dispatch.create_dispatch(
-        api.CreateAgentDispatchRequest(agent_name=AGENT_NAME, room=room_name)
-    )
-    logger.info("dispatched %s", AGENT_NAME)
-    await lkapi.room.delete_room(api.DeleteRoomRequest(room=room_name))
-    await lkapi.room.create_room(api.CreateRoomRequest(name=room_name))
-    logger.info("room recycled: %s", room_name)
+    _refuse_cloud()
+    call = f"live-{int(time.time())}"
+    speaker = _join(call, "Speaker")
+    link = urlencode({"server": BACKEND_URL, "call": call, "name": "App", "lang": "zh"})
+    logger.info("app link: translationmobile://join?%s", link)
 
     room = rtc.Room()
     relay_frames: list[rtc.AudioFrame] = []
     agent_joined = asyncio.Event()
+    own_feed = f"translation-{speaker['identity']}"
 
     @room.on("track_subscribed")
     def _on_track(track: rtc.Track, pub, participant):
-        if pub.name != "translation-user-zh":
+        if not pub.name.startswith("translation-") or pub.name == own_feed:
             return
         logger.info("subscribed to relay feed %s", pub.name)
 
@@ -143,10 +121,13 @@ async def main() -> int:
         if p.identity.startswith("agent-"):
             agent_joined.set()
 
-    await room.connect(url, es_token)
-    logger.info("synthetic peer joined as user-es")
-    # Re-joins after a room recycle lose the control message, and a
-    # declaration is more reliable than first-utterance detection anyway.
+    await room.connect(speaker["ws_url"], speaker["token"])
+    logger.info("synthetic peer joined as %s", speaker["identity"])
+    listener = rtc.Room()
+    if "--listener" in sys.argv:
+        creds = _join(call, "Listener")
+        await listener.connect(creds["ws_url"], creds["token"])
+    # A declaration is more reliable than first-utterance detection.
     await asyncio.sleep(3)
     await room.local_participant.publish_data(
         json.dumps({"preferred_language": SPEAK_LANGUAGE}).encode(),
@@ -172,7 +153,14 @@ async def main() -> int:
             logger.error("translation-agent did not join within 90s")
             return 1
 
-    # Give the bridge a moment to publish the per-participant feeds.
+    # Wait for the other person; then give the bridge a moment for the feeds.
+    for _ in range(120):
+        if sum(not p.identity.startswith("agent-") for p in room.remote_participants.values()):
+            break
+        await asyncio.sleep(1)
+    else:
+        logger.error("no other person joined within 120 s")
+        return 1
     await asyncio.sleep(8)
 
     from agent.translation.synthesizer import EdgeTTSSynthesizer  # noqa: PLC0415
@@ -197,9 +185,9 @@ async def main() -> int:
 
     # Translation + TTS run behind the STT final; give the relay time to
     # arrive before hanging up.
-    await asyncio.sleep(150)
+    await asyncio.sleep(float(os.environ.get("RELAY_WAIT_SECONDS", "150")))
+    await listener.disconnect()
     await room.disconnect()
-    await lkapi.aclose()
 
     if not relay_frames:
         logger.error("no relay audio received — FAIL")
@@ -258,7 +246,9 @@ async def main() -> int:
         score, [round(s, 2) for s in per_sentence], matched, len(ES_SENTENCE_IDX),
     )
 
-    ok = info.language == EXPECTED_RELAY_LANGUAGE and matched >= 1
+    # The more sentences arrive, the lower each single score: a relay with all
+    # three gives about 0.5 each. The score against the full text covers that.
+    ok = info.language == EXPECTED_RELAY_LANGUAGE and (score >= 0.8 or matched >= 1)
     logger.info("LIVE TEST %s", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 

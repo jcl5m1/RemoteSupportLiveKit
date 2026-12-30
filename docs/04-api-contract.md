@@ -403,6 +403,14 @@ and returns `{ "call_id", "livekit": LiveKitCredentials }` with a fresh
 `guest-<name>-xxxxxxxx` identity, plus `recording_enabled`. `400 invalid_call_id`
 on a malformed id.
 
+### `POST /v1/translation-calls/{call_id}/join`
+For `translation_mobile/` ([13](13-translation-agent.md)). `404` unless
+`TRANSLATION_CALLS_ENABLED=true` (default off). Auth: none. Body and refusals as
+in `POST /v1/calls/{call_id}/join`, but `details` holds the translation text: a
+"yes" to the recording text does not count. Creates the room `tr_<call_id>` with
+the translation worker and returns `{ "call_id", "livekit": LiveKitCredentials }`.
+The token can publish a microphone only.
+
 ### `POST /v1/calls/{call_id}/end`
 Called by the web client when the **last** participant hangs up (the hang-up
 button otherwise just leaves). Auth: this call's LiveKit token (any participant). Stops all recording egress

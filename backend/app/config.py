@@ -142,6 +142,14 @@ class Settings(BaseSettings):
     google_maps_api_key: str = ""
     google_maps_map_id: str = ""
 
+    # --- Translation calls (docs/13) -------------------------------------
+    # Audio-only rooms (``tr_`` prefix) with the translation worker. Keep off in
+    # production until the user accepts the consent text (services/consent.py,
+    # TRANSLATION); a call also spends the quota of the worker's AI services.
+    translation_calls_enabled: bool = False
+    translation_agent_name: str = "translation-agent"
+    translation_call_max_participants: int = 12
+
     # --- Rate limits ---------------------------------------------------
     utterance_rate_limit: int = 600
     utterance_rate_limit_window_seconds: int = 60

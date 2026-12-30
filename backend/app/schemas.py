@@ -168,6 +168,17 @@ class OpenCallJoinResponse(BaseModel):
     recording_enabled: bool = False
 
 
+class TranslationJoinRequest(BaseModel):
+    display_name: str | None = Field(default=None, max_length=64)
+    # Without it the join is refused with ``consent_required``.
+    consent: ConsentRequest | None = None
+
+
+class TranslationJoinResponse(BaseModel):
+    call_id: str
+    livekit: LiveKitCredentials
+
+
 class PublicConfig(BaseModel):
     """Firebase web config for browser Google sign-in (not secret)."""
 

@@ -219,7 +219,7 @@ caller's app. They are null for older apps.
 | `session_id` | `uuid` FK | null for open calls |
 | `accepted` | `boolean` NOT NULL | |
 | `role` | `text` NOT NULL | `caller`, `support` or `guest` |
-| `call_id` | `text` | open calls; `session_id` is then null |
+| `call_id` | `text` | open calls: the code; translation calls: the room name `tr_<code>`; `session_id` is then null |
 | `identity`, `display_name` | `text` | the person who answered |
 | `consent_text_version` | `text` NOT NULL | e.g. `v2.0`, see `services/consent.py` |
 | `ip_address` | `inet` | |

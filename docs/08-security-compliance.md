@@ -109,6 +109,7 @@ every person and every type of call:
 | Support caller | `POST /v1/sessions/{id}/consent`, `/token/refresh` | no token |
 | Supporter | `POST /v1/sessions/join` | `403`, the session does not change |
 | Open-call guest | `POST /v1/calls/{id}/join` | `403`, no room is created |
+| Translation-call guest | `POST /v1/translation-calls/{id}/join` | `403`, no room, no worker (own text, not for training) |
 
 A client that skips the question has no way to connect. As a second check, no
 egress starts for a person without a stored "yes" (`services/egress.py`,

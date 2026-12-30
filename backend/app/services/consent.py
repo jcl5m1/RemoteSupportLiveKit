@@ -15,7 +15,11 @@ add a new version. History:
   v1.0  "... recorded and transcribed to help resolve your support request."
         Support callers only. Does not name development or training.
   v2.0  Names feedback, development and training, including AI models.
-        Everyone, in every call.
+        Everyone, in every call that can be recorded.
+  translation-v1.0-draft
+        Translation calls only (#2641). They are not recorded, so v2.0 would be
+        false there. The user has not accepted this text yet: keep
+        ``TRANSLATION_CALLS_ENABLED`` off in production until then.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from __future__ import annotations
 import ipaddress
 import uuid
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Any
 
 from fastapi import HTTPException, Request, status
@@ -42,6 +47,43 @@ CONSENT_TEXT = (
     "models. Do you agree?"
 )
 
+
+@dataclass(frozen=True)
+class Question:
+    """One consent text with its version, and the messages of its refusals."""
+
+    version: str
+    text: str
+    # For apps that cannot ask, so it says what to do.
+    required: str
+    declined: str
+
+
+RECORDING = Question(
+    version=CONSENT_TEXT_VERSION,
+    text=CONSENT_TEXT,
+    required="Please update the app to join this call. Calls now need your consent to "
+    "recording, and this app version cannot ask for it.",
+    declined="You did not agree to the recording, so the call did not start.",
+)
+
+# True only while a translation call has no egress, its job has no
+# ``session_id`` (which would store the transcript), and the worker writes no
+# speech text to its log. Change one of these: write a new text first.
+TRANSLATION = Question(
+    version="translation-v1.0-draft",
+    text=(
+        "AI translates this call. We send your voice and your words to AI services, "
+        "also to services of other companies. They change your speech to text, "
+        "translate it, and speak the translation. The other people in the call can get "
+        "your voice, your words and the translation. We do not record this call, and "
+        "we do not save the text. Do you agree?"
+    ),
+    required="Please update the app to join this call. Translation calls now need your "
+    "consent, and this app version cannot ask for it.",
+    declined="You did not agree, so the call did not start.",
+)
+
 # Versions whose text names development and training. A recording may be used
 # for training only if every person in it accepted one of these.
 TRAINING_CONSENT_VERSIONS = frozenset({"v2.0"})
@@ -55,33 +97,25 @@ def training_allowed(versions: Iterable[str | None]) -> bool:
     return bool(found) and all(v in TRAINING_CONSENT_VERSIONS for v in found)
 
 
-def prompt() -> dict[str, str]:
-    return {"consent_text_version": CONSENT_TEXT_VERSION, "consent_text": CONSENT_TEXT}
+def prompt(question: Question = RECORDING) -> dict[str, str]:
+    return {"consent_text_version": question.version, "consent_text": question.text}
 
 
-def _refuse(code: str, message: str) -> HTTPException:
+def _refuse(code: str, message: str, question: Question) -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
-        detail={"error": {"code": code, "message": message, "details": prompt()}},
+        detail={"error": {"code": code, "message": message, "details": prompt(question)}},
     )
 
 
-def required_error() -> HTTPException:
+def required_error(question: Question = RECORDING) -> HTTPException:
     """No answer yet, or an answer to an older text. ``details`` has the text to
-    show; the client asks and sends the request again. Apps that cannot ask show
-    ``message`` as it is, so it says what to do."""
-    return _refuse(
-        "consent_required",
-        "Please update the app to join this call. Calls now need your consent to "
-        "recording, and this app version cannot ask for it.",
-    )
+    show; the client asks and sends the request again."""
+    return _refuse("consent_required", question.required, question)
 
 
-def declined_error() -> HTTPException:
-    return _refuse(
-        "consent_declined",
-        "You did not agree to the recording, so the call did not start.",
-    )
+def declined_error(question: Question = RECORDING) -> HTTPException:
+    return _refuse("consent_declined", question.declined, question)
 
 
 def _ip(request: Request) -> str | None:
@@ -125,19 +159,20 @@ async def check_answer(
     db: AsyncSession,
     request: Request,
     answer: schemas.ConsentRequest | None,
+    question: Question = RECORDING,
     **who: Any,
 ) -> None:
     """Gate for the join endpoints: store the answer and return only if it is a
     "yes" to the current text. Raises ``consent_required`` or
     ``consent_declined``; a "no" is committed before the raise."""
     if answer is None:
-        raise required_error()
+        raise required_error(question)
     if not answer.accepted:
         add_event(db, request, accepted=False, version=answer.consent_text_version, **who)
         await db.commit()
-        raise declined_error()
-    if answer.consent_text_version != CONSENT_TEXT_VERSION:
-        raise required_error()
+        raise declined_error(question)
+    if answer.consent_text_version != question.version:
+        raise required_error(question)
     add_event(db, request, accepted=True, version=answer.consent_text_version, **who)
 
 
