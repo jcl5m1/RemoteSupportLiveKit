@@ -273,10 +273,10 @@ recording test is skipped locally. Run it against the deployed backend (e.g.
 
 ### Agent TTS fallback
 
-LiveKit Cloud Inference TTS currently fails in this project with
-`no audio frames were pushed` across providers/voices. The agent therefore defaults
-to `USE_DUMMY_TTS=true`: a local sine-wave `ToneTTS` shim that satisfies the speech
-scheduler so text replies still flow to the transcript sink. The audio is not
-intelligible speech, but it keeps the dialogue loop functional for regression
-testing. Set `USE_DUMMY_TTS=false` to re-test cloud TTS once the provider issue is
-resolved.
+The agent speaks with `TTS_MODEL` (`deepgram/aura-2:athena`, verified 2026-12-30,
+#2620). When that model fails (provider error, used-up inference credit), the agent
+plays a tone (`agent/agent/dummy_tts.py`) in place of the words. The call goes on, the
+text replies still reach the transcript, and the agent tries the real voice again after
+each reply. The agent log has `tts_failed` and `tts_recovered` lines with the session id.
+Set `USE_DUMMY_TTS=true` only for a test that must not spend TTS credit: the caller then
+hears tones and no words.

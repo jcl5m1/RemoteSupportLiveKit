@@ -38,12 +38,10 @@ class AgentSettings(BaseSettings):
     # sample voice for Deepgram Aura-2.
     tts_model: str = "deepgram/aura-2:athena"
 
-    # Fallback local tone generator.  LiveKit Cloud Inference TTS is failing in
-    # this project (``no audio frames were pushed`` across providers/models), so
-    # the agent uses a simple sine-wave TTS shim by default for headless
-    # regression and to keep the speech scheduler moving.  Set this to false to
-    # try LiveKit Inference TTS once the cloud issue is resolved.
-    use_dummy_tts: bool = True
+    # Play tones instead of speech (dummy_tts.ToneTTS): no TTS credit, but the
+    # caller hears no words. For tests only. Real speech also falls back to
+    # tones for as long as the TTS model fails (models.make_agent_tts).
+    use_dummy_tts: bool = False
     # The support stream uses the same model identifier but a SEPARATE STT
     # instance -- sharing one instance across two streams is not safe.
     support_stt_model: str | None = None
@@ -85,9 +83,8 @@ class AgentSettings(BaseSettings):
     # the map fall back to ``tts_model``.
     translation_tts_voices: str = "es=deepgram/aura-2:athena"
     # TTS backend for the spoken relay. "livekit" resolves voices through
-    # Cloud Inference, but Inference TTS currently emits no audio frames in
-    # this project (see ToneTTS in agent/main.py) — the relay would be
-    # silence. "edge" uses edge-tts neural voices (network required); it is
+    # Cloud Inference; only English deepgram/aura-2 is verified there
+    # (#2620). "edge" uses edge-tts neural voices (network required); it is
     # the only backend verified to produce audio for en/zh/es/tl.
     translation_tts_backend: str = "edge"
     # Language spoken to a NATIVE_RELAY listener whose language is unknown.

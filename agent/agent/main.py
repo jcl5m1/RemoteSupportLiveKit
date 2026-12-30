@@ -32,7 +32,6 @@ from livekit.agents import Agent, AgentSession, llm, room_io
 from . import models
 from .config import get_agent_settings
 from .control import ControlPlane
-from .dummy_tts import ToneTTS
 from .prompts import compose_instructions, is_direct_address
 from .state import AgentMode, SessionState
 from .support_transcriber import SupportTranscriber
@@ -105,11 +104,7 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     sink = TranscriptSink(state=state, settings=settings)
     ctx.add_shutdown_callback(sink.flush_and_close)
 
-    # LiveKit Cloud Inference TTS is failing in this project with
-    # ``no audio frames were pushed`` for every model/voice tried.  Use a local
-    # sine-wave TTS shim by default so the speech scheduler keeps moving and
-    # text replies still flow to the transcript sink.
-    tts = ToneTTS() if settings.use_dummy_tts else models.make_tts(settings.tts_model, settings)
+    tts = models.make_agent_tts(settings, session_id=state.session_id)
 
     # LiveKit Inference IDs, or ``local:`` self-hosted models (agent/models.py).
     # Local STT is utterance-at-a-time, so the session needs a VAD to cut speech.

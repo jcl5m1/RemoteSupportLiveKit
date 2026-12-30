@@ -1,10 +1,10 @@
-"""Placeholder TTS for headless regression.
+"""Tone generator in place of a TTS model.
 
-LiveKit Cloud Inference TTS fails in this project with ``no audio frames were
-pushed`` for every model/voice.  Rather than leave the agent speech scheduler
-stuck, this minimal local TTS emits a simple sine-wave tone for the estimated
-duration of each reply.  The audio is not intelligible speech, but it satisfies
-the agent runtime so text replies continue to flow to the transcript sink.
+It emits a sine-wave tone for the estimated duration of each reply. The audio
+is not speech, but it satisfies the agent runtime, so text replies still reach
+the transcript sink. Used as the fallback while the real TTS fails
+(models.make_agent_tts), and alone with ``USE_DUMMY_TTS=true`` in tests that
+must not spend TTS credit.
 """
 
 from __future__ import annotations

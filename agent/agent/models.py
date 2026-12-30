@@ -14,14 +14,18 @@ models against a self-hosted LiveKit server.
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 from livekit.agents import DEFAULT_API_CONNECT_OPTIONS, inference, llm, stt, tts
 
+from .dummy_tts import ToneTTS
 from .local_stt import PREFIX, from_spec
 
 if TYPE_CHECKING:
     from .config import AgentSettings
+
+logger = logging.getLogger("support-agent")
 
 
 def is_local(spec: str) -> bool:
@@ -89,3 +93,35 @@ def make_tts(spec: str, settings: AgentSettings) -> tts.TTS:
         api_key=settings.local_stt_api_key or "local",
         response_format="pcm",  # raw 24 kHz 16-bit mono
     )
+
+
+def make_agent_tts(settings: AgentSettings, *, session_id: str) -> tts.TTS:
+    """TTS for the support agent: real speech, with tones while it fails.
+
+    Without the fallback, a TTS failure (provider error, used-up inference
+    credit) closes the ``AgentSession`` after a few replies, and the text
+    replies stop too. With it, the reply text still reaches the transcript, the
+    caller hears a tone, and the adapter tries the real voice again in the
+    background after each reply.
+    """
+    if settings.use_dummy_tts:
+        logger.warning("speech output is off (USE_DUMMY_TTS): session=%s hears tones", session_id)
+        return ToneTTS()
+
+    speech = make_tts(settings.tts_model, settings)
+    adapter = tts.FallbackAdapter([speech, ToneTTS()], max_retry_per_tts=1)
+
+    @adapter.on("tts_availability_changed")
+    def _on_change(ev: tts.AvailabilityChangedEvent) -> None:
+        if ev.tts is not speech:
+            return
+        if ev.available:
+            logger.info("tts_recovered session=%s model=%s", session_id, settings.tts_model)
+        else:
+            logger.error(
+                "tts_failed session=%s model=%s: the caller hears tones until it recovers",
+                session_id,
+                settings.tts_model,
+            )
+
+    return adapter

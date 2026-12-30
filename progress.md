@@ -250,7 +250,7 @@
 35. **Test support identity is synthetic.** `/internal/test/support-token` uses `support-test-support` as the support user id. It is meant for one test run per session; a second call returns `409 role_occupied` if the support slot is already filled.
 36. **Headless Chromium fake media.** The Playwright harness launches Chromium with `--use-fake-device-for-media-stream` and `--use-fake-ui-for-media-stream` so no physical camera/mic are needed. Video bytes flow; audio bytes may be silence but still increase once stats are populated.
 37. **LiveKit JS SDK peer-connection structure.** In the pinned `livekit-client@2.x`, the active peer connection is reached via `room.engine.pcManager.publisher._pc` (the wrapper exposes `_pc`). Receiving tracks are enumerated via `pc.getStats()` rather than `pc.getReceivers()` because `getReceivers()` returns wrappers, not raw receivers in this build.
-38. **LiveKit Cloud Inference TTS is currently unusable in this project.** Every provider/voice tried emitted `no audio frames were pushed`. The agent therefore defaults to `USE_DUMMY_TTS=true`, which uses a local sine-wave `ToneTTS` so the speech scheduler can advance and text replies still flow to the transcript sink. Real speech audio is not produced; set `USE_DUMMY_TTS=false` to re-test cloud TTS once the issue is resolved.
+38. **LiveKit Cloud Inference TTS works again (#2620, 2026-12-30).** `deepgram/aura-2:athena` gives real speech, so `USE_DUMMY_TTS` is `false` by default. A failed TTS falls back to tones for as long as it fails.
 39. **Caller speech in the headless web client is repeated once with a silence gap.** The 2.3-second `caller_prompt.wav` clip is played twice with an 8-second silence gap so the agent's STT has a fresh utterance to transcribe even if it joins after the first play has already started.
 40. **Recording egress tests require a public backend URL.** LiveKit Cloud sends `track_published`, `egress_ended`, and `room_finished` webhooks to the backend. When the backend is `localhost`, those webhooks cannot be delivered, so egress never starts and transcript export is not triggered. The E2E recordings test is skipped locally and must run against the deployed backend.
 
@@ -282,7 +282,7 @@
 11. Consider granting the VM's compute service account `roles/artifactregistry.reader` so `docker compose pull` works without the tar-load workaround.
 12. Add the required GitHub repository secrets (`E2E_BACKEND_URL`, `E2E_SERVICE_API_KEY`, `E2E_LIVEKIT_URL`) to enable the nightly E2E workflow.
 13. Set up alerting rules and dashboards once a monitoring stack is chosen.
-14. Investigate and resolve the LiveKit Cloud Inference TTS `no audio frames were pushed` failure so `USE_DUMMY_TTS` can default back to `false`.
+14. (Done, #2620) LiveKit Cloud Inference TTS works; `USE_DUMMY_TTS` is `false` by default.
 15. Run `test_recordings_and_transcript_after_session_end` against the deployed backend (`https://remotesupport.lgitech.net`) to verify egress and transcript export end-to-end.
 16. Add lifecycle-specific E2E assertions for agent reconnection after caller network drop and after support joins mid-call.
 
