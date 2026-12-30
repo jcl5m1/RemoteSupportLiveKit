@@ -22,7 +22,7 @@ the full worker on gx10 with a standby worker on the VM.
 | gx10 off during a call | The same worker speaks the message and keeps the context | LiveKit needs about 15 s to see the loss. A new worker starts without the context. |
 | Two workers with one name | Not necessary | LiveKit has no priority between workers. It selects an available one, so the standby needs a health check of gx10. |
 | Secrets on gx10 | Gemma key only | LiveKit keys and the service key |
-| Delay | One round trip gx10 to VM for each answer (measured: 44 to 54 ms) | Speech services are remote |
+| Delay | Measured from a container on the VM through the tunnel: 140 to 215 ms with a new connection for each request | Speech services are remote |
 
 ## When Gemma does not answer
 
