@@ -52,7 +52,7 @@ class _CallControlsWidgetState extends State<CallControlsWidget> {
         ),
         _ControlButton(
           icon: Icons.call_end,
-          label: 'End',
+          label: 'End call',
           backgroundColor: Colors.red,
           onPressed: () => widget.controller.endCall(),
         ),
@@ -83,11 +83,14 @@ class _ControlButton extends StatelessWidget {
           backgroundColor: backgroundColor ?? Colors.white24,
           child: IconButton(
             icon: Icon(icon, color: Colors.white),
+            tooltip: label, // the button name for screen readers
             onPressed: onPressed,
           ),
         ),
         const SizedBox(height: 4),
-        Text(label, style: const TextStyle(color: Colors.white, fontSize: 12)),
+        ExcludeSemantics(
+          child: Text(label, style: const TextStyle(color: Colors.white, fontSize: 12)),
+        ),
       ],
     );
   }

@@ -78,7 +78,9 @@ def _pictures(ctx: llm.ChatContext) -> int:
 
 class _Call:
     def __init__(self, *, mode=AgentMode.SOLO, ai=True, vision=True) -> None:
-        self.state = SimpleNamespace(mode=mode, ai_enabled=ai, caller_identity="caller")
+        self.state = SimpleNamespace(
+            mode=mode, ai_enabled=ai, caller_identity="caller", support_unverified=False
+        )
         self.camera = CallerCamera("caller")
         self.camera.latest = _frame()
         self.llm = _Recorder()

@@ -16,6 +16,11 @@ JOINS_ATTEMPTED = Counter(
     ["result"],
 )
 
+JOIN_ALARMS = Counter(
+    "remote_support_join_alarms_total",
+    "Times that too many wrong join codes made the sign-in necessary",
+)
+
 CONSENT_DECISIONS = Counter(
     "remote_support_consent_decisions_total",
     "Consent accept/decline decisions",

@@ -44,6 +44,7 @@ class CallController extends StateNotifier<CallState> {
   Timer? _transcriptPollTimer;
   String? _sessionId;
   String? _lastWsUrl;
+  String? _supportToken;
 
   CallController(this._apiClient) : super(const CallState(myRole: Role.caller));
 
@@ -59,14 +60,19 @@ class CallController extends StateNotifier<CallState> {
     required String sessionId,
     DateTime? tokenExpiresAt,
     String? joinCode,
+    String? supportToken, // supporter: private token of this device
+    bool signedIn = false,
   }) async {
+    _supportToken = supportToken;
     _sessionId = sessionId;
     _lastWsUrl = wsUrl;
-    state = state.copyWith(
+    // A new state: nothing of an earlier call stays.
+    state = CallState(
       status: ConnectionStatus.connecting,
       myRole: role,
       sessionId: sessionId,
       joinCode: joinCode,
+      signedIn: signedIn,
     );
 
     _room = Room(
@@ -87,15 +93,20 @@ class CallController extends StateNotifier<CallState> {
 
     try {
       await _room!.connect(wsUrl, token);
-      await _room!.localParticipant?.setCameraEnabled(true);
-      await _room!.localParticipant?.setMicrophoneEnabled(true);
       _listen();
+      // The server permits the camera and the microphone of a supporter without
+      // sign-in after the assistant told the caller who joined.
+      if (_room!.localParticipant?.permissions.canPublish ?? true) {
+        await _publish();
+      } else {
+        state = state.copyWith(waitsForNotice: true);
+      }
       _classifyExistingParticipants();
       state = state.copyWith(status: ConnectionStatus.connected);
       if (tokenExpiresAt != null) {
         scheduleTokenRefresh(tokenExpiresAt);
       }
-      if (role == Role.support) {
+      if (role == Role.support && signedIn) {
         _startTranscriptPoll();
       }
     } catch (e) {
@@ -105,6 +116,11 @@ class CallController extends StateNotifier<CallState> {
       );
       rethrow;
     }
+  }
+
+  Future<void> _publish() async {
+    await _room?.localParticipant?.setCameraEnabled(true);
+    await _room?.localParticipant?.setMicrophoneEnabled(true);
   }
 
   void _listen() {
@@ -119,6 +135,14 @@ class CallController extends StateNotifier<CallState> {
           _onParticipantConnected(event.participant);
         } else if (event is ParticipantDisconnectedEvent) {
           _onParticipantDisconnected(event.participant);
+        } else if (event is ParticipantPermissionsUpdatedEvent) {
+          if (state.waitsForNotice &&
+              event.participant is LocalParticipant &&
+              event.permissions.canPublish) {
+            state = state.copyWith(waitsForNotice: false);
+            await _publish();
+            state = state.copyWith();
+          }
         } else if (event is TrackSubscribedEvent) {
           // Force a rebuild so new renderers attach.
           state = state.copyWith();
@@ -135,7 +159,9 @@ class CallController extends StateNotifier<CallState> {
         } else if (event is DataReceivedEvent) {
           // lk.transcription text stream arrives here in some LiveKit client
           // versions; handle both paths for robustness.
-          if (event.topic == kTranscriptionTopic) {
+          // Only from the agent: another person could send false captions.
+          final fromAgent = event.participant?.identity.startsWith('agent') ?? false;
+          if (fromAgent && event.topic == kTranscriptionTopic) {
             _onTranscriptionText(event.data);
           }
         }
@@ -180,20 +206,23 @@ class CallController extends StateNotifier<CallState> {
     );
   }
 
+  /// Identity prefix of the person on the other side.
+  String get _otherPerson => state.myRole == Role.support ? 'caller-' : 'support-';
+
   void _onParticipantConnected(RemoteParticipant participant) {
     final identity = participant.identity;
-    if (identity.startsWith('support-')) {
+    if (identity.startsWith(_otherPerson)) {
       state = state.copyWith(remoteHuman: participant);
-    } else if (identity == 'agent') {
+    } else if (identity.startsWith('agent')) {
       state = state.copyWith(agent: participant);
     }
   }
 
   void _onParticipantDisconnected(RemoteParticipant participant) {
     final identity = participant.identity;
-    if (identity.startsWith('support-')) {
+    if (identity.startsWith(_otherPerson)) {
       state = state.copyWith(remoteHuman: null);
-    } else if (identity == 'agent') {
+    } else if (identity.startsWith('agent')) {
       state = state.copyWith(agent: null);
     }
   }
@@ -328,10 +357,12 @@ class CallController extends StateNotifier<CallState> {
   Future<void> _refreshToken() async {
     if (_sessionId == null) return;
     try {
-      final result = await _apiClient.refreshToken(_sessionId!);
-      final livekit = result['livekit'] as Map<String, dynamic>?;
-      final newToken = livekit?['token'] as String?;
-      final expiresAt = _parseIso(livekit?['expires_at'] as String?);
+      final supportToken = _supportToken;
+      final result = supportToken == null
+          ? await _apiClient.refreshToken(_sessionId!)
+          : await _apiClient.reconnectSupport(_sessionId!, supportToken);
+      final newToken = result['token'] as String?;
+      final expiresAt = _parseIso(result['expires_at'] as String?);
       if (newToken != null && _lastWsUrl != null) {
         // Prepare the connection with the new token so the SDK can use it if a
         // reconnect is required. (There is no public setToken on the connected
@@ -476,6 +507,7 @@ extension CallStateCopy on CallState {
     Role? myRole,
     String? sessionId,
     String? joinCode,
+    bool? waitsForNotice,
     Object? remoteHuman = _sentinel,
     Object? agent = _sentinel,
     bool? aiEnabled,
@@ -492,6 +524,8 @@ extension CallStateCopy on CallState {
       myRole: myRole ?? this.myRole,
       sessionId: sessionId ?? this.sessionId,
       joinCode: joinCode ?? this.joinCode,
+      signedIn: signedIn,
+      waitsForNotice: waitsForNotice ?? this.waitsForNotice,
       remoteHuman: remoteHuman == _sentinel ? this.remoteHuman : remoteHuman as RemoteParticipant?,
       agent: agent == _sentinel ? this.agent : agent as RemoteParticipant?,
       aiEnabled: aiEnabled ?? this.aiEnabled,

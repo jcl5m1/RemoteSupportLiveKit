@@ -13,7 +13,9 @@ from app.config import get_settings
 @pytest.mark.asyncio
 async def test_ingest_utterances_increments_success_metrics(db, client):
     settings = get_settings()
-    create_resp = await client.post("/v1/sessions", json={"device_id": "device-tx"})
+    create_resp = await client.post(
+        "/v1/sessions", json={"device_id": "device-tx", "display_name": "Sam"}
+    )
     session_id = create_resp.json()["session_id"]
 
     success_before = _counter_value(metrics.TRANSCRIPT_BATCHES, {"status": "success"})
@@ -76,7 +78,9 @@ async def test_ingest_utterances_rate_limit_increments_rate_limited(db, client, 
     monkeypatch.setattr(settings, "utterance_rate_limit", 2)
     monkeypatch.setattr(settings, "utterance_rate_limit_window_seconds", 60)
 
-    create_resp = await client.post("/v1/sessions", json={"device_id": "device-tx-rl"})
+    create_resp = await client.post(
+        "/v1/sessions", json={"device_id": "device-tx-rl", "display_name": "Sam"}
+    )
     session_id = create_resp.json()["session_id"]
     before = _counter_value(metrics.TRANSCRIPT_BATCHES, {"status": "rate_limited"})
 

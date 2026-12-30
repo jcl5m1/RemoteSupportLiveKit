@@ -25,6 +25,7 @@ settings = get_settings()
 
 CALLER_PREFIX = "caller-"
 SUPPORT_PREFIX = "support-"
+UNVERIFIED_SUPPORT_PREFIX = "support-guest-"
 AGENT_IDENTITY = "agent"
 GUEST_PREFIX = "guest-"
 OPEN_CALL_ROOM_PREFIX = "call_"
@@ -58,6 +59,12 @@ def make_support_identity(user_id: str) -> str:
     return f"{SUPPORT_PREFIX}{user_id}"
 
 
+def make_unverified_support_identity() -> str:
+    """Supporter without sign-in. It keeps the ``support-`` prefix, so all role
+    checks hold. A Firebase user id has no dash, so the two cannot be equal."""
+    return f"{UNVERIFIED_SUPPORT_PREFIX}{uuid.uuid4().hex[:12]}"
+
+
 def is_agent_identity(identity: str) -> bool:
     """The LiveKit SDK names a dispatched agent ``agent-<job id>``
     (``JobRequest.accept``), not the bare ``agent`` of the transcript rows."""
@@ -82,12 +89,21 @@ def build_token(
     display_name: str | None,
     session_id: uuid.UUID,
     ttl_seconds: int,
+    verified: bool | None = None,
+    can_publish: bool = True,
 ) -> str:
     """Build a scoped LiveKit room token.
 
     The signed metadata is the authoritative role claim. No client ever receives
-    room_admin or can_update_own_metadata.
+    room_admin or can_update_own_metadata, so the name and the ``verified``
+    attribute of a supporter are the ones the server set.
+
+    ``can_publish=False``: the person can send no audio, video or data. The agent
+    permits it after the caller heard who joined (agent/join_notice.py).
     """
+    attributes = {"role": role.value, "display_name": display_name or ""}
+    if verified is not None:
+        attributes["verified"] = "true" if verified else "false"
     return (
         api.AccessToken(settings.livekit_api_key, settings.livekit_api_secret)
         .with_identity(identity)
@@ -95,16 +111,14 @@ def build_token(
         .with_metadata(
             json.dumps({"role": role.value, "session_id": str(session_id)})
         )
-        .with_attributes(
-            {"role": role.value, "display_name": display_name or ""}
-        )
+        .with_attributes(attributes)
         .with_grants(
             api.VideoGrants(
                 room_join=True,
                 room=room_name,
-                can_publish=True,
+                can_publish=can_publish,
                 can_subscribe=True,
-                can_publish_data=True,
+                can_publish_data=can_publish,
                 can_update_own_metadata=False,
                 room_admin=False,
             )

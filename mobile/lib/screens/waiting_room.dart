@@ -6,22 +6,26 @@
 // connects.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../models/call_state.dart';
 import '../providers.dart';
+import '../utils/join_code.dart';
 import '../widgets/participant_video.dart';
 import 'call_screen.dart';
 
 class WaitingRoomScreen extends ConsumerStatefulWidget {
   final String joinCode;
+  final String joinLink;
   final bool unrecorded;
 
   const WaitingRoomScreen({
     super.key,
     required this.joinCode,
+    required this.joinLink,
     this.unrecorded = false,
   });
 
@@ -30,6 +34,8 @@ class WaitingRoomScreen extends ConsumerStatefulWidget {
 }
 
 class _WaitingRoomScreenState extends ConsumerState<WaitingRoomScreen> {
+  bool _advanced = false;
+
   @override
   void initState() {
     super.initState();
@@ -42,8 +48,10 @@ class _WaitingRoomScreenState extends ConsumerState<WaitingRoomScreen> {
   Widget build(BuildContext context) {
     final state = ref.watch(callControllerProvider);
 
-    // Auto-advance when a support participant connects.
-    if (state.remoteHuman != null && state.status == ConnectionStatus.connected) {
+    // Auto-advance when a support participant connects. Once: each CallScreen
+    // tells the screen reader who joined.
+    if (!_advanced && state.remoteHuman != null && state.status == ConnectionStatus.connected) {
+      _advanced = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           Navigator.of(context).pushReplacement(
@@ -68,7 +76,7 @@ class _WaitingRoomScreenState extends ConsumerState<WaitingRoomScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Share this code with your support operator.',
+                'Give this code to your supporter. It works for one person.',
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.grey[600]),
               ),
               const SizedBox(height: 16),
@@ -82,11 +90,15 @@ class _WaitingRoomScreenState extends ConsumerState<WaitingRoomScreen> {
                   children: [
                     Text(
                       widget.joinCode,
+                      semanticsLabel: 'Join code: ${spelledJoinCode(widget.joinCode)}',
                       textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 28, letterSpacing: 6),
                     ),
                     const SizedBox(height: 8),
                     QrImageView(
-                      data: _qrPayload(),
+                      data: widget.joinLink,
+                      backgroundColor: Colors.white,
+                      semanticsLabel: 'QR code with the join link',
                       size: 160,
                     ),
                     const SizedBox(height: 8),
@@ -135,19 +147,16 @@ class _WaitingRoomScreenState extends ConsumerState<WaitingRoomScreen> {
     );
   }
 
-  String _qrPayload() {
-    return 'https://support.example.com/j/${widget.joinCode}';
-  }
-
-  void _copyCode() {
-    // Clipboard.setData(ClipboardData(text: widget.joinCode));
+  Future<void> _copyCode() async {
+    await Clipboard.setData(ClipboardData(text: widget.joinCode));
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Code copied')),
     );
   }
 
   void _shareLink() {
-    Share.share(_qrPayload(), subject: 'Join my Remote Support call');
+    Share.share(widget.joinLink, subject: 'Join my Remote Support call');
   }
 }
 

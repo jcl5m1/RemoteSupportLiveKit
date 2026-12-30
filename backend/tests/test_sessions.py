@@ -57,7 +57,7 @@ async def test_consent_acceptance_returns_livekit_credentials(db, client):
 async def test_consent_decline_without_fallback(db, client):
     create_resp = await client.post(
         "/v1/sessions",
-        json={"device_id": "device-1"},
+        json={"device_id": "device-1", "display_name": "Sam"},
     )
     create_data = create_resp.json()
     session_id = create_data["session_id"]
@@ -77,7 +77,17 @@ async def test_consent_decline_without_fallback(db, client):
 
 @pytest.mark.asyncio
 async def test_join_requires_auth(db, client):
-    response = await client.post("/v1/sessions/join", json={"join_code": "K7R2XM"})
+    """A session id works only with a sign-in. A join code does not need one
+    (#2624, tests/test_join_guard.py), but a bad token is still refused."""
+    for auth in ({}, {"Authorization": "Bearer not-a-token"}):
+        body = {"session_id": str(uuid4()), "display_name": "Eve"}
+        response = await client.post("/v1/sessions/join", json=body, headers=auth)
+        assert response.status_code == 401
+    response = await client.post(
+        "/v1/sessions/join",
+        json={"join_code": "K7R2XM", "display_name": "Eve"},
+        headers={"Authorization": "Bearer not-a-token"},
+    )
     assert response.status_code == 401
 
 
@@ -214,7 +224,7 @@ async def test_support_join_role_occupied(db, client, monkeypatch):
 
     create_resp = await client.post(
         "/v1/sessions",
-        json={"device_id": "device-1"},
+        json={"device_id": "device-1", "display_name": "Sam"},
     )
     code = create_resp.json()["join_code"]
 
@@ -246,7 +256,9 @@ async def test_join_expired_code(db, client, monkeypatch):
 
     monkeypatch.setattr(FirebaseTokenVerifier, "verify", fake_verify)
 
-    create_resp = await client.post("/v1/sessions", json={"device_id": "device-1"})
+    create_resp = await client.post(
+        "/v1/sessions", json={"device_id": "device-1", "display_name": "Sam"}
+    )
     session_id = create_resp.json()["session_id"]
 
     # Directly expire the code.
@@ -275,7 +287,9 @@ async def test_join_expired_code(db, client, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_get_session_requires_auth(db, client):
-    create_resp = await client.post("/v1/sessions", json={"device_id": "device-1"})
+    create_resp = await client.post(
+        "/v1/sessions", json={"device_id": "device-1", "display_name": "Sam"}
+    )
     session_id = create_resp.json()["session_id"]
 
     response = await client.get(f"/v1/sessions/{session_id}")
@@ -356,7 +370,11 @@ async def test_test_sessions_can_skip_agent_and_recording(db, client, monkeypatc
 
     async def consent(headers):
         device = f"d-{len(calls)}-{headers['X-Service-Key'][:4]}-{uuid.uuid4().hex[:6]}"
-        created = (await client.post("/v1/sessions", json={"device_id": device})).json()
+        created = (
+            await client.post(
+                "/v1/sessions", json={"device_id": device, "display_name": "Sam"}
+            )
+        ).json()
         r = await client.post(
             f"/v1/sessions/{created['session_id']}/consent",
             json=YES,

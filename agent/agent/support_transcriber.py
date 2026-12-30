@@ -15,6 +15,7 @@ from collections.abc import Callable
 from livekit import rtc
 from livekit.agents import stt
 
+from . import UNVERIFIED_SUPPORT_PREFIX
 from .models import make_stt
 from .replay import support_line
 
@@ -117,8 +118,9 @@ class SupportTranscriber:
             confidence=alt.confidence,
         )
 
-        # With the AI off, nothing that people say is kept for the LLM.
-        if not self._state.ai_enabled:
+        # With the AI off, nothing that people say is kept for the LLM. A supporter
+        # without sign-in must not be able to give the AI an instruction (#2624).
+        if not self._state.ai_enabled or identity.startswith(UNVERIFIED_SUPPORT_PREFIX):
             return
         try:
             chat_ctx = self._agent.chat_ctx.copy()

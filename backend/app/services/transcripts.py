@@ -269,6 +269,7 @@ def _build_session_json(
                 "role": p.role.value,
                 "identity": p.identity,
                 "display_name": p.display_name,
+                "verified": p.verified,
                 "joined_at": p.joined_at.isoformat() if p.joined_at else None,
                 "left_at": p.left_at.isoformat() if p.left_at else None,
             }

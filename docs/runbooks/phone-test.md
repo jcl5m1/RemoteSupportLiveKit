@@ -55,24 +55,23 @@ before you do test B.
    `https://remotesupport.lgitech.net/livekit/?call=team-phonetest-01`
    in Chrome. Use the same code.
 6. Type a name and join. Allow the camera and the microphone.
-7. Make sure that each side sees and hears the other side.
+7. The caller hears the name of the supporter and, without sign-in, "Not verified".
+   Make sure that each side sees and hears the other side.
 8. Do not tap **Record** unless you must test recording. Recording uses
    LiveKit Cloud egress quota.
 9. Hang up on both sides.
 
 ## Test B: support session (two phones)
 
-The browser cannot be the support side for a code from the phone. The web
-client joins a support session only by its session ID
-(`/livekit/join/<session_id>`). The phone caller shows only a 6-character
-code. Thus test B needs two phones.
+The support side can also be a browser: open `/livekit/?join=` and type a name and
+the code. Then skip steps 1 and 2.
 
 1. Support phone: open the app. Tap **Remote support session**, then
    **I'm support**.
-2. Tap **Continue with Google**. Select your `lgitech.net` account.
-   The backend accepts only `lgitech.net` accounts.
+2. Type your name. The sign-in is optional. To test it, tap **Sign in with
+   Google** and select your `lgitech.net` account.
 3. Caller phone: open the app. Tap **Remote support session**, then
-   **I need help**, then **Continue**.
+   **I need help**. Type a name. Tap **Continue**.
 4. The caller phone shows a 6-character code and a QR code.
 5. Caller phone: read the consent text. Tap **Agree and join**.
    This step starts the AI agent.
@@ -81,7 +80,7 @@ code. Thus test B needs two phones.
    Play services downloads the model after the install. Until then the
    scanner finds no code. Then type the code.
 7. Make sure that each side sees and hears the other side.
-8. End the call on both phones.
+8. Say "Hang up" on the caller phone. The call ends on both sides.
 
 ## If Google sign-in fails
 

@@ -48,6 +48,7 @@ from ..services.livekit_tokens import (
     make_guest_identity,
     open_call_room_name,
 )
+from ..services.names import require_name
 from ..services.rate_limit import check_rate_limit, client_ip
 
 router = APIRouter(tags=["calls"])
@@ -232,7 +233,8 @@ async def join_open_call(
     call_id: str, body: schemas.OpenCallJoinRequest, request: Request
 ):
     """Mint a guest LiveKit token for an open call. Auth: none (link-only), but
-    ``403 consent_required`` / ``consent_declined`` without a "yes"."""
+    ``400 name_required`` without a name, and ``403 consent_required`` /
+    ``consent_declined`` without a "yes"."""
     _require_enabled()
     normalized = _normalize_call_id(call_id)
 
@@ -246,7 +248,7 @@ async def join_open_call(
             status.HTTP_429_TOO_MANY_REQUESTS,
         )
 
-    display_name = (body.display_name or "").strip() or None
+    display_name = require_name(body.display_name)
     identity = make_guest_identity(display_name)
     # Each join is a new connection and a new identity, so each one asks. A
     # network reconnect keeps its token and does not come here.

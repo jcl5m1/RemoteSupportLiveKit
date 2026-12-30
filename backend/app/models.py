@@ -99,9 +99,15 @@ class Session(Base):
 
     join_code: Mapped[str | None] = mapped_column(String(6))
     join_code_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The first supporter uses up the code (#2624).
+    join_code_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # SHA-256 of the private token that lets the supporter's device reconnect.
+    support_token_hash: Mapped[str | None] = mapped_column(Text)
 
     caller_identity: Mapped[str | None] = mapped_column(Text)
+    caller_name: Mapped[str | None] = mapped_column(Text)
     support_identity: Mapped[str | None] = mapped_column(Text)
+    # None: a supporter without sign-in.
     support_user_id: Mapped[str | None] = mapped_column(Text)
 
     ai_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
@@ -161,6 +167,8 @@ class SessionParticipant(Base):
     )
     identity: Mapped[str] = mapped_column(Text, nullable=False)
     display_name: Mapped[str | None] = mapped_column(Text)
+    # Supporter: False without a Google sign-in. None for the caller and the agent.
+    verified: Mapped[bool | None] = mapped_column(Boolean)
     joined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -430,6 +438,31 @@ class RateLimit(Base):
     count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     __table_args__ = (Index("ix_rate_limits_window", "window_start"),)
+
+
+class JoinFailure(Base):
+    """One wrong join code (services/join_guard.py). Kept for one day."""
+
+    __tablename__ = "join_failures"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    address: Mapped[str] = mapped_column(Text, nullable=False)
+    signed_in: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (Index("ix_join_failures_time", "occurred_at", "address"),)
+
+
+class JoinAlarm(Base):
+    """Too many wrong join codes. While a row has no ``cleared_at``, supporters
+    must sign in."""
+
+    __tablename__ = "join_alarms"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    raised_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    wrong_tries: Mapped[int] = mapped_column(Integer, nullable=False)
+    cleared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class CallEvent(Base):

@@ -72,6 +72,30 @@ task and subscribing to video would waste bandwidth and money.
 `close_on_disconnect=False` because a mobile caller will drop and re-attach; we
 don't want the job torn down on a 3-second tunnel.
 
+## Who joins, and "end the call" (#2624)
+
+`agent/join_notice.py` speaks a fixed text when a supporter comes into the room, in
+every mode and with the AI off. Without sign-in it says "Not verified" first, then
+the name, then "This name is not verified" and how to end the call. The caller
+cannot interrupt this text by accident. The notice uses the speech service without the tone fallback. If that fails, the
+agent plays a recorded clip (`agent/assets/not_verified.ogg`). After the notice, the
+agent permits the supporter to speak (`update_participant`); before it, the room token
+permits only listening. If the clip or the permission fails, the agent removes the
+supporter. There is one notice for each person: it stops when the person leaves, and
+it never closes the call.
+
+The caller can say "Hang up" or "End the call" at any time, also during the text. `end_request`
+uses fixed phrases for each sentence. "Do not hang up" does nothing. If the words are
+not clear, for example "Disconnect", the agent asks "Do you want to end the call? Say
+yes." The agent then calls `POST /v1/sessions/{id}/end`, or closes the room itself if
+the backend fails.
+
+`start_options` in `agent/main.py` makes the caller's audio the only input.
+
+The name is untrusted. It is never in the prompt, the chat context or the
+transcript. The speech of a supporter without sign-in is in the transcript, but the AI
+does not get it, and the prompt has other fixed rules. They also cannot switch the AI off.
+
 ## Mode state machine
 
 ```

@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../providers.dart';
 import '../services/api_client.dart';
+import '../utils/display_name.dart';
 import 'consent_sheet.dart';
 
 class CallerStartScreen extends ConsumerStatefulWidget {
@@ -20,6 +21,14 @@ class _CallerStartScreenState extends ConsumerState<CallerStartScreen> {
   final _nameController = TextEditingController();
   bool _loading = false;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    savedDisplayName().then((name) {
+      if (mounted && _nameController.text.isEmpty) _nameController.text = name;
+    });
+  }
 
   @override
   void dispose() {
@@ -40,6 +49,7 @@ class _CallerStartScreenState extends ConsumerState<CallerStartScreen> {
     });
 
     try {
+      await saveDisplayName(name);
       final api = ref.read(apiClientProvider);
       final deviceId = _stableDeviceId();
       final response = await api.createSession(
@@ -92,11 +102,14 @@ class _CallerStartScreenState extends ConsumerState<CallerStartScreen> {
               const SizedBox(height: 24),
               TextField(
                 controller: _nameController,
+                maxLength: maxNameLength,
                 autofocus: true,
                 textCapitalization: TextCapitalization.words,
                 decoration: InputDecoration(
                   labelText: 'Your name',
                   errorText: _error,
+                  errorMaxLines: 3,
+                  counterText: '',
                   border: const OutlineInputBorder(),
                 ),
                 onSubmitted: (_) => _start(),

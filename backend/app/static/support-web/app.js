@@ -7,11 +7,10 @@
  *   ?audio_url=<url>                  Speech audio file to publish instead of tone
  *   ?audio_tone_hz=<n>                Tone frequency for synthetic audio
  *
- * Authenticated support mode (real camera/mic, Google sign-in):
- *   ?session=<session UUID>           show "Sign in with Google"; after sign-in
- *                                     the page calls POST /v1/sessions/join with
- *                                     the Firebase ID token and connects with
- *                                     the returned LiveKit credentials.
+ * Support mode (real camera/mic):
+ *   ?join=<code>                      join one call with its code and a name;
+ *                                     the Google sign-in is optional (#2624)
+ *   ?session=<session UUID>           join by session id, only with the sign-in
  *
  * Exposes state on window.testState and actions on window.testActions for
  * Playwright to drive and inspect.
@@ -50,6 +49,13 @@ function setStatus(text) {
   console.log('[support-web]', text);
 }
 
+/** A message that screen readers say at once. */
+function setNotice(text) {
+  setStatus(text);
+  document.getElementById('notice').textContent = text;
+  window.testState.notices = [...(window.testState.notices || []), text];
+}
+
 function setError(text) {
   errorEl.textContent = text;
   console.error('[support-web]', text);
@@ -59,6 +65,7 @@ const params = new URLSearchParams(window.location.search);
 const token = params.get('token');
 const wsUrlParam = params.get('ws_url');
 const sessionId = params.get('session');
+const joinCode = params.get('join'); // null: no support page; '': type the code
 // Open-call meeting code; editable on the join screen, generated if absent.
 // Meeting links are <base>/?call=<code> (the parameter name identifies the
 // kind of link). The server also injects the code as APP_CALL_ID.
@@ -152,7 +159,11 @@ function displayName(p) {
 function roleOf(p, isLocal) {
   const id = ((p && p.identity) || identity).toLowerCase();
   if (id.startsWith('agent')) return 'Agent';
-  if (id.includes('support')) return 'Support';
+  // The server gives this prefix. A guest can have "support" in the name.
+  if (id.startsWith('support')) {
+    const unverified = p && p.attributes && p.attributes.verified === 'false';
+    return unverified ? 'Support, not verified' : 'Support';
+  }
   if (id.startsWith('guest')) return isLocal ? 'You' : 'Guest';
   return isLocal ? 'You' : 'Caller';
 }
@@ -3163,12 +3174,39 @@ async function createSpeechAudioTrack(url) {
  * mode 'synthetic' publishes the clock/tone (or speech fixture) tracks used by
  * the regression harness; mode 'real' publishes the user's camera and mic.
  */
+/**
+ * A supporter without sign-in can only listen until the assistant told the
+ * caller who joined. The server then permits the microphone and the camera.
+ */
+async function permissionToSpeak() {
+  const allowed = () => !room.localParticipant.permissions
+    || room.localParticipant.permissions.canPublish;
+  if (allowed()) return;
+  muteAllBtn.disabled = true;
+  setNotice('The assistant tells the caller who you are. Wait: the caller cannot hear you yet.');
+  await new Promise((resolve, reject) => {
+    const done = (finish) => () => {
+      room.off(RoomEvent.ParticipantPermissionsChanged, changed);
+      room.off(RoomEvent.Disconnected, gone);
+      finish();
+    };
+    const changed = () => { if (allowed()) done(resolve)(); };
+    const gone = done(() => reject(new Error('The connection to the call ended.')));
+    room.on(RoomEvent.ParticipantPermissionsChanged, changed);
+    room.on(RoomEvent.Disconnected, gone);
+    changed();
+  });
+  muteAllBtn.disabled = false;
+  setNotice('You can speak now.');
+}
+
 async function connectRoom(wsUrl, roomToken, { mode, label }) {
   setStatus('Connecting…');
   await room.connect(wsUrl, roomToken);
 
   const localTile = tiles.get(localTileKey);
 
+  await permissionToSpeak();
   setStatus('Publishing tracks…');
   if (mode === 'real') {
     // LiveKit-managed capture (not raw getUserMedia tracks) so the device can
@@ -3315,11 +3353,13 @@ function joinErrorMessage(statusCode, body) {
     case 'invalid_token':
       return 'Sign-in verification failed. Please try again.';
     case 'code_not_found':
-      return 'Support session not found (or no longer active).';
+      return sessionId
+        ? 'Support session not found (or no longer active).'
+        : 'This code is not correct. Check the code with the caller.';
     case 'code_expired':
-      return 'This join link has expired.';
+      return 'This code has expired. Ask the caller for a new call and a new code.';
     case 'role_occupied':
-      return 'Another support operator has already joined this session.';
+      return 'This code was already used. Ask the caller for a new call and a new code.';
     case 'session_not_joinable':
       return 'This session is no longer joinable.';
     case 'rate_limit':
@@ -3329,78 +3369,169 @@ function joinErrorMessage(statusCode, body) {
   }
 }
 
-/** Authenticated support flow: Google sign-in, then POST /v1/sessions/join. */
-async function runAuthFlow() {
-  setStatus('Sign in to join the support session');
-  if (authEl) authEl.hidden = false;
+/* The private token that lets this device back into a support call. */
+const RECONNECT_KEY = 'supportReconnect';
 
-  let firebase;
+function savedReconnect() {
   try {
-    firebase = await loadFirebase();
-  } catch (err) {
-    setError(err.message);
-    window.testState.error = err.code || 'config_load_failed';
-    return;
+    const saved = JSON.parse(localStorage.getItem(RECONNECT_KEY));
+    return saved && saved.sessionId && saved.token ? saved : null;
+  } catch {
+    return null;
   }
-  const { auth, authMod } = firebase;
-  const provider = new authMod.GoogleAuthProvider();
+}
+
+let deviceSecret = { code: null, value: null };
+
+function newDeviceSecret() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Join a support call. ``?join=<code>``: the join code and a name are enough,
+ * the sign-in is optional. ``?session=<id>``: only with a Google sign-in.
+ */
+async function runSupportFlow() {
+  const idle = 'Join a support call';
+  const form = document.getElementById('supportForm');
+  const nameInput = document.getElementById('supportNameInput');
+  const codeInput = document.getElementById('supportCodeInput');
+  const joinBtn = document.getElementById('supportJoinBtn');
+  const reconnectBtn = document.getElementById('reconnectBtn');
+  setStatus(idle);
+  authEl.hidden = false;
+  document.getElementById('supportCodeField').hidden = Boolean(sessionId);
+  joinBtn.hidden = Boolean(sessionId);
+  nameInput.value = params.get('name') || localStorage.getItem('callDisplayName') || '';
+  codeInput.value = joinCode || '';
+  const saved = savedReconnect();
+  // Only for the same call, or when no other call is asked for.
+  reconnectBtn.hidden = !saved || Boolean(sessionId ? saved.sessionId !== sessionId
+    : joinCode && saved.code !== joinCode);
+  if (!reconnectBtn.hidden) reconnectBtn.focus();
+  else (nameInput.value && !sessionId ? codeInput : nameInput).focus();
+
+  function fail(msg, field) {
+    setError(msg);
+    window.testState.error = msg;
+    setStatus(idle);
+    if (field) field.focus();
+  }
+
+  async function enter(credentials, info) {
+    if (userInfoEl) userInfoEl.textContent = info;
+    authEl.hidden = true;
+    callUI.hidden = false;
+    await connectRoom(credentials.ws_url, credentials.token, {
+      mode: params.get('synthetic') === '1' ? 'synthetic' : 'real',
+      label: nameInput.value.trim() || 'support',
+    });
+  }
+
+  /** ``getUser`` signs the supporter in, or is null for a join without sign-in. */
+  async function join(getUser) {
+    unlockChime(); // inside the click gesture
+    errorEl.textContent = '';
+    const code = codeInput.value.trim();
+    if (!getUser && !nameInput.value.trim()) {
+      fail('Enter your name to join the call.', nameInput);
+      return;
+    }
+    if (!sessionId && !code) {
+      fail('Enter the join code from the caller.', codeInput);
+      return;
+    }
+    const user = getUser ? await getUser() : null;
+    if (user && !nameInput.value.trim()) nameInput.value = (user.name || '').slice(0, 64);
+    const name = nameInput.value.trim();
+    if (name) localStorage.setItem('callDisplayName', name);
+    setStatus('Joining the call…');
+    // One secret for each code: if the answer gets lost, the same join works again.
+    if (deviceSecret.code !== code) deviceSecret = { code, value: newDeviceSecret() };
+    const { resp, body } = await joinWithConsent((consent) =>
+      fetch(`${BASE}/v1/sessions/join`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(user ? { Authorization: `Bearer ${user.idToken}` } : {}),
+        },
+        body: JSON.stringify({
+          ...(sessionId ? { session_id: sessionId } : { join_code: code }),
+          display_name: name || undefined,
+          device_secret: deviceSecret.value,
+          consent,
+        }),
+      }),
+    );
+    if (!resp.ok) {
+      const errorCode = body && body.error && body.error.code;
+      const signIn = errorCode === 'sign_in_required' || errorCode === 'too_many_wrong_codes';
+      const badName = errorCode === 'name_required' || errorCode === 'name_not_allowed';
+      fail(joinErrorMessage(resp.status, body),
+        signIn ? signInButton : badName ? nameInput : codeInput);
+      return;
+    }
+    localStorage.setItem(RECONNECT_KEY, JSON.stringify({
+      sessionId: body.session_id, token: body.support_session_token, code: joinCode,
+    }));
+    await enter(body.livekit, `${user ? `Signed in as ${user.email}` : 'Not signed in'}${
+      body.caller_display_name ? ` — caller: ${body.caller_display_name}` : ''}`);
+  }
+
+  async function googleUser() {
+    setStatus('Opening Google sign-in…');
+    const { auth, authMod } = await loadFirebase();
+    const { user } = await authMod.signInWithPopup(auth, new authMod.GoogleAuthProvider());
+    window.testState.signedInEmail = user.email || null;
+    return { idToken: await authMod.getIdToken(user), name: user.displayName || user.email,
+      email: user.email };
+  }
+
+  async function reconnect() {
+    unlockChime();
+    errorEl.textContent = '';
+    setStatus('Reconnecting…');
+    const resp = await fetch(
+      `${BASE}/v1/sessions/${encodeURIComponent(saved.sessionId)}/support/reconnect`,
+      { method: 'POST', headers: { Authorization: `Bearer ${saved.token}` } },
+    );
+    const body = await resp.json().catch(() => null);
+    if (!resp.ok) {
+      if (resp.status === 401 || resp.status === 410) {
+        localStorage.removeItem(RECONNECT_KEY);
+        reconnectBtn.hidden = true;
+      }
+      fail(joinErrorMessage(resp.status, body), nameInput);
+      return;
+    }
+    await enter(body, '');
+  }
 
   let busy = false;
-  signInButton.onclick = async () => {
-    unlockChime();
+  const run = (action) => async (ev) => {
+    if (ev) ev.preventDefault();
     if (busy) return;
     busy = true;
-    errorEl.textContent = '';
-    setStatus('Opening Google sign-in…');
     try {
-      const result = await authMod.signInWithPopup(auth, provider);
-      const user = result.user;
-      const idToken = await authMod.getIdToken(user);
-      window.testState.signedInEmail = user.email || null;
-
-      setStatus('Joining session…');
-      const { resp, body } = await joinWithConsent((consent) =>
-        fetch(`${BASE}/v1/sessions/join`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
-          },
-          body: JSON.stringify({
-            session_id: sessionId,
-            display_name: user.displayName || user.email || undefined,
-            consent,
-          }),
-        }),
-      );
-      if (!resp.ok) {
-        const msg = joinErrorMessage(resp.status, body);
-        setError(msg);
-        window.testState.error = msg;
-        setStatus('Sign in to join the support session');
-        return;
-      }
-
-      if (userInfoEl) {
-        userInfoEl.textContent = `Signed in as ${user.email}${
-          body.caller_display_name ? ` — caller: ${body.caller_display_name}` : ''
-        }`;
-      }
-      if (authEl) authEl.hidden = true;
-      if (callUI) callUI.hidden = false;
-      await connectRoom(body.livekit.ws_url, body.livekit.token, {
-        mode: 'real',
-        label: user.displayName || 'support',
-      });
+      await action();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setError(msg.includes('popup-closed') ? 'Sign-in popup was closed.' : msg);
-      window.testState.error = msg;
-      setStatus('Sign in to join the support session');
+      fail(msg.includes('popup-closed') ? 'Sign-in popup was closed.' : msg);
+      if (err && err.code) window.testState.error = err.code;
     } finally {
       busy = false;
     }
   };
+  form.onsubmit = run(() => (sessionId ? null : join(null)));
+  signInButton.onclick = run(() => join(googleUser));
+  reconnectBtn.onclick = run(reconnect);
+  // The popup must open in the click, so load the library before it.
+  loadFirebase().catch((err) => {
+    if (!sessionId) return; // the join without sign-in still works
+    fail(err.message);
+    window.testState.error = err.code || 'config_load_failed';
+  });
 }
 
 /* -------------------------------------------------------------------------
@@ -3578,6 +3709,14 @@ async function runOpenCallFlow({ fresh = false } = {}) {
   }
   refreshCallInfo();
 
+  function nameError(msg) {
+    setError(msg); // role="alert": screen readers say it
+    window.testState.error = msg;
+    nameInput.setAttribute('aria-invalid', 'true');
+    nameInput.focus();
+  }
+  nameInput.oninput = () => nameInput.removeAttribute('aria-invalid');
+
   form.onsubmit = async (ev) => {
     ev.preventDefault();
     if (joinBtn.disabled || !CALL_CODE_RE.test(callId)) return;
@@ -3588,18 +3727,26 @@ async function runOpenCallFlow({ fresh = false } = {}) {
     const name = nameInput.value.trim();
     if (name) localStorage.setItem('callDisplayName', name);
     try {
+      if (!name) {
+        nameError('Enter your name to join the call.');
+        return;
+      }
       setStatus('Joining call…');
       const { resp, body } = await joinWithConsent((consent) =>
         fetch(`${BASE}/v1/calls/${encodeURIComponent(callId)}/join`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ display_name: name || undefined, consent }),
+          body: JSON.stringify({ display_name: name, consent }),
         }),
       );
       if (!resp.ok) {
         const msg =
           (body && body.error && body.error.message) ||
           `Join failed (HTTP ${resp.status})`;
+        if (body && body.error && body.error.code === 'name_required') {
+          nameError(msg);
+          return;
+        }
         setError(msg);
         window.testState.error = msg;
         return;
@@ -3613,7 +3760,7 @@ async function runOpenCallFlow({ fresh = false } = {}) {
       if (callUI) callUI.hidden = false;
       await connectRoom(body.livekit.ws_url, body.livekit.token, {
         mode: synthetic ? 'synthetic' : 'real',
-        label: name || 'guest',
+        label: name,
       });
       applyRecordingState({ announce: false });
       if (recordingOn) setStatus('This call is being recorded');
@@ -3642,8 +3789,8 @@ async function main() {
       await connectRoom(wsUrlParam, token, { mode: 'synthetic', label: identity });
     } else if (callId) {
       await runOpenCallFlow();
-    } else if (sessionId) {
-      await runAuthFlow();
+    } else if (sessionId || joinCode !== null) {
+      await runSupportFlow();
     } else {
       // No code: show the join screen with a new meeting code to start.
       callId = newCallCode();

@@ -76,12 +76,26 @@
       cursor: pointer;
     }
     #googleSignIn:hover { background: #a8c7fa; }
+    /* The join with the code is the main action; the sign-in is the second one. */
+    form#supportForm:has(#supportJoinBtn:not([hidden])) ~ #googleSignIn, #reconnectBtn {
+      background: transparent; color: #8ab4f8; border: 1px solid #5f6368;
+    }
+    #reconnectBtn { width: 100%; min-height: 44px; border-radius: 22px; font-size: 1rem; cursor: pointer; }
     #googleSignIn:disabled { opacity: 0.5; cursor: default; }
+    .sr-only {
+      position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+      overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+    }
+    #supportForm { display: flex; flex-direction: column; gap: 0.75rem; margin: 0.75rem 0; }
+    #supportForm .field { text-align: left; }
+    #supportForm input { width: 100%; box-sizing: border-box; }
+    #supportHint { margin: 0; text-align: left; }
+    #supportCodeLink { color: #8ab4f8; }
     #prejoinForm { display: flex; flex-direction: column; gap: 0.75rem; margin-bottom: 1rem; }
     #prejoinForm .field { display: flex; flex-direction: column; text-align: left; }
     .field-label { display: block; text-align: left; font-size: 0.8rem; color: #9aa0a6; margin-bottom: 0.3rem; }
     #prejoinForm #recNotice { margin: 0; }
-    #nameInput {
+    #nameInput, #supportForm input {
       background: #202124;
       color: #e8eaed;
       border: 1px solid #5f6368;
@@ -89,7 +103,7 @@
       padding: 0.6rem 0.75rem;
       font-size: 0.95rem;
     }
-    #joinCallBtn {
+    #joinCallBtn, #supportJoinBtn {
       background: #8ab4f8;
       color: #202124;
       border: none;
@@ -802,6 +816,7 @@
 <body>
   <div id="statusChip"><span id="status">Initializing…</span><span id="identity"></span><span id="recBadge" hidden>REC</span></div>
   <div id="error" role="alert"></div>
+  <div id="notice" role="status" class="sr-only"></div>
 
   <div id="callUI" hidden>
     <div id="stageRow">
@@ -848,8 +863,23 @@
 
   <div id="auth" class="overlay" hidden>
     <div class="card">
-      <h1>Remote Support</h1>
-      <p>Sign in with your Google account to join this support session.</p>
+      <h1>Join a support call</h1>
+      <button id="reconnectBtn" type="button" hidden>Reconnect to your last call</button>
+      <form id="supportForm" novalidate>
+        <div class="field">
+          <label class="field-label" for="supportNameInput">Your name</label>
+          <input id="supportNameInput" type="text" maxlength="64" autocomplete="name"
+            aria-required="true" aria-describedby="supportHint" />
+        </div>
+        <div class="field" id="supportCodeField">
+          <label class="field-label" for="supportCodeInput">Join code from the caller, 6 characters</label>
+          <input id="supportCodeInput" type="text" maxlength="16" autocomplete="off" aria-required="true"
+            autocapitalize="characters" autocorrect="off" spellcheck="false" />
+        </div>
+        <p id="supportHint">The caller hears your name. If you do not sign in, the caller also hears
+          that you are not verified.</p>
+        <button id="supportJoinBtn" type="submit">Join call</button>
+      </form>
       <button id="googleSignIn" type="button">Sign in with Google</button>
       <div id="userInfo"></div>
     </div>
@@ -862,7 +892,7 @@
       <form id="prejoinForm">
         <div class="field">
           <label id="nameField" class="field-label" for="nameInput">Name</label>
-          <input id="nameInput" type="text" placeholder="Your name" maxlength="64" autocomplete="name" />
+          <input id="nameInput" type="text" placeholder="Your name" maxlength="64" autocomplete="name" aria-required="true" />
         </div>
         <div class="field">
           <label id="codeField" class="field-label" for="callCodeInput">Meeting code</label>
@@ -881,6 +911,7 @@
         <button id="viewRecsBtn" type="button" hidden>View recordings</button>
       </form>
       <div id="prejoinDevices" class="devices"></div>
+      <a id="supportCodeLink" href="?join=">Join a support call with a code</a>
     </div>
   </div>
 

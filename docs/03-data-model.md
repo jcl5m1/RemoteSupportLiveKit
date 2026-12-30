@@ -49,6 +49,9 @@ CREATE TYPE utterance_source AS ENUM (
 | `state` | `session_state` NOT NULL | default `pending` |
 | `join_code` | `char(6)` | nullable once expired; see partial unique index |
 | `join_code_expires_at` | `timestamptz` | |
+| `join_code_used_at` | `timestamptz` | set by the first supporter; the code does not work again |
+| `support_token_hash` | `text` | SHA-256 of the token that lets the supporter's device reconnect |
+| `caller_name` | `text` | name that the caller gave |
 | `caller_identity` | `text` | assigned at consent time |
 | `support_identity` | `text` | assigned at join time |
 | `support_user_id` | `text` | FK to your identity provider's subject |
@@ -82,6 +85,7 @@ the first `participant_joined` webhook, and never updated.
 | `role` | `participant_role` NOT NULL | |
 | `identity` | `text` NOT NULL | |
 | `display_name` | `text` | |
+| `verified` | `boolean` | supporter: `false` without sign-in; null for the caller and the agent |
 | `joined_at` / `left_at` | `timestamptz` | |
 
 ```sql

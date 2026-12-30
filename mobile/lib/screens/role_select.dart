@@ -2,20 +2,14 @@
 // See docs/07-flutter-app.md § screen flow.
 
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-
-import '../providers.dart';
 import 'caller_start.dart';
 import 'support_join.dart';
-import 'support_sign_in.dart';
 
-class RoleSelectScreen extends ConsumerWidget {
+class RoleSelectScreen extends StatelessWidget {
   const RoleSelectScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final auth = ref.watch(supportAuthProvider);
-
+  Widget build(BuildContext context) {
     return Scaffold(
       body: SafeArea(
         child: Padding(
@@ -47,17 +41,9 @@ class RoleSelectScreen extends ConsumerWidget {
               ),
               const SizedBox(height: 12),
               OutlinedButton.icon(
-                onPressed: () {
-                  if (auth.isSignedIn) {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const SupportJoinScreen()),
-                    );
-                  } else {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const SupportSignInScreen()),
-                    );
-                  }
-                },
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const SupportJoinScreen()),
+                ),
                 icon: const Icon(Icons.support_agent_outlined),
                 label: const Text("I'm support"),
               ),

@@ -57,6 +57,10 @@ class Settings(BaseSettings):
     # --- Session policy ------------------------------------------------
     join_code_length: int = 6
     join_code_ttl_seconds: int = 1800
+    # Wrong join codes in one hour (services/join_guard.py): from one address
+    # without sign-in, and from all addresses before supporters must sign in.
+    join_max_wrong_per_address: int = 10
+    join_max_wrong_total: int = 50
     livekit_token_ttl_seconds: int = 900
     room_empty_timeout_seconds: int = 300
     room_departure_timeout_seconds: int = 60

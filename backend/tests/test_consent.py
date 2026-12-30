@@ -36,7 +36,11 @@ async def _events(**where) -> list[ConsentEvent]:
 
 
 async def _new_session(client) -> tuple[str, str, str]:
-    data = (await client.post("/v1/sessions", json={"device_id": f"d-{uuid.uuid4()}"})).json()
+    data = (
+        await client.post(
+            "/v1/sessions", json={"device_id": f"d-{uuid.uuid4()}", "display_name": "Sam"}
+        )
+    ).json()
     return data["session_id"], data["join_code"], data["caller_session_token"]
 
 

@@ -2,8 +2,9 @@
 
 ## Trust model
 
-The caller is anonymous and therefore untrusted. The support user is
-authenticated and semi-trusted. The agent worker is trusted infrastructure.
+The caller is anonymous and therefore untrusted. A supporter without sign-in is
+untrusted too, and is marked "not verified". A signed-in support user is
+semi-trusted. The agent worker is trusted infrastructure.
 Everything the backend does assumes a client may be hostile.
 
 Concretely, that means:
@@ -24,8 +25,9 @@ Concretely, that means:
 
 ## Support authentication — Google SSO via Firebase
 
-Support operators sign in with Google through Firebase Auth. Callers are
-unaffected and remain anonymous.
+Support operators sign in with Google through Firebase Auth. Callers give only a
+name. A supporter who has the join code of one call can also join without
+sign-in; see Join-code security.
 
 **Why Firebase rather than raw Google Sign-In.** Google's own ID token carries
 `aud, email, email_verified, exp, family_name, given_name, iat, iss, name,
@@ -81,23 +83,79 @@ request.
 
 ## Join-code security
 
-A 6-character code over a 28-symbol alphabet is ~481M combinations. That is not
-cryptographically strong, so the security comes from the surrounding controls:
+A supporter can join **one** call with its join code and a name, without sign-in
+(#2624, decision of 2026-12-30). All other support functions keep the Google
+sign-in: join by session id, session lists, recordings, transcripts, the failures
+page, the AI switch and all admin functions.
 
-- Codes are valid only while the session is `pending`/`active`, and expire after
-  `JOIN_CODE_TTL_SECONDS` (default 1800).
-- A session accepts exactly one support participant (`ux_participants_session_role`).
-  Guessing a live code races against the legitimate operator and fails once they
-  join.
-- `POST /v1/sessions/join` is rate-limited to 10 attempts/min/user and 100/hour/IP,
-  with exponential backoff after 5 consecutive failures.
-- Joining requires support authentication. An anonymous attacker cannot brute
-  force the endpoint at all; the threat is a *malicious authenticated operator*,
-  which is an insider-threat problem addressed by the audit log rather than by
-  code entropy.
+A code has 6 characters from 32 symbols, about 1.07 billion values. It is valid
+only while the session is `pending` or `active`, and for `JOIN_CODE_TTL_SECONDS`
+(30 minutes). The code alone is not strong. Four protections work together. **They
+belong together: do not switch one off while the join without sign-in is on.**
 
-If the threat model later includes untrusted support users, lengthen the code to
-8 characters and add a per-session nonce to the deep link.
+| Protection | Rule | Code |
+|---|---|---|
+| Count over all addresses | At 50 wrong tries in 60 minutes (`JOIN_MAX_WRONG_TOTAL`), an alarm opens and supporters must sign in. It closes when at most 25 are left | `services/join_guard.py` |
+| Single use | The first supporter uses up the code. Only that device gets a private token to reconnect | `routers/sessions.py` |
+| The caller hears who joins | The agent says the name and "not verified". "Hang up" or "End the call" ends the call | `agent/join_notice.py` |
+| Limit for each address | 10 wrong tries in any 60 minutes (`JOIN_MAX_WRONG_PER_ADDRESS`), without sign-in | `services/join_guard.py` |
+
+- **Chance of a correct guess:** with 10 open codes and 50 tries in an hour, about
+  1 in 2 million for each hour.
+- **Wrong tries:** unknown, expired and used codes count. A refused request does not
+  look at the code and does not count, so an attacker cannot keep the alarm open
+  with refused requests.
+- **Signed-in supporters** are never refused by the alarm or by the limit for
+  addresses. Their own limits stay (table below). Their wrong tries count for the
+  alarm.
+- **Anybody can cause the alarm** with wrong codes from 5 or more addresses. Then
+  the join needs a sign-in, as before #2624. This is the accepted trade.
+- **Client address:** Caddy replaces a sent `X-Forwarded-For` header with the real
+  address. The backend also reads only the last entry, which a client cannot set.
+  One IPv6 `/64` network counts as one address.
+- **Restart:** the counts, the alarm, the used codes and the token hashes are in
+  Postgres. A restart changes nothing. The table `join_failures` holds addresses
+  for at most one day after the next wrong try.
+- **Same moment:** one database lock puts all look-ups in a row, so parallel
+  requests cannot pass a limit. A lock on the session row lets only one supporter
+  take the call.
+- **Private token:** 256 random bits. The database holds only the SHA-256 hash. It
+  works only while the call is on, and only for a new room token of the same
+  identity. The device makes it before the join, so it can send the same join again
+  if the answer gets lost.
+- **No unheard join:** without sign-in, a supporter can use a code only while the
+  caller and the agent are both in the room (`409 caller_not_ready`). The room token
+  then permits only listening: no sound, picture or data. The agent gives the
+  permission after the caller heard the notice. So the caller never hears a person
+  before the notice, also after a reconnect. If the agent breaks, the next agent
+  repeats the notice. A person who spoke already keeps the permission meanwhile.
+- **One right code, many requests:** a call accepts 20 joins without sign-in in one
+  minute. The check with LiveKit holds no database lock.
+- **After the end:** an ended call stays ended. If an old room token makes the room
+  again, the backend closes the room.
+- **Input of the agent:** only the audio of the caller. Text, data and audio of other
+  people cannot give the agent an instruction.
+
+**Alarm.** The backend writes `join_alarm` to its log and a `join_alarms` row, and
+`GET /v1/sessions/public-config` shows `join_without_sign_in: false`. The timer
+`rs-join-alarm.timer` on gx10 (`scripts/join-alarm/`) reads this value every 2
+minutes and sends a worklog message when the alarm opens and when it closes.
+
+**Names.** Every person gives a name for every type of call; the server refuses a
+join without one (`400 name_required`). A name is untrusted text:
+`services/names.py` removes control and direction characters and cuts it to 64
+characters. The pages show it as text, never as HTML. It is not in the AI prompt,
+the chat context or the transcript. The agent says only its letters and digits, at
+most 40 characters. The words "not verified" are fixed text before and after the
+name. A name of a supporter without sign-in cannot contain words that claim a role
+or a check, for example "verified", "support" or "Google", and one word cannot mix
+Latin with Cyrillic or Greek letters. This list cannot be complete; the mark next to
+the name stays.
+
+**If something fails:** without a speech service, the agent plays a recorded clip
+with "not verified" (`agent/agent/assets/`). If the clip fails too, the agent removes
+the supporter. It never closes the call because of a supporter. If speech-to-text fails, the caller ends the call with
+the button.
 
 ## Consent
 
@@ -241,7 +299,8 @@ To list the rights, a project owner runs
 | Endpoint | Limit |
 |---|---|
 | `POST /v1/sessions` | 5/min/IP, 20/hour/device_id |
-| `POST /v1/sessions/join` | 10/min/user, 100/hour/IP |
+| `POST /v1/sessions/join`, signed in | 10/min/user, 100/hour/IP |
+| `POST /v1/sessions/join`, without sign-in | 10 wrong codes/hour/address, 100/hour/IP, and 50 wrong codes/hour over all addresses |
 | `POST /v1/sessions/{id}/consent` | 5/min/session |
 | `POST /v1/sessions/{id}/agent` | 30/min/session |
 | `POST /v1/sessions/{id}/utterances` | 600/min/session (service tier) |

@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -42,17 +43,20 @@ from .routers import (
 from .services import agent_voice as agent_voice_service
 from .services import agent_watch, egress, idle_sweeper
 from .services import recorder as recorder_service
+from .services.room_codes import normalize_code
 
 logger = logging.getLogger("remote-support-backend")
 
 
 class _DropQuery(logging.Filter):
-    """Cut the query from uvicorn's access log: it can hold tokens and call codes."""
+    """Cut the query and the join code from uvicorn's access log: the query can
+    hold tokens and call codes."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.args, tuple):
             record.args = tuple(
-                a.partition("?")[0] if isinstance(a, str) else a for a in record.args
+                re.sub(r"/j/.*", "/j/REDACTED", a.partition("?")[0]) if isinstance(a, str) else a
+                for a in record.args
             )
         return True
 
@@ -257,6 +261,15 @@ def create_app() -> FastAPI:
             headers={
                 "Location": url_for_path(request, f"/?session={session_id}")
             },
+        )
+
+    @app.get("/j/{code}")
+    async def join_code_link(code: str, request: Request) -> Response:
+        """The link and the QR code of a caller: opens the join page with the
+        code. It does not say if the code is valid."""
+        return Response(
+            status_code=302,
+            headers={"Location": url_for_path(request, f"/?join={normalize_code(code)[:16]}")},
         )
 
     @app.middleware("http")

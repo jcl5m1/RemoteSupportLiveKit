@@ -23,6 +23,7 @@ from ..services.livekit_tokens import (
     make_guest_identity,
     translation_room_name,
 )
+from ..services.names import require_name
 from ..services.rate_limit import check_rate_limit, client_ip
 from .calls import _error, _normalize_call_id
 
@@ -50,7 +51,7 @@ async def join_translation_call(
         _error("rate_limit", "Too many join attempts", status.HTTP_429_TOO_MANY_REQUESTS)
 
     room_name = translation_room_name(normalized)
-    display_name = (body.display_name or "").strip() or None
+    display_name = require_name(body.display_name)
     identity = make_guest_identity(display_name)
     async with AsyncSessionLocal() as db:
         await consent.check_answer(

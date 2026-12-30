@@ -86,7 +86,7 @@ async def _clear_rate_limits() -> None:
     """Rate-limit counters commit in their own sessions; clear them between tests."""
     assert _TestSessionLocal is not None
     async with _TestSessionLocal() as session:
-        await session.execute(text("TRUNCATE TABLE rate_limits"))
+        await session.execute(text("TRUNCATE TABLE rate_limits, join_failures, join_alarms"))
         await session.commit()
 
 
@@ -106,6 +106,22 @@ class _FakeLiveKitAPI:
 
         async def delete_room(self, request):
             return None
+
+        # Who is in every room: each caller who got a token, and the agent.
+        people: tuple[str, ...] | None = None
+
+        async def list_participants(self, request):
+            identities = self.people
+            if identities is None:
+                assert _TestSessionLocal is not None
+                async with _TestSessionLocal() as session:
+                    caller = await session.execute(
+                        text("SELECT caller_identity FROM sessions WHERE room_name = :room"),
+                        {"room": request.room},
+                    )
+                identities = (caller.scalar_one(), "agent-AJ_1")
+            people = [type("P", (), {"identity": i})() for i in identities]
+            return type("ListParticipantsResponse", (), {"participants": people})()
 
         async def update_room_metadata(self, request):
             return None
@@ -160,6 +176,7 @@ def app():
     import app.services.egress as egress_module
     import app.services.failures as failures_module
     import app.services.idle_sweeper as idle_sweeper_module
+    import app.services.join_guard as join_guard_module
     import app.services.media_access as media_access_module
     import app.services.rate_limit as rate_limit_module
     import app.services.recorder as recorder_module
@@ -181,6 +198,7 @@ def app():
         failures_module,
         failures_router_module,
         idle_sweeper_module,
+        join_guard_module,
         media_access_module,
         calls_module,
         translation_module,

@@ -35,7 +35,7 @@ from ..models import (
     SessionState,
 )
 from ..services import dispatch, egress, failures, transcripts
-from ..services.livekit_tokens import is_agent_identity
+from ..services.livekit_tokens import UNVERIFIED_SUPPORT_PREFIX, is_agent_identity
 
 router = APIRouter(prefix="/v1/webhooks", tags=["webhooks"])
 settings = get_settings()
@@ -167,9 +167,16 @@ async def _handle_room_started(request: Request, event) -> None:
         session = await db.get(Session, session.id)
         if session is None:
             return
-        if session.state != SessionState.ACTIVE:
+        if session.state == SessionState.PENDING:
             session.state = SessionState.ACTIVE
             await db.commit()
+        elif session.state != SessionState.ACTIVE or session.ended_at is not None:
+            # A person with a room token that is still valid made the room again
+            # after the end of the call (#2624). The call stays ended.
+            logger.warning("room_started after the end of session %s: close it", session.id)
+            await request.app.state.lkapi.room.delete_room(
+                api.DeleteRoomRequest(room=room_name)
+            )
 
 
 async def _handle_participant_joined(request: Request, event) -> None:
@@ -244,7 +251,10 @@ async def _handle_participant_joined(request: Request, event) -> None:
         # Start recording this person as early as possible: a Participant
         # Egress needs no track SID, and an early start leaves the 429 retry
         # the most time before the call ends.
-        if role in egress.HUMAN_ROLES and session.recording_enabled:
+        # Not for a supporter without sign-in: they can send nothing before the notice
+        # to the caller, and then ``track_published`` starts it.
+        silent = identity.startswith(UNVERIFIED_SUPPORT_PREFIX)
+        if role in egress.HUMAN_ROLES and session.recording_enabled and not silent:
             await _ensure_participant_egress(request, session, role, identity)
 
 

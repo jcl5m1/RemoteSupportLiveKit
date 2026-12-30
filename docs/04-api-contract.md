@@ -34,7 +34,8 @@ Create a session. Auth: none. Rate limit: 5/min/IP, 20/hour/device.
   "app_version": "261230_010203", "app_platform": "android" }
 ```
 
-`app_version` and `app_platform` are optional.
+`display_name` is required (`400 name_required`). `app_version` and `app_platform`
+are optional.
 
 **Response `201`**
 ```json
@@ -89,8 +90,13 @@ and dispatches the agent.
 
 ### `POST /v1/sessions/join`
 
-Support joins by code or session id. Auth: support user (Firebase ID token).
-Exactly one of `join_code` / `session_id` must be set.
+A supporter joins by code or session id. Exactly one of `join_code` /
+`session_id` must be set. Auth: with `session_id`, support user (Firebase ID
+token). With `join_code`, none is necessary (#2624); with a token, the supporter
+is verified. A bad token is `401`, not a join without sign-in.
+
+`display_name` is required without sign-in. With a token and without a name, the
+name of the Google account is used.
 
 **Request**
 ```json
@@ -105,7 +111,7 @@ Exactly one of `join_code` / `session_id` must be set.
 `/join/<session_id>` link; they are not subject to the 6-char join-code TTL.
 
 **Response `200`** — same `livekit` block as above, with
-`identity: "support-u_412"`, plus a snapshot of current session state:
+`identity: "support-u_412"` (`support-guest-…` without sign-in), plus a snapshot of current session state:
 ```json
 {
   "session_id": "9f1c8a20-...",
@@ -113,13 +119,27 @@ Exactly one of `join_code` / `session_id` must be set.
   "ai_enabled": true,
   "agent_mode": "SOLO",
   "recording_enabled": true,
-  "caller_display_name": "Sam"
+  "caller_display_name": "Sam",
+  "verified": true,
+  "support_session_token": "…"
 }
 ```
 
-**Errors:** `400 invalid_request` (neither/both lookups set),
+The room token has the attribute `verified` (`"true"` or `"false"`). The first join
+uses up the code. The optional field `device_secret` (32 to 128 characters of
+`A-Z a-z 0-9 _ -`, random) of the request becomes the `support_session_token`: the
+same device can send the join again if the answer gets lost. Without sign-in, the
+room token permits only listening until the agent told the caller who joined; wait
+for the LiveKit event of changed permissions. `support_session_token` is private to the device: it is the only
+way back into the call (`/support/reconnect`).
+
+**Errors:** `400 invalid_request` (neither/both lookups set), `400 name_required`,
+`400 name_not_allowed` (a name without sign-in with other words, such as "verified" or "support"),
 `404 code_not_found`, `410 code_expired` (code joins only),
-`409 role_occupied`, `409 session_not_joinable`, and the two consent errors:
+`409 role_occupied` (also a used code). Only without sign-in:
+`403 sign_in_required` (the alarm is open), `429 too_many_wrong_codes`,
+`409 caller_not_ready` (the caller or the agent is not in the room; the code stays
+valid), and `401 sign_in_required` for a `session_id`. And the two consent errors:
 
 - `403 consent_required`: no `consent`, or an answer to another text version.
   `details` = `{ "consent_text", "consent_text_version" }`. The client shows the
@@ -137,9 +157,17 @@ not a secret — it ships in any sign-in client):
 {
   "firebase_api_key": "AIza...",
   "firebase_auth_domain": "your-project.firebaseapp.com",
-  "firebase_project_id": "your-project"
+  "firebase_project_id": "your-project",
+  "join_without_sign_in": true
 }
 ```
+
+`join_without_sign_in` is `false` while the join-code alarm is open (docs/08).
+
+### `GET /j/{code}`
+
+The link and the QR code of a caller. Redirects (302) to `/?join=<code>`, the join
+page. It does not say if the code is valid.
 
 ### `GET /join/{session_id}`
 
@@ -148,6 +176,12 @@ Short support join link. Redirects (302) to
 sign-in flow and then calls `POST /v1/sessions/join` with the Firebase ID
 token. Knowledge of the session UUID is required, and support auth +
 allowlist checks still apply.
+
+### `POST /v1/sessions/{id}/support/reconnect`
+
+Auth: `Authorization: Bearer <support_session_token>` from the join. A new LiveKit
+token for the same supporter, name and mark. Response is the `livekit` block.
+`401` for any other token, `410 call_ended` after the call.
 
 ### `POST /v1/sessions/{id}/token/refresh`
 
@@ -175,8 +209,9 @@ Auth: caller session, support user, or service. Full session state.
 
 ### `POST /v1/sessions/{id}/end`
 
-Auth: caller session or support user. Deletes the LiveKit room, which cascades
-to egress shutdown and agent job termination. Response `202`.
+Auth: caller session, or service key (the agent, when the caller says "end the
+call"). Deletes the LiveKit room, which cascades to egress shutdown and agent job
+termination. Response `202`.
 
 ---
 
@@ -395,8 +430,8 @@ origin, so the referrer restriction still applies).
 
 ### `POST /v1/calls/{call_id}/join`
 Auth: none. Rate limit: `OPEN_CALL_JOIN_RATE_LIMIT`/min/IP (default 120). Body
-`{ "display_name"?: string, "consent": { "accepted", "consent_text_version" } }`. Every
-join needs a "yes" to the current text, also when recording is off: `403
+`{ "display_name": string, "consent": { "accepted", "consent_text_version" } }`. Every
+join needs a name (`400 name_required`; "Guest" is not a name) and a "yes" to the current text, also when recording is off: `403
 consent_required` / `consent_declined` as in `POST /v1/sessions/join`.
 Creates the room if needed (capped at `OPEN_CALL_MAX_PARTICIPANTS`, default 12)
 and returns `{ "call_id", "livekit": LiveKitCredentials }` with a fresh

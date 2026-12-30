@@ -33,7 +33,7 @@
           "sessions"
         ],
         "summary": "Create Session",
-        "description": "Create a session. Auth: none. Rate limit: 5/min/IP, 20/hour/device.",
+        "description": "Create a session. Auth: none, but a name is necessary.\nRate limit: 5/min/IP, 20/hour/device.",
         "operationId": "create_session_v1_sessions_post",
         "requestBody": {
           "content": {
@@ -134,7 +134,7 @@
           "sessions"
         ],
         "summary": "Join Session",
-        "description": "Support joins by code or session id. Auth: support user.",
+        "description": "A supporter joins one call.\n\nWith ``join_code``: no sign-in is necessary, but a name is. The first\nsupporter uses up the code (services/join_guard.py has the limits). With\n``session_id``: auth support user.",
         "operationId": "join_session_v1_sessions_join_post",
         "requestBody": {
           "content": {
@@ -173,6 +173,50 @@
             "HTTPBearer": []
           }
         ]
+      }
+    },
+    "/v1/sessions/{session_id}/support/reconnect": {
+      "post": {
+        "tags": [
+          "sessions"
+        ],
+        "summary": "Reconnect Support",
+        "description": "New LiveKit token for the supporter's device, for the same identity.\n\nAuth: the ``support_session_token`` from the join, as the bearer token. It\nworks only while the call is on.",
+        "operationId": "reconnect_support_v1_sessions__session_id__support_reconnect_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveKitCredentials"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/v1/sessions/{session_id}/token/refresh": {
@@ -274,7 +318,7 @@
           "sessions"
         ],
         "summary": "End Session",
-        "description": "Delete the LiveKit room, which cascades to egress and the agent job.",
+        "description": "Delete the LiveKit room, which cascades to egress and the agent job.\n\nAuth: the caller, or the service key when the caller asks the agent to end\nthe call.",
         "operationId": "end_session_v1_sessions__session_id__end_post",
         "security": [
           {
@@ -1531,7 +1575,7 @@
           "calls"
         ],
         "summary": "Join Open Call",
-        "description": "Mint a guest LiveKit token for an open call. Auth: none (link-only), but\n``403 consent_required`` / ``consent_declined`` without a \"yes\".",
+        "description": "Mint a guest LiveKit token for an open call. Auth: none (link-only), but\n``400 name_required`` without a name, and ``403 consent_required`` /\n``consent_declined`` without a \"yes\".",
         "operationId": "join_open_call_v1_calls__call_id__join_post",
         "parameters": [
           {
@@ -2334,6 +2378,44 @@
         }
       }
     },
+    "/j/{code}": {
+      "get": {
+        "summary": "Join Code Link",
+        "description": "The link and the QR code of a caller: opens the join page with the\ncode. It does not say if the code is valid.",
+        "operationId": "join_code_link_j__code__get",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Code"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "summary": "Healthz",
@@ -2848,7 +2930,8 @@
           "display_name": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 256
               },
               {
                 "type": "null"
@@ -3705,7 +3788,8 @@
           "display_name": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 256
               },
               {
                 "type": "null"
@@ -3722,6 +3806,18 @@
                 "type": "null"
               }
             ]
+          },
+          "device_secret": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{32,128}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Secret"
           }
         },
         "type": "object",
@@ -3758,6 +3854,14 @@
               }
             ],
             "title": "Caller Display Name"
+          },
+          "verified": {
+            "type": "boolean",
+            "title": "Verified"
+          },
+          "support_session_token": {
+            "type": "string",
+            "title": "Support Session Token"
           }
         },
         "type": "object",
@@ -3766,7 +3870,9 @@
           "livekit",
           "ai_enabled",
           "agent_mode",
-          "recording_enabled"
+          "recording_enabled",
+          "verified",
+          "support_session_token"
         ],
         "title": "JoinResponse"
       },
@@ -3944,6 +4050,17 @@
             ],
             "title": "Display Name"
           },
+          "verified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified"
+          },
           "joined_at": {
             "anyOf": [
               {
@@ -4005,13 +4122,18 @@
           "firebase_project_id": {
             "type": "string",
             "title": "Firebase Project Id"
+          },
+          "join_without_sign_in": {
+            "type": "boolean",
+            "title": "Join Without Sign In"
           }
         },
         "type": "object",
         "required": [
           "firebase_api_key",
           "firebase_auth_domain",
-          "firebase_project_id"
+          "firebase_project_id",
+          "join_without_sign_in"
         ],
         "title": "PublicConfig",
         "description": "Firebase web config for browser Google sign-in (not secret)."

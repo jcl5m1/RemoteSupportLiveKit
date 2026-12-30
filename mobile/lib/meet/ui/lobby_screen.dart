@@ -10,6 +10,7 @@ import 'package:livekit_client/livekit_client.dart' hide ChatMessage;
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../utils/display_name.dart';
 import '../audio_route.dart';
 import '../meet_api.dart';
 import '../meet_controller.dart';
@@ -46,6 +47,8 @@ class LobbyScreen extends StatefulWidget {
 class _LobbyScreenState extends State<LobbyScreen> {
   late final AudioRouter _audio = widget.audio ?? AudioRouter();
   final _name = TextEditingController();
+  final _nameFocus = FocusNode();
+  String? _nameError;
   late final _code = TextEditingController(text: widget.initialCode ?? newCallCode());
   late final bool _fresh = widget.initialCode == null;
   bool _codeEdited = false;
@@ -68,7 +71,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
 
   Future<void> _init() async {
     final prefs = await SharedPreferences.getInstance();
-    _name.text = prefs.getString('meet.name') ?? '';
+    _name.text = await savedDisplayName();
     _camId = prefs.getString('device.videoinput');
     _refreshInfo();
     if (widget.previewEnabled) {
@@ -130,6 +133,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
   void dispose() {
     _infoTimer?.cancel();
     _name.dispose();
+    _nameFocus.dispose();
     _code.dispose();
     unawaited(_stopPreview());
     if (widget.audio == null) _audio.dispose();
@@ -146,8 +150,14 @@ class _LobbyScreenState extends State<LobbyScreen> {
 
   Future<void> _join() async {
     if (!_valid || _joining) return;
-    final name = _name.text.trim().isEmpty ? 'Guest' : _name.text.trim();
-    (await SharedPreferences.getInstance()).setString('meet.name', _name.text.trim());
+    final name = _name.text.trim();
+    if (name.isEmpty) {
+      // The error text is a live region: a screen reader says it.
+      setState(() => _nameError = nameRequiredMessage);
+      _nameFocus.requestFocus();
+      return;
+    }
+    await saveDisplayName(name);
     setState(() => _joining = true);
     await _stopPreview(); // the call takes over the camera
     final controller = MeetController(api: widget.api, callId: _callId, displayName: name, audio: _audio);
@@ -205,11 +215,19 @@ class _LobbyScreenState extends State<LobbyScreen> {
                     TextField(
                       key: const Key('nameInput'),
                       controller: _name,
-                      maxLength: 64,
+                      focusNode: _nameFocus,
+                      onChanged: (_) {
+                        if (_nameError != null) setState(() => _nameError = null);
+                      },
+                      maxLength: maxNameLength,
                       textInputAction: TextInputAction.next,
                       autofillHints: const [AutofillHints.name],
-                      decoration: const InputDecoration(
-                          hintText: 'Your name', counterText: '', isDense: true, border: OutlineInputBorder()),
+                      decoration: InputDecoration(
+                          hintText: 'Your name',
+                          errorText: _nameError,
+                          counterText: '',
+                          isDense: true,
+                          border: const OutlineInputBorder()),
                     ),
                     const SizedBox(height: 12),
                     const Text('Meeting code', key: Key('codeField'), style: label),
