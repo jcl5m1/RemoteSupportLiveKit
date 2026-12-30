@@ -740,6 +740,24 @@ def summarize_session_events(events: list[dict], after: float) -> dict:
 # ---------------------------------------------------------------- http
 
 
+def transcript_service_key(base_url: str) -> str | None:
+    """Transcripts need a support sign-in or the service key (#2628). The local
+    stack has its key in backend.env; for another backend, set SIM_SERVICE_KEY."""
+    if key := os.environ.get("SIM_SERVICE_KEY"):
+        return key
+    env = Path(os.environ.get("SIM_STACK", Path.home() / "rs-sim" / "stack")) / "backend.env"
+    if base_url != LOCAL_BASE_URL or not env.is_file():
+        return None
+    return parse_env(env.read_text()).get("SERVICE_API_KEY")
+
+
+def parse_env(text: str) -> dict[str, str]:
+    """KEY=VALUE lines of an env file (no shell evaluation)."""
+    pairs = (line.split("=", 1) for line in text.splitlines()
+             if "=" in line and not line.lstrip().startswith("#"))
+    return {k.strip(): v.strip().strip("'\"") for k, v in pairs}
+
+
 class Backend:
     def __init__(self, base_url: str) -> None:
         import httpx
@@ -751,8 +769,11 @@ class Backend:
         await self.http.aclose()
 
     async def call(self, method: str, path: str, *, token: str | None = None,
-                   body: dict | None = None, rate_wait_s: float = 75.0) -> dict:
+                   service_key: str | None = None, body: dict | None = None,
+                   rate_wait_s: float = 75.0) -> dict:
         headers = {"Authorization": f"Bearer {token}"} if token else {}
+        if service_key:
+            headers["X-Service-Key"] = service_key
         deadline = time.monotonic() + rate_wait_s
         while True:
             r = await self.http.request(method, self.base + path, json=body, headers=headers)
@@ -1112,12 +1133,17 @@ async def run_agent_example(ex: Example, opt: RunOptions) -> dict:
 
     room.register_byte_stream_handler("lk.agent.session", _on_session_bytes)
 
+    service_key = transcript_service_key(opt.base_url)
+
     async def poll_transcript(stop: asyncio.Event) -> None:
+        if service_key is None:
+            log.warning("no transcript: set SIM_SERVICE_KEY to read it from %s", opt.base_url)
+            return
         while not stop.is_set():
             with contextlib.suppress(Exception):
                 page = await backend.call(
                     "GET", f"/v1/sessions/{creds['session_id']}/transcript?limit=1000",
-                    token=creds["token"])
+                    service_key=service_key)
                 for u in page.get("utterances", []):
                     key = u.get("client_utterance_id") or f"{u.get('seq')}"
                     if key not in texts:

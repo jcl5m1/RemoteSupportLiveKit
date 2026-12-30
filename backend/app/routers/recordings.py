@@ -18,7 +18,7 @@ from ..core.firebase_auth import AuthError, SupportPrincipal
 from ..db import AsyncSessionLocal
 from ..deps import CallerTokenPayload, get_support_verifier
 from ..models import Recording, RecordingState, Session
-from ..services import egress, storage
+from ..services import egress, media_access, storage
 
 router = APIRouter(prefix="/v1/sessions", tags=["recordings"])
 settings = get_settings()
@@ -80,7 +80,7 @@ async def _require_recording_viewer(
 async def list_recordings(
     session_id: uuid.UUID,
     request: Request,
-    _viewer: Annotated[
+    viewer: Annotated[
         SupportPrincipal | CallerTokenPayload,
         Depends(_require_recording_viewer),
     ],
@@ -136,6 +136,8 @@ async def list_recordings(
 
         transcript_urls = _transcript_export_urls(gcs_client, session_id, ttl)
 
+    who = viewer.email if isinstance(viewer, SupportPrincipal) else viewer.identity
+    await media_access.record(who, "recordings", f"session/{session_id}", len(recording_infos))
     return schemas.RecordingsResponse(
         recordings=recording_infos,
         transcript=transcript_urls,

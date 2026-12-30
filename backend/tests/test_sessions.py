@@ -290,9 +290,19 @@ async def test_get_session_requires_auth(db, client):
 
 @pytest.mark.asyncio
 async def test_metrics_endpoint(client):
-    response = await client.get("/metrics")
+    from app.config import get_settings
+
+    assert (await client.get("/metrics")).status_code == 401
+    await client.get("/v1/calls/private-call-name")
+    await client.get("/no-such-path/private-call-name")
+    response = await client.get(
+        "/metrics", headers={"X-Service-Key": get_settings().service_api_key}
+    )
     assert response.status_code == 200
     assert "remote_support_sessions_created_total" in response.text
+    # Labels hold the route, never a call or session id.
+    assert 'path="/v1/calls/{call_id}"' in response.text
+    assert "private-call-name" not in response.text
 
 
 @pytest.mark.asyncio

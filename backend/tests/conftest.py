@@ -28,6 +28,19 @@ _engine = None
 _TestSessionLocal = None
 
 
+@pytest.fixture
+def support_user(app):
+    from app.core.firebase_auth import SupportPrincipal
+    from app.deps import require_support_user
+
+    app.dependency_overrides[require_support_user] = lambda: SupportPrincipal(
+        user_id="u", email="a@example.com", display_name="A", is_admin=False,
+        hosted_domain=None,
+    )
+    yield
+    app.dependency_overrides.pop(require_support_user, None)
+
+
 event_loop_policy = asyncio.DefaultEventLoopPolicy()
 
 
@@ -140,6 +153,7 @@ def app():
     import app.services.egress as egress_module
     import app.services.failures as failures_module
     import app.services.idle_sweeper as idle_sweeper_module
+    import app.services.media_access as media_access_module
     import app.services.rate_limit as rate_limit_module
 
     for module in (
@@ -155,6 +169,7 @@ def app():
         failures_module,
         failures_router_module,
         idle_sweeper_module,
+        media_access_module,
     ):
         module.AsyncSessionLocal = _TestSessionLocal
     return app

@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     # which silently truncates the value at the first line break.
     gcp_credentials_b64: str
     signed_url_ttl_seconds: int = 900
+    # Photo links in the call chat; long enough for one meeting.
+    call_photo_link_ttl_seconds: int = 4 * 3600
 
     # --- Auth ----------------------------------------------------------
     caller_jwt_secret: str

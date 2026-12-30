@@ -188,8 +188,8 @@ call's recordings. The phone shows a white flash and a notice whenever someone
 takes a photo, switches its camera, or turns its light on or off.
 
 To watch recordings, use **View recordings** on the join screen or in the gear
-(settings) menu during the call. Anyone with the call link can view and
-download them, so treat the link as private if recordings are sensitive.
+(settings) menu during the call. You must sign in with a support account
+(lgitech.net). The call link alone does not open them.
 
 Alongside the videos, each call keeps an **Interaction log** (listed in the same
 viewer): a timestamped record of chat messages and `/show` links, pointer

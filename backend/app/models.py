@@ -304,6 +304,27 @@ class SessionFailure(Base):
     )
 
 
+class MediaAccess(Base):
+    """Who opened which recordings, photos or transcripts, and when (#2628).
+
+    No foreign key: an entry stays after the session is deleted. ``target`` is
+    ``session/<id>`` or ``call/<id>``.
+    """
+
+    __tablename__ = "media_access"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    accessed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    viewer: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    target: Mapped[str] = mapped_column(Text, nullable=False)
+    items: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    __table_args__ = (Index("ix_media_access_target", "target", "accessed_at"),)
+
+
 class ConsentEvent(Base):
     __tablename__ = "consent_events"
 

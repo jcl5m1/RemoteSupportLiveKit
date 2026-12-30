@@ -147,7 +147,7 @@ async def test_event_intake_validates(client, call_env):
 
 
 @pytest.mark.asyncio
-async def test_recordings_list_includes_event_logs(client, call_env, app):
+async def test_recordings_list_includes_event_logs(client, call_env, app, support_user):
     class _ListBlob:
         def __init__(self, name, size):
             self.name, self.size = name, size

@@ -1,5 +1,5 @@
 /**
- * Admin page: failed sessions (#2616). API: backend/app/routers/failures.py.
+ * Support page: failed sessions (#2616). API: backend/app/routers/failures.py.
  * All values go into the page as text, never as HTML.
  */
 const BASE = location.pathname.replace(/\/support-web\/.*$/, '');
@@ -52,7 +52,7 @@ async function api(path) {
   const token = await authMod.getIdToken(auth.currentUser);
   const resp = await fetch(`${BASE}${path}`, { headers: { Authorization: `Bearer ${token}` } });
   if (resp.status === 401) throw new Error('Sign in again.');
-  if (resp.status === 403) throw new Error('This account is not an admin.');
+  if (resp.status === 403) throw new Error('This account cannot see recordings. Sign in with your lgitech.net account.');
   if (!resp.ok) throw new Error(`The server gave an error (HTTP ${resp.status}).`);
   return resp.json();
 }
@@ -242,8 +242,12 @@ async function start() {
   authMod.onAuthStateChanged(auth, (user) => {
     $('signIn').hidden = !!user;
     $('who').textContent = user ? user.email : '';
-    if (user) route();
-    else $('listView').hidden = $('detailView').hidden = true;
+    if (user) {
+      route();
+    } else {
+      $('listView').hidden = $('detailView').hidden = true;
+      $('message').textContent = 'Sign in with your lgitech.net account to see the sessions.';
+    }
   });
   window.addEventListener('hashchange', () => { if (auth.currentUser) route(); });
 }

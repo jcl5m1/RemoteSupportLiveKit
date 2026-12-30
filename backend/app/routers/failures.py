@@ -1,4 +1,4 @@
-"""Failure log API (#2616): the agent writes, admins read.
+"""Failure log API (#2616): the agent writes, support users read.
 
 The admin page is static/support-web/failures/index.html.
 """
@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import schemas
 from ..config import get_settings
 from ..db import AsyncSessionLocal
-from ..deps import SupportTokenPayload, require_admin, require_service_key
+from ..deps import SupportTokenPayload, require_service_key, require_support_user
 from ..models import (
     ParticipantRole,
     Recording,
@@ -30,7 +30,7 @@ from ..models import (
     SessionParticipant,
     TranscriptUtterance,
 )
-from ..services import failures, storage
+from ..services import failures, media_access, storage
 
 router = APIRouter(prefix="/v1/sessions", tags=["failures"])
 admin_router = APIRouter(prefix="/v1/admin/failures", tags=["failures"])
@@ -123,7 +123,7 @@ async def _summaries(
 
 @admin_router.get("", response_model=schemas.FailedSessionPage)
 async def list_failed_sessions(
-    _admin: Annotated[SupportTokenPayload, Depends(require_admin)],
+    _support: Annotated[SupportTokenPayload, Depends(require_support_user)],
     days: Annotated[int, Query(ge=1, le=365)] = 30,
     failure_type: Annotated[str | None, Query(pattern=schemas.FAILURE_CODE_PATTERN)] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
@@ -179,7 +179,7 @@ def _playback(
 async def failed_session(
     session_id: uuid.UUID,
     request: Request,
-    _admin: Annotated[SupportTokenPayload, Depends(require_admin)],
+    support: Annotated[SupportTokenPayload, Depends(require_support_user)],
 ) -> schemas.FailedSessionDetail:
     """One session: failures, recordings with signed URLs, and the transcript."""
     async with AsyncSessionLocal() as db:
@@ -235,6 +235,9 @@ async def failed_session(
             logger.exception("signed URL failed for recording %s", rec.id)
             return None
 
+    await media_access.record(
+        support.email, "failure_detail", f"session/{session_id}", len(recordings)
+    )
     return schemas.FailedSessionDetail(
         session=summary,
         failures=items,

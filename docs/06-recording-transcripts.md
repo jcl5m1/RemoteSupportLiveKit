@@ -149,8 +149,8 @@ needed for the "stop recording mid-call" feature, which is not in scope.
 
 ## Failure log
 
-Each failure in a support session is one `session_failures` row (#2616). An
-admin sees the failed sessions at `/support-web/failures/`: the list, then for
+Each failure in a support session is one `session_failures` row (#2616). A
+support user sees the failed sessions at `/support-web/failures/`: the list, then for
 one session the failures, the recording at the time of the failure, and the
 transcript.
 

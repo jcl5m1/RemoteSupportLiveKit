@@ -127,8 +127,9 @@ class MeetApi {
         lk['identity'] as String, j['recording_enabled'] == true);
   }
 
-  Future<CallRecordings> recordings(String callId) async {
-    final j = await _req('GET', '${_call(callId)}/recordings') as Map<String, dynamic>;
+  /// Needs the Firebase ID token of a signed-in support user.
+  Future<CallRecordings> recordings(String callId, String supportToken) async {
+    final j = await _req('GET', '${_call(callId)}/recordings', token: supportToken) as Map<String, dynamic>;
     final recs = [
       for (final r in (j['recordings'] as List? ?? const []).cast<Map<String, dynamic>>())
         RecordingFile(r['name'] as String, r['participant'] as String, r['identity'] as String,

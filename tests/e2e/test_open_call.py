@@ -137,24 +137,18 @@ def test_open_call_recording_toggle(browser: Browser) -> None:
     for name in ("alice", "bob"):
         assert any(f"_guest-{name}-" in f and f.endswith(".mp4") for f in files), files
 
-    # Anyone with the link can list and play them, even without joining.
+    # The link alone does not open them: the viewer asks for a support sign-in.
     viewer = browser.new_context().new_page()
     try:
+        assert viewer.request.get(
+            f"{BACKEND_URL}/v1/calls/{call_id}/recordings"
+        ).status == 401
         viewer.goto(call_url)
         viewer.wait_for_selector("#viewRecsBtn:not([hidden])")
         viewer.click("#viewRecsBtn")
-        viewer.wait_for_function(
-            "window.testState.recordings && window.testState.recordings.length >= 2",
-            timeout=15_000,
-        )
-        assert sorted(r["participant"] for r in viewer.evaluate("window.testState.recordings")) == [
-            "Alice",
-            "Bob",
-        ]
-        viewer.wait_for_function(
-            "[...document.querySelectorAll('#recList video')].every(v => v.duration > 1)",
-            timeout=30_000,
-        )
+        viewer.wait_for_selector("#recSignInBtn:not([hidden])")
+        assert "Sign in" in viewer.inner_text("#recEmpty")
+        assert viewer.locator("#recList li").count() == 0
         assert viewer.inner_text("#recCloseBtn") == "\u2715"  # ✕, like the side panel
         viewer.click("#recCloseBtn")
         assert viewer.locator("#recordings").is_hidden()
@@ -1662,12 +1656,16 @@ def test_remote_phone_camera_switch_photo_and_flashlight(browser_type, playwrigh
         assert phone.locator("#showOverlay:not([hidden])").count() == 0  # not shown to the phone
         assert {"op": "photo", "ok": True} in desk.evaluate("window.testState.camResults")
 
-        # Saved beside the recordings; the stable link serves the image.
+        # The signed link in the card serves the image; the bare path does not.
         call_id = call_url.rsplit("=", 1)[1]
-        recs = desk.request.get(f"{BACKEND_URL}/v1/calls/{call_id}/recordings").json()
-        assert [p["name"] for p in recs["photos"]] == [photo["name"]]
         img = desk.request.get(f"{BACKEND_URL}{photo['path']}")
         assert img.ok and img.headers["content-type"].startswith("image/")
+        bare = photo["path"].partition("?")[0]
+        assert desk.request.get(f"{BACKEND_URL}{bare}").status == 403
+        # The recordings list needs a support sign-in; here it is a stub.
+        listing = {"call_id": call_id, "recordings": [], "event_logs": [], "photos": [photo]}
+        desk.route("**/v1/calls/*/recordings", lambda route: route.fulfill(json=listing))
+        desk.evaluate("window.testSupportToken = 'stub'")
         # And the recordings viewer lists it with a preview.
         desk.click("#showCloseBtn")
         desk.evaluate("showRecordings()")

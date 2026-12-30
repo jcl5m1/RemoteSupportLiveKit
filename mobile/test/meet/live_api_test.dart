@@ -49,16 +49,18 @@ void main() {
     final photo = await api.uploadPhoto(code, join.token, tinyJpeg,
         contentType: 'image/jpeg', requestedBy: 'guest-someone-1', width: 1, height: 1);
     expect(photo.name, startsWith('photos/'));
-    expect(api.absolute(photo.path), '$liveUrl/v1/calls/$code/${photo.name}');
+    expect(api.absolute(photo.path), startsWith('$liveUrl/v1/calls/$code/${photo.name}?exp='));
 
     if (join.recordingEnabled) {
       expect(await api.recording(code, join.token, 'start'), isTrue);
       expect(await api.recording(code, join.token, 'stop'), isFalse);
     }
-    final recs = await api.recordings(code);
-    expect(recs.photos.map((p) => p.name), contains(photo.name));
-    expect(recs.photos.first.sizeBytes, tinyJpeg.length);
+    // The call token must not open the recordings: they need a support sign-in.
+    await expectLater(
+      api.recordings(code, join.token),
+      throwsA(isA<MeetApiException>().having((e) => e.statusCode, 'statusCode', 401)),
+    );
     await api.end(code, join.token);
-    expect(fmtBytes(recs.photos.first.sizeBytes), endsWith('B'));
+    expect(fmtBytes(photo.sizeBytes), endsWith('B'));
   }, skip: liveUrl.isEmpty ? 'set --dart-define=MEET_LIVE_URL=<base> to run' : null, timeout: const Timeout(Duration(minutes: 2)));
 }

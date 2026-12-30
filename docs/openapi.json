@@ -549,7 +549,7 @@
           "transcripts"
         ],
         "summary": "Get Transcript",
-        "description": "Ordered utterances with a cursor. The support panel reconciles against\nthis every 10s; the low-latency path is the lk.transcription text stream.",
+        "description": "Ordered utterances with a cursor. Auth: support user or service key.\nThe support panel reconciles against this every 10s; the low-latency path is\nthe lk.transcription text stream.",
         "operationId": "get_transcript_v1_sessions__session_id__transcript_get",
         "parameters": [
           {
@@ -1108,8 +1108,13 @@
           "calls"
         ],
         "summary": "List Call Recordings",
-        "description": "Recordings for a call, with short-lived signed URLs to play them.\n\nAuth: none -- anyone holding the call link may view its recordings, by\nproduct decision. Call ids from GET /call are unguessable; hand-picked ids\nlike \"team-standup\" are not.",
+        "description": "Recordings for a call, with short-lived signed URLs to play them.\n\nAuth: support user. A call token is not enough, because the call link alone\ngives one.",
         "operationId": "list_call_recordings_v1_calls__call_id__recordings_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "call_id",
@@ -1381,7 +1386,7 @@
           "calls"
         ],
         "summary": "Get Call Photo",
-        "description": "Stable link to a call photo: redirects to a fresh signed URL. Auth: none,\nlike the recordings list (anyone with the call link).",
+        "description": "Link to a call photo: redirects to a fresh signed URL. Auth: the expiry\nand signature in the link, which the upload gives to the call (see\nservices/photo_links.py).",
         "operationId": "get_call_photo_v1_calls__call_id__photos__filename__get",
         "parameters": [
           {
@@ -1400,6 +1405,38 @@
             "schema": {
               "type": "string",
               "title": "Filename"
+            }
+          },
+          {
+            "name": "exp",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Exp"
+            }
+          },
+          {
+            "name": "sig",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sig"
             }
           }
         ],
@@ -1673,12 +1710,40 @@
       "get": {
         "summary": "Metrics",
         "operationId": "metrics_metrics_get",
+        "parameters": [
+          {
+            "name": "x-service-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Service-Key"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
               }
             }
           }

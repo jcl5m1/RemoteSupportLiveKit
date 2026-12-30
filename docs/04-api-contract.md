@@ -228,7 +228,7 @@ Insert uses `ON CONFLICT (session_id, client_utterance_id) DO NOTHING`.
 
 ### `GET /v1/sessions/{id}/transcript`
 
-Auth: caller session, support user, or service.
+Auth: support user or service. A read by a support user is stored in `media_access`.
 Query: `?since_ms=0&limit=500&cursor=…`. Returns ordered utterances plus a
 `next_cursor`. The support app polls this only as a fallback; the primary live
 path is the LiveKit `lk.transcription` text stream (see [06](06-recording-transcripts.md)).
@@ -297,13 +297,13 @@ Idempotent on `client_failure_id`. Response: `{"accepted": n}` (new rows).
 
 ### `GET /v1/admin/failures`
 
-Auth: support user with `admin` claim. Sessions with failures, newest first.
+Auth: support user. Sessions with failures, newest first.
 Query: `days` (1-365, default 30), `failure_type`, `limit` (max 200), `before`
 (the `next_before` of the previous page).
 
 ### `GET /v1/admin/failures/{session_id}`
 
-Auth: support user with `admin` claim. The failures with their position in the
+Auth: support user. The failures with their position in the
 session and in the best recording, the recordings with signed URLs, and the
 transcript. `404` if the session has no failures.
 
@@ -375,8 +375,9 @@ Any participant may start or stop. `sync` is a client nudge after publishing a
 track so it is recorded immediately (a no-op when recording is off).
 
 ### `GET /v1/calls/{call_id}/recordings`
-Auth: none — anyone with the call link may view its recordings (product
-decision). Rate limit 60/min/IP. Returns `{ "call_id", "recordings": [ { "name",
+Auth: support user. The call link or a call token is not enough. Each read is
+stored in `media_access` (viewer, kind, call, time). Returns `{ "call_id",
+"recordings": [ { "name",
 "participant", "identity", "source", "started_at", "size_bytes", "content_type",
 "url" } ] }`, oldest first; `url` is a V4 signed GCS URL valid for
 `SIGNED_URL_TTL_SECONDS`. Also `"event_logs": [ { "name", "started_at",
@@ -392,7 +393,8 @@ and logged as a `photo` event. Returns `201 { "name", "participant", "identity",
 link below (relative to the app base), `url` a short-lived signed URL.
 
 ### `GET /v1/calls/{call_id}/photos/{filename}`
-Auth: none (anyone with the call link, like recordings). `302` to a fresh signed
+Auth: the `exp` and `sig` query values in the link (`path` in the upload
+response), valid for `CALL_PHOTO_LINK_TTL_SECONDS` (4 hours). `302` to a fresh signed
 URL; `404` for names that aren't call photos. The recordings list also returns
 `"photos": [...]` (same shape).
 
@@ -469,4 +471,4 @@ the earliest moment.
 ## Health
 
 `GET /healthz` — liveness. `GET /readyz` — checks Postgres, LiveKit API, GCS.
-`GET /metrics` — Prometheus.
+`GET /metrics` — Prometheus. Auth: service key. Labels hold route templates, never ids.

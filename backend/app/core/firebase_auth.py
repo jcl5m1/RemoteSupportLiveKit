@@ -98,6 +98,10 @@ class FirebaseTokenVerifier:
             raise AuthError("token_expired") from exc
         except jwt.InvalidTokenError as exc:
             raise AuthError(f"invalid_token: {exc}") from exc
+        except jwt.PyJWKClientConnectionError as exc:
+            raise AuthError("jwks_unavailable") from exc
+        except jwt.PyJWKClientError as exc:  # not signed by a Firebase key
+            raise AuthError("invalid_token: unknown signing key") from exc
         except httpx.HTTPError as exc:  # JWKS fetch failed
             raise AuthError("jwks_unavailable") from exc
 

@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from app.services import call_events
+from app.services import call_events, photo_links
 from tests.test_call_events import _join, call_env  # noqa: F401  (fixture)
 
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
@@ -46,7 +46,9 @@ def gcs(app, call_env):  # noqa: F811
 
 
 @pytest.mark.asyncio
-async def test_photo_upload_is_stored_logged_and_listed(client, gcs):
+async def test_photo_upload_is_stored_logged_and_listed(
+    client, gcs, support_user, monkeypatch
+):
     bob = await _join(client, "Bob")
     resp = await client.post(
         "/v1/calls/team-sync/photos?requested_by=guest-alice-1&width=4032&height=3024",
@@ -60,12 +62,26 @@ async def test_photo_upload_is_stored_logged_and_listed(client, gcs):
     assert photo["name"].startswith("photos/") and photo["name"].endswith(".jpg")
     key = f"calls/team-sync/{photo['name']}"
     assert gcs[key] == (JPEG, "image/jpeg")
-    assert photo["path"] == f"/v1/calls/team-sync/{photo['name']}"
+    bare = f"/v1/calls/team-sync/{photo['name']}"
+    assert photo["path"].startswith(f"{bare}?exp=")
 
-    # Stable link redirects to a fresh signed URL (no auth, like recordings).
+    # The link in the chat card redirects to a fresh signed URL.
     resp = await client.get(photo["path"], follow_redirects=False)
     assert resp.status_code == 302 and resp.headers["location"].endswith(key)
-    assert (await client.get("/v1/calls/team-sync/photos/../x.jpg")).status_code == 404
+    # Without the signature, changed, for another call, or expired: refused.
+    signed = photo["path"].partition("?")[2]
+    for path in (
+        bare,
+        photo["path"][:-1] + ("0" if photo["path"][-1] != "0" else "1"),
+        photo["path"].replace("exp=", "exp=9"),
+        photo["path"].replace("team-sync", "other-call"),
+        f"{bare}?exp=1&sig=" + signed.partition("sig=")[2],
+        f"{bare}?exp={2**40}&sig=%C3%A9",
+    ):
+        assert (await client.get(path)).status_code == 403, path
+    monkeypatch.setattr(photo_links.time, "time", lambda: 2**33)
+    assert (await client.get(photo["path"])).status_code == 403
+    monkeypatch.undo()
 
     listed = (await client.get("/v1/calls/team-sync/recordings")).json()["photos"]
     assert [p["name"] for p in listed] == [photo["name"]]

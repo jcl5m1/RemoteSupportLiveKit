@@ -360,7 +360,24 @@ class _FakeBucketWithBlobs:
 
 
 @pytest.mark.asyncio
-async def test_list_call_recordings_needs_only_the_link(app, client, open_calls):
+async def test_list_call_recordings_refuses_the_link_and_the_call_token(
+    client, call_room, monkeypatch
+):
+    from app.deps import get_support_verifier
+
+    # Google's key set, without a network request.
+    monkeypatch.setattr(
+        get_support_verifier()._jwks, "get_signing_keys", lambda refresh=False: []
+    )
+    url = "/v1/calls/team-sync/recordings"
+    assert (await client.get(url)).status_code == 401
+    alice = await _join(client, "Alice")
+    resp = await client.get(url, headers={"Authorization": f"Bearer {alice}"})
+    assert resp.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_list_call_recordings_for_support(app, client, open_calls, support_user):
     bucket = _FakeBucketWithBlobs(
         [
             _FakeBlob("calls/team-sync/20261026T053900Z_guest-bob-lee-77997862.mp4", 900),
@@ -488,3 +505,96 @@ async def test_web_client_hidden_when_meetings_and_tests_are_off(client, monkeyp
     monkeypatch.setattr(get_settings(), "open_calls_enabled", True)
     resp = await client.get("/support-web/app.js")
     assert resp.status_code == 200 and resp.headers["cache-control"] == "no-cache"
+
+
+def _firebase_keys(monkeypatch):
+    """A verifier with a local signing key; returns ``make(email, **claims)``."""
+    import time
+
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from app import deps
+    from app.config import get_settings
+    from app.core.firebase_auth import FirebaseTokenVerifier
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    project = get_settings().firebase_project_id
+    verifier = FirebaseTokenVerifier(project_id=project, allowed_domains={"lgitech.net"})
+    signing = type("K", (), {"key": key.public_key()})()
+    monkeypatch.setattr(verifier._jwks, "get_signing_key_from_jwt", lambda token: signing)
+    monkeypatch.setattr(deps, "_get_verifier", lambda: verifier)
+    monkeypatch.setattr("app.routers.recordings.get_support_verifier", lambda: verifier)
+    monkeypatch.setattr("app.routers.transcripts._get_verifier", lambda: verifier)
+
+    def make(email: str, **over) -> dict[str, str]:
+        now = int(time.time())
+        claims = {
+            "sub": "u1", "email": email, "email_verified": True, "aud": project,
+            "iss": f"https://securetoken.google.com/{project}", "iat": now - 60,
+            "exp": now + 600, **over,
+        }
+        return {"Authorization": f"Bearer {jwt.encode(claims, key, algorithm='RS256')}"}
+
+    return make
+
+
+@pytest.mark.asyncio
+async def test_stored_media_is_for_verified_lgitech_accounts_only(
+    app, client, open_calls, monkeypatch
+):
+    import time
+    import uuid
+
+    from sqlalchemy import select
+
+    from app.deps import issue_caller_token
+    from app.models import MediaAccess, Session, SessionState
+    from app.services.media_access import AsyncSessionLocal
+
+    class _Blob:
+        def exists(self):
+            return False
+
+    class _Bucket(_FakeBucketWithBlobs):
+        def blob(self, name):
+            return _Blob()
+
+    bucket = _Bucket([])
+    app.state.gcs_client = type("C", (), {"bucket": lambda self, name: bucket})()
+    sid = uuid.uuid4()
+    async with AsyncSessionLocal() as db:
+        db.add(Session(id=sid, room_name=f"rs_{sid}", state=SessionState.COMPLETED))
+        await db.commit()
+    make = _firebase_keys(monkeypatch)
+    paths = (
+        "/v1/calls/team-sync/recordings",
+        f"/v1/sessions/{sid}/recordings",
+        f"/v1/sessions/{sid}/transcript",
+        "/v1/admin/failures",
+    )
+    refused = {
+        "no token": {},
+        "other domain": make("a@example.com"),
+        "look-alike suffix": make("a@notlgitech.net"),
+        "look-alike subdomain": make("a@lgitech.net.example.com"),
+        "two at signs": make("a@lgitech.net@example.com"),
+        "unverified": make("a@lgitech.net", email_verified=False),
+        "expired": make("a@lgitech.net", exp=int(time.time()) - 600),
+        "caller token": {"Authorization": f"Bearer {issue_caller_token(sid, 'caller-1')}"},
+    }
+    for path in paths:
+        for case, headers in refused.items():
+            status = (await client.get(path, headers=headers)).status_code
+            assert status in (401, 403), (path, case, status)
+        assert (await client.get(path, headers=make("arnab@lgitech.net"))).status_code == 200, path
+    # Purge stays with admins.
+    resp = await client.delete(f"/v1/sessions/{sid}/data", headers=make("arnab@lgitech.net"))
+    assert resp.status_code == 403
+
+    async with AsyncSessionLocal() as db:
+        rows = (
+            await db.execute(select(MediaAccess).where(MediaAccess.target == f"session/{sid}"))
+        ).scalars().all()
+    assert sorted(r.kind for r in rows) == ["recordings", "transcript"]
+    assert {r.viewer for r in rows} == {"arnab@lgitech.net"}

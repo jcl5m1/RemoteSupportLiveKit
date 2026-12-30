@@ -11,7 +11,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import structlog
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import Depends, FastAPI, HTTPException, Response
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from google.cloud import storage as gcs
@@ -24,6 +24,7 @@ from .base_path import BasePathMiddleware, url_for_path
 from .config import get_settings
 from .db import engine
 from .degraded_clients import DegradedGCSClient, DegradedLiveKitAPI
+from .deps import require_service_key
 from .local_storage import LocalStorageClient
 from .routers import agent, calls, failures, recordings, sessions, transcripts, webhooks
 from .services import egress, idle_sweeper
@@ -155,9 +156,12 @@ def create_app() -> FastAPI:
             start = perf_counter()
             response = await call_next(request)
             duration = perf_counter() - start
+            # The route template, never the raw path: paths hold call and
+            # session ids. Unmatched paths and mounts share one label.
+            route = request.scope.get("route")
             REQUEST_LATENCY.labels(
                 method=request.method,
-                path=request.url.path,
+                path=getattr(route, "path", "other"),
             ).observe(duration)
             return response
 
@@ -189,7 +193,7 @@ def create_app() -> FastAPI:
     )
 
     @app.get("/metrics")
-    async def metrics() -> Response:
+    async def metrics(_service: None = Depends(require_service_key)) -> Response:
         return Response(
             content=generate_latest(),
             media_type=CONTENT_TYPE_LATEST,
