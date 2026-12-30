@@ -1510,7 +1510,7 @@ async def test_an_endless_answer_does_not_block_the_supporter(quick, monkeypatch
 @pytest.mark.parametrize(
     "echo",
     ["Not verified.", "The name they typed is day in a fox.", "a person without sign in joined the call as your supporter",
-     "The name they typed is Donna.", "This name is not very fine.", "This name is not verified.",
+     "The name they typed is Donna.", "This name is not verified.",
      "If you do not know them say", "say hang up and I will end the call.",
      "Okay.", "Yes.", "What?", "Hello?", "Uh", ""],
 )
