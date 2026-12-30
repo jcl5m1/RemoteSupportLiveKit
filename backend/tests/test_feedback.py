@@ -1,0 +1,147 @@
+"""Spoken feedback API (#2617)."""
+
+from __future__ import annotations
+
+import uuid
+
+import pytest
+from sqlalchemy import select
+
+from app.config import get_settings
+from app.deps import require_admin
+from app.models import ConsentEvent, Session, SessionFeedback, SessionState
+
+KEY = {"X-Service-Key": get_settings().service_api_key}
+FID = "01JGAAAAAAAAAAAAAAAAAAAAAA"
+
+
+def _body(**kw) -> dict:
+    return {
+        "comment": "The answer was too slow.",
+        "status": "complete",
+        "start_ms": 12000,
+        "end_ms": 15000,
+        "occurred_at": "2026-12-30T06:00:00+00:00",
+        "last_question": "What is this button?",
+        "last_answer": "It is the power button.",
+        "agent_mode": "SOLO",
+        "ai_enabled": True,
+        **kw,
+    }
+
+
+async def _session(db, *consents: tuple[bool, str], **kw) -> uuid.UUID:
+    session = Session(room_name=f"rs_{uuid.uuid4().hex}", state=SessionState.ACTIVE, **kw)
+    db.add(session)
+    await db.flush()
+    for accepted, version in consents:
+        db.add(
+            ConsentEvent(session_id=session.id, accepted=accepted, consent_text_version=version)
+        )
+        await db.flush()
+    await db.commit()
+    return session.id
+
+
+async def _rows(db, sid) -> list[SessionFeedback]:
+    result = await db.execute(select(SessionFeedback).where(SessionFeedback.session_id == sid))
+    return list(result.scalars())
+
+
+@pytest.mark.parametrize(
+    "consents,version,training",
+    [
+        # The old text named only the support request: never for training.
+        ([(True, "v1.0")], "v1.0", False),
+        ([(True, "v2.0")], "v2.0", True),
+        ([(False, "v2.0")], None, False),
+        ([(True, "v2.0"), (False, "v2.0")], None, False),
+        ([], None, False),
+        ([(True, "v9.9")], "v9.9", False),  # an unknown text
+    ],
+)
+async def test_training_needs_the_text_that_names_it(
+    client, db, consents, version, training
+) -> None:
+    sid = await _session(db, *consents)
+    r = await client.put(f"/v1/sessions/{sid}/feedback/{FID}", json=_body(), headers=KEY)
+    assert r.status_code == 200
+    assert r.json() == {"client_feedback_id": FID, "training_allowed": training}
+    (row,) = await _rows(db, sid)
+    assert (row.consent_text_version, row.training_allowed) == (version, training)
+    assert row.comment == "The answer was too slow."
+    assert (row.last_question, row.last_answer) == (
+        "What is this button?",
+        "It is the power button.",
+    )
+
+
+async def test_second_put_changes_the_same_row(client, db) -> None:
+    sid = await _session(db, (True, "v1.0"))
+    url = f"/v1/sessions/{sid}/feedback/{FID}"
+    await client.put(url, json=_body(status="partial"), headers=KEY)
+    # A newer answer must not open the old words for training.
+    db.add(ConsentEvent(session_id=sid, accepted=True, consent_text_version="v2.0"))
+    await db.commit()
+    r = await client.put(url, json=_body(comment="Too slow. Too quiet."), headers=KEY)
+    assert r.status_code == 200
+    (row,) = await _rows(db, sid)
+    assert (row.comment, row.status) == ("Too slow. Too quiet.", "complete")
+    assert (row.consent_text_version, row.training_allowed) == ("v1.0", False)
+    assert r.json()["training_allowed"] is False
+
+
+async def test_delete(client, db) -> None:
+    sid = await _session(db, (True, "v2.0"))
+    url = f"/v1/sessions/{sid}/feedback/{FID}"
+    await client.put(url, json=_body(), headers=KEY)
+    for _ in range(2):
+        assert (await client.delete(url, headers=KEY)).status_code == 204
+    assert await _rows(db, sid) == []
+
+
+async def test_only_the_agent(client, db) -> None:
+    sid = await _session(db, (True, "v2.0"))
+    url = f"/v1/sessions/{sid}/feedback/{FID}"
+    assert (await client.put(url, json=_body())).status_code == 401
+    assert (await client.delete(url)).status_code == 401
+
+
+async def test_bad_input(client, db) -> None:
+    sid = await _session(db)
+    for path, body, code in (
+        (f"/v1/sessions/{sid}/feedback/{FID}", _body(comment=""), 422),
+        (f"/v1/sessions/{sid}/feedback/x", _body(), 422),
+        (f"/v1/sessions/{uuid.uuid4()}/feedback/{FID}", _body(), 404),
+    ):
+        assert (await client.put(path, json=body, headers=KEY)).status_code == code
+
+
+async def test_purge_deletes_it_and_a_late_retry_stays_out(app, client, db, monkeypatch) -> None:
+    async def no_objects(*_):
+        return 0
+
+    monkeypatch.setattr("app.services.storage.delete_session_objects", no_objects)
+    app.dependency_overrides[require_admin] = lambda: type("A", (), {"email": "a@test"})()
+    sid = await _session(db, (True, "v2.0"))
+    url = f"/v1/sessions/{sid}/feedback/{FID}"
+    await client.put(url, json=_body(), headers=KEY)
+    r = await client.delete(f"/v1/sessions/{sid}/data")
+    assert r.status_code == 200
+    assert (await client.put(url, json=_body(), headers=KEY)).status_code == 404
+    assert await _rows(db, sid) == []
+
+
+async def test_session_keeps_the_app_version(client, db) -> None:
+    new = await client.post(
+        "/v1/sessions",
+        json={"device_id": "d1", "app_version": "261230_010203", "app_platform": "android"},
+    )
+    old = await client.post("/v1/sessions", json={"device_id": "d1"})
+    found = [
+        await db.get(Session, uuid.UUID(r.json()["session_id"])) for r in (new, old)
+    ]
+    assert [(s.app_version, s.app_platform) for s in found] == [
+        ("261230_010203", "android"),
+        (None, None),
+    ]

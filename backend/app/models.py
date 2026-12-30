@@ -116,6 +116,9 @@ class Session(Base):
     )
     metadata_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     recording_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # The caller's app, for example 261229_062715 and android. None: unknown.
+    app_version: Mapped[str | None] = mapped_column(Text)
+    app_platform: Mapped[str | None] = mapped_column(Text)
 
     # Zero point for every transcript offset. Written once, never updated.
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -330,6 +333,47 @@ class MediaAccess(Base):
     items: Mapped[int] = mapped_column(Integer, nullable=False)
 
     __table_args__ = (Index("ix_media_access_target", "target", "accessed_at"),)
+
+
+class SessionFeedback(Base):
+    """What a caller said after the word "feedback" (#2617, agent/agent/feedback.py).
+
+    ``client_feedback_id`` comes from the agent, so a retry or a longer comment
+    changes the same row.
+    """
+
+    __tablename__ = "session_feedback"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    client_feedback_id: Mapped[str] = mapped_column(Text, nullable=False)
+    comment: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False)  # complete | partial
+    # From sessions.started_at, as the transcript. For the time in a recording,
+    # use occurred_at - recordings.started_at.
+    start_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    end_ms: Mapped[int | None] = mapped_column(BigInteger)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_question: Mapped[str | None] = mapped_column(Text)
+    last_answer: Mapped[str | None] = mapped_column(Text)
+    agent_mode: Mapped[str | None] = mapped_column(Text)
+    ai_enabled: Mapped[bool | None] = mapped_column(Boolean)
+    # The consent text that the caller accepted for this session. Written once.
+    # training_allowed is false unless that text names training.
+    consent_text_version: Mapped[str | None] = mapped_column(Text)
+    training_allowed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        Index("ux_session_feedback_id", "session_id", "client_feedback_id", unique=True),
+        Index("ix_session_feedback_time", "occurred_at"),
+    )
 
 
 class ConsentEvent(Base):

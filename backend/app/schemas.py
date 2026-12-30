@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from .models import AgentMode, ParticipantRole, RecordingKind, RecordingState, UtteranceSource
 
@@ -30,6 +30,9 @@ class CreateSessionRequest(BaseModel):
     device_id: str
     display_name: str | None = None
     locale: str = "en-US"
+    # Older apps do not send these.
+    app_version: str | None = Field(default=None, max_length=64)
+    app_platform: str | None = Field(default=None, max_length=32)
 
 
 class CreateSessionResponse(BaseModel):
@@ -404,3 +407,23 @@ class FailedSessionDetail(BaseModel):
     failures: list[FailureOut]
     recordings: list[FailureRecording]
     transcript: list[FailureUtterance]
+
+
+# --- spoken feedback (#2617) ------------------------------------------
+
+
+class FeedbackIn(BaseModel):
+    comment: str = Field(min_length=1, max_length=8000)
+    status: Literal["complete", "partial"] = "complete"
+    start_ms: int
+    end_ms: int | None = None
+    occurred_at: AwareDatetime
+    last_question: str | None = Field(default=None, max_length=4000)
+    last_answer: str | None = Field(default=None, max_length=4000)
+    agent_mode: AgentMode | None = None
+    ai_enabled: bool | None = None
+
+
+class FeedbackSaved(BaseModel):
+    client_feedback_id: str
+    training_allowed: bool

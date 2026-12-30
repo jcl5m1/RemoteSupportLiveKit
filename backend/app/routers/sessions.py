@@ -81,6 +81,8 @@ async def create_session(body: schemas.CreateSessionRequest, request: Request):
         session = Session(
             room_name=room_name_for(uuid.uuid4()),
             state=SessionState.PENDING,
+            app_version=body.app_version,
+            app_platform=body.app_platform,
         )
         db.add(session)
         await db.flush()
@@ -597,7 +599,7 @@ async def purge_session_data(
             await db.delete(rec)
 
         # Count utterances before deleting them for the tombstone.
-        from ..models import TranscriptUtterance
+        from ..models import SessionFeedback, TranscriptUtterance
         count_result = await db.execute(
             select(func.count()).where(TranscriptUtterance.session_id == session_id)
         )
@@ -605,6 +607,8 @@ async def purge_session_data(
         await db.execute(
             delete(TranscriptUtterance).where(TranscriptUtterance.session_id == session_id)
         )
+
+        await db.execute(delete(SessionFeedback).where(SessionFeedback.session_id == session_id))
 
         # Clear sensitive fields but keep the skeleton row.
         session.state = SessionState.PURGED

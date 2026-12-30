@@ -1,6 +1,11 @@
 // REST client for the backend. Contract: docs/04-api-contract.md.
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+
+/// The release version, for example 261230_010203. Set by the build
+/// (.github/workflows/android-build.yml).
+const appVersion = String.fromEnvironment('APP_VERSION', defaultValue: 'dev');
 
 import '../models/consent.dart';
 
@@ -58,6 +63,8 @@ class ApiClient {
         'device_id': deviceId,
         if (displayName != null) 'display_name': displayName,
         'locale': locale,
+        'app_version': appVersion,
+        'app_platform': defaultTargetPlatform.name.toLowerCase(),
       },
     );
     return resp.data as Map<String, dynamic>;

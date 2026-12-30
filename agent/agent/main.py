@@ -33,6 +33,7 @@ from . import models, voice_tap
 from .config import get_agent_settings
 from .control import ControlPlane
 from .failures import AnswerWatch, FailureReporter, wire_failure_sources
+from .feedback import FeedbackFlow
 from .prompts import compose_instructions, is_direct_address
 from .state import AgentMode, SessionState
 from .support_transcriber import SupportTranscriber
@@ -61,6 +62,7 @@ class SupportAgent(Agent):
         self._state = state
         self._sink = sink
         self._camera = camera
+        self.feedback: FeedbackFlow | None = None  # set when the session exists
         super().__init__(instructions=self._with_vision(compose_instructions(state.mode)))
 
     def _with_vision(self, instructions: str) -> str:
@@ -83,6 +85,12 @@ class SupportAgent(Agent):
         """
         # The transcript gets this turn from ``user_input_transcribed``
         # (_wire_transcript_sources). Do not emit it here too.
+
+        # Before the gates below: feedback also works with the AI off and
+        # without a wake phrase.
+        if self.feedback is not None and self.feedback.on_turn(new_message):
+            raise agents.StopResponse()
+
         text = new_message.text_content or ""
         if not self._state.ai_enabled:
             raise agents.StopResponse()
@@ -156,6 +164,9 @@ async def _run_session(
     )
     wire_failure_sources(session, ctx.room, state.caller_identity, reporter, watch)
     agent = SupportAgent(state, sink=sink, camera=camera, watch=watch)
+    agent.feedback = FeedbackFlow(session=session, state=state, sink=sink, settings=settings)
+    agent.feedback.attach()
+    ctx.add_shutdown_callback(agent.feedback.aclose)
     if state.chat_context.messages:
         await agent.update_chat_ctx(state.chat_context)
 
@@ -189,7 +200,7 @@ async def _run_session(
 
     # Wire transcript capture and control plane BEFORE prompting the agent to
     # speak, otherwise the proactive greeting and early caller STT are lost.
-    _wire_transcript_sources(session, state, sink)
+    _wire_transcript_sources(session, state, sink, agent.feedback)
 
     # Support audio: STT only, no path to generate_reply.
     support_stt = SupportTranscriber(
@@ -253,13 +264,18 @@ def _wire_mode_transitions(
     @ctx.room.on("participant_disconnected")
     def _on_disconnect(p: rtc.RemoteParticipant):
         if p.identity == state.caller_identity:
+            if agent.feedback is not None:
+                agent.feedback.on_caller_left()
             asyncio.create_task(_set_mode(AgentMode.WRAP_UP))
         elif p.identity.startswith("support-") and state.mode is AgentMode.ASSISTED:
             asyncio.create_task(_set_mode(AgentMode.SOLO))
 
 
 def _wire_transcript_sources(
-    session: AgentSession, state: SessionState, sink: TranscriptSink
+    session: AgentSession,
+    state: SessionState,
+    sink: TranscriptSink,
+    feedback: FeedbackFlow | None = None,
 ) -> None:
     """Attach the caller and agent transcript sources.
 
@@ -300,6 +316,8 @@ def _wire_transcript_sources(
                     source="agent_llm",
                     text=text,
                 )
+                if feedback is not None:
+                    feedback.note_answer(text)
 
 
 def _run_worker() -> None:

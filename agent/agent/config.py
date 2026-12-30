@@ -75,6 +75,13 @@ class AgentSettings(BaseSettings):
     # From the end of the caller's speech to the start of the agent's voice.
     slow_answer_seconds: float = 6.0
     no_answer_seconds: float = 20.0
+    # Spoken feedback (agent/feedback.py). A comment ends after a silence, or at
+    # the first pause after the maximum time.
+    feedback_enabled: bool = True
+    feedback_silence_seconds: float = 4.0
+    feedback_no_speech_seconds: float = 10.0
+    feedback_more_seconds: float = 6.0
+    feedback_max_seconds: float = 120.0
 
     # --- The agent's own voice as a file (#2632, agent/voice_tap.py) ---------
     # Folder for the voice of live calls until the upload. Must be on a Docker
