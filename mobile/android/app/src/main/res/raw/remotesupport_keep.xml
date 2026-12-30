@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The google_sign_in plugin reads default_web_client_id by name at run time.
+     The resource shrinker sees no reference to it and removes it. Then Google
+     sign-in returns no ID token (#2615). -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@string/default_web_client_id" />

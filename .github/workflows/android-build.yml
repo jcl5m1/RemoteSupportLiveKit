@@ -189,6 +189,12 @@ jobs:
               echo "::error::$apk has the native library ABIs '$abis'. Expected '$abi'."
               exit 1
             fi
+            # google_sign_in needs this resource for the ID token (#2615).
+            "$tools/aapt2" dump resources "$apk" > resources.txt
+            if [ "$FIREBASE" = yes ] && ! grep -q 'string/default_web_client_id' resources.txt; then
+              echo "::error::$apk has no string resource default_web_client_id. Google sign-in gets no ID token."
+              exit 1
+            fi
             version_code=$("$tools/aapt2" dump badging "$apk" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
             size=$(stat -c %s "$apk")
             mb=$(awk -v b="$size" 'BEGIN { printf "%.1f", b / 1048576 }')
