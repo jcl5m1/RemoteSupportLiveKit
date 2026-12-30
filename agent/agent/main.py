@@ -77,6 +77,7 @@ class SupportAgent(Agent):
         # False: the request still waits for a frame.
         self._picture: float | None | Literal[False] = False
         self._turn_checked: str | None = None  # id of the turn that passed the hook
+        self._early_turn: str | None = None  # the same, before the supporter could speak
         self.feedback: FeedbackFlow | None = None  # set when the session exists
         self.join_notice: JoinNotice | None = None
         self.person_request: PersonRequest | None = None
@@ -102,10 +103,20 @@ class SupportAgent(Agent):
         if not self._state.ai_enabled:
             return False
         # A supporter who cannot speak yet does not lead (#2755).
-        leads = self._state.mode is AgentMode.ASSISTED and not self._state.supporter_waits
+        leads = self._state.mode is AgentMode.ASSISTED and not self._nobody_leads_yet()
         return not leads or is_direct_address(
             text, wake_phrases=get_agent_settings().wake_phrases
         )
+
+    def _nobody_leads_yet(self) -> bool:
+        return self._state.supporter_waits or (
+            self.join_notice is not None and self.join_notice.words_began_early()
+        )
+
+    def _may_answer_turn(self, turn: llm.ChatMessage) -> bool:
+        """Also the turn that the hook accepted before the supporter could speak."""
+        accepted = self._state.ai_enabled and turn.id == self._early_turn
+        return accepted or self._may_answer(turn.text_content or "")
 
     async def llm_node(self, chat_ctx, tools, model_settings):
         """The gate and the picture, at the time of the LLM request.
@@ -129,8 +140,9 @@ class SupportAgent(Agent):
         # Without a caller turn that waits (the greeting), nobody spoke to answer.
         if last is not None and last.role == "user":
             text = last.text_content or ""
-            self._early_refused = not self._may_answer(text) or (
-                last.id != self._turn_checked
+            given = self.join_notice.given if self.join_notice is not None else None
+            self._early_refused = not self._may_answer_turn(last) or (
+                last.id not in (self._turn_checked, given)
                 and any(
                     flow is not None and flow.claims(text)
                     for flow in (self.feedback, self.join_notice, self.person_request)
@@ -141,7 +153,7 @@ class SupportAgent(Agent):
             if self._camera is not None:
                 self._picture = False
                 await self._camera.wait_for_frame()
-                self._early_refused = not self._may_answer(text)
+                self._early_refused = not self._may_answer_turn(last)
                 if self._early_refused:  # AI off or a support person since then
                     return
                 self._picture = self._camera.stamp
@@ -182,8 +194,10 @@ class SupportAgent(Agent):
         if not self._may_answer(new_message.text_content or ""):
             raise agents.StopResponse()
         self._turn_checked = new_message.id
+        if self._nobody_leads_yet():
+            self._early_turn = new_message.id
         if self.join_notice is not None:
-            self.join_notice.turn_passed()
+            self.join_notice.turn_passed(new_message.text_content or "")
         # A caller can ask before the first camera frame, or switch the camera off.
         old_picture = (
             self._camera is not None
@@ -486,14 +500,19 @@ def _wire_mode_transitions(
             # WRAP_UP ends when the caller is back (#2718).
             asyncio.create_task(_set_mode(_mode_at_start(ctx.room, state)))
 
+    async def _after_support() -> None:
+        """Read the mode only here: the task of the join possibly still waited."""
+        if state.mode is AgentMode.ASSISTED:
+            await _set_mode(AgentMode.SOLO)
+
     @ctx.room.on("participant_disconnected")
     def _on_disconnect(p: rtc.RemoteParticipant):
         if p.identity == state.caller_identity:
             if agent.feedback is not None:
                 agent.feedback.on_caller_left()
             asyncio.create_task(_set_mode(AgentMode.WRAP_UP))
-        elif p.identity.startswith("support-") and state.mode is AgentMode.ASSISTED:
-            asyncio.create_task(_set_mode(AgentMode.SOLO))
+        elif p.identity.startswith("support-"):
+            asyncio.create_task(_after_support())
 
     return _set_mode
 

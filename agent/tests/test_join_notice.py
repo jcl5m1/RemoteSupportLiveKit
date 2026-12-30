@@ -1725,6 +1725,12 @@ ECHO_2 = "The name they typed is Dana. This name is not verified. If you do not 
         (f"{ECHO_2} {ECHO_1}", ""),
         ("Not verified. A person with a sign in joined the call as your support.", ""),
         ("The name they typed is day in a fox. This name is not very fight.", ""),
+        # One or two words of the caller, without punctuation.
+        ("a person without sign in joined the call hang up", "hang up"),
+        ("not verified a person without sign in joined the call help me", "help me"),
+        ("joined the call as your supporter help the name they typed is dana", "help"),
+        ("joined the call as your supporter fire", "fire"),
+        ("This name is not verified. If you do not know them, hang up", ""),
         # No echo: the text stays.
         ("If you do not help me I will die.", "If you do not help me I will die."),
         ("There is a fire in my kitchen.", "There is a fire in my kitchen."),
@@ -1732,7 +1738,7 @@ ECHO_2 = "The name they typed is Dana. This name is not verified. If you do not 
     ],
 )
 def test_the_words_of_the_caller_in_an_echo(heard, own):
-    assert join_notice._without_notice(heard, NOTICE) == own
+    assert join_notice._without_notice(heard, "Dana") == own
 
 
 async def test_words_in_an_echo_stop_the_notice(quick):
@@ -1763,7 +1769,10 @@ def _user_state(call, old: str, new: str) -> None:
 @pytest.mark.parametrize("through_the_sdk", [True, False])
 async def test_the_text_comes_after_the_end_of_the_notice(quick, monkeypatch, through_the_sdk):
     """Words near the end of the notice: the answer comes before the right to speak."""
-    monkeypatch.setattr(join_notice, "TURN_SECONDS", 0.2)
+    # The SDK ends the turn itself: no time limit of ours can be first on a busy machine.
+    monkeypatch.setattr(join_notice, "TURN_SECONDS", 60 if through_the_sdk else 0.2)
+    monkeypatch.setattr(join_notice, "TEXT_SECONDS", 60)
+    monkeypatch.setattr(join_notice, "MAX_WORDS_SECONDS", 60)
     async with _Call() as call:
         replies = await _start(call)
         _user_state(call, "listening", "speaking")
@@ -1773,13 +1782,19 @@ async def test_the_text_comes_after_the_end_of_the_notice(quick, monkeypatch, th
         _user_state(call, "speaking", "listening")
         await asyncio.sleep(0.2)
         assert call.permitted == []  # the text is not there yet
+        at_the_right: list = []
+        permit = call.notice._permit_speech
+
+        async def permitted(identity: str, allowed: bool) -> None:
+            at_the_right.extend(_roles(replies))
+            await permit(identity, allowed)
+
+        call.notice._permit_speech = permitted
         _final(call, FIRE)
-        if through_the_sdk:
+        if through_the_sdk:  # else the SDK dropped the turn
             await _turn_through_the_sdk(call, FIRE)
-        else:  # the SDK dropped the turn
-            await asyncio.sleep(0.1)
-            assert call.permitted == []
         await call.settle()
+        assert at_the_right == ["user", "assistant"]  # first the answer, then the right
         assert _roles(replies) == ["user", "assistant"]
         assert replies[0].text_content == FIRE
         # The caller heard the complete notice: it does not play again.
@@ -1882,3 +1897,128 @@ async def test_the_notice_waits_for_the_text_of_the_next_words(quick):
         await call.settle()
         assert _roles(replies) == ["user", "assistant"] * 2 and call.said == [NOTICE] * 2
         assert len(call.permitted) == 1
+
+
+@pytest.mark.parametrize("after", [True, False])
+@pytest.mark.parametrize(
+    ("name", "said"),
+    [
+        ("I don't know him hang up", "I don't know him, hang up!"),
+        ("Please hang up the phone now", "Please hang up the phone now!"),
+        ("There is a fire in my kitchen", "There is a fire in my kitchen!"),
+        ("Please help me I cannot breathe", "Please help me, I cannot breathe!"),
+    ],
+)
+async def test_a_name_never_hides_the_words_of_the_caller(quick, name, said, after):
+    async with _Call() as call:
+        await _with_agent(call)
+        call.state.mode = AgentMode.ASSISTED
+        call.speaker.hold = True
+        call.room.join(_person("support-guest-1", name, "false"))
+        while call.session.current_speech is None:
+            await asyncio.sleep(0.005)
+        speech = call.session.current_speech
+        if after:
+            call.speaker.release()
+            await call.settle()
+        _final(call, said)
+        call.speaker.release()
+        call.speaker.hold = False
+        if "hang up" in said:
+            await call.settle()
+            assert len(call.requests) == 1
+        elif not after:
+            assert speech.interrupted
+        else:
+            assert not call.notice.claims_turn()
+
+
+def test_the_echo_of_a_name_is_no_request():
+    name = "I don't know him hang up"
+    text = notice_text(name, verified=False)
+    assert join_notice._without_notice(text, name) == ""
+    assert join_notice._without_notice(f"{text} {name}!", name) == name
+
+
+async def test_only_the_words_of_the_passed_turn_are_answered(quick, monkeypatch):
+    """The SDK dropped the first sentence, and passes the second one after the notice."""
+    monkeypatch.setattr(join_notice, "MAX_NOTICE_STOPS", 0)
+    async with _Call() as call:
+        replies = await _start(call)
+        for words in ("I cannot breathe.", "The door is hot."):
+            _final(call, words)
+            if words.startswith("The door"):
+                call.speaker.release()
+                await _playing_ends(call)
+            await _turn_through_the_sdk(call, words)
+        await call.settle()
+        said = [i.text_content for i in replies if i.role == "user"]
+        assert sorted(said) == ["I cannot breathe.", "The door is hot."]
+        assert replies[-1].role == "assistant" and len(call.permitted) == 1
+
+
+async def _playing_ends(call) -> None:
+    while call.session.current_speech is not None:
+        await asyncio.sleep(0.005)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("Hang up, there is a fire!",) * 2, ("Disconnect.", "Yes, hang up, my kitchen burns!")],
+)
+async def test_hang_up_and_a_danger_in_the_last_notice(quick, monkeypatch, first, second):
+    monkeypatch.setattr(join_notice, "MAX_NOTICE_STOPS", 0)
+    monkeypatch.setattr(join_notice, "TURN_SECONDS", 0.05)
+    async with _Call() as call:
+        replies = await _start(call)
+        for words in (first, second):
+            _final(call, words)
+            await _turn_through_the_sdk(call, words)
+        call.speaker.release()
+        await call.settle()
+        assert replies[0].text_content == second
+        assert _roles(replies) == ["user", "assistant"] and call.requests == []
+
+
+async def test_a_turn_that_began_before_the_right_gets_its_answer(quick, monkeypatch):
+    monkeypatch.setattr(join_notice, "MAX_WORDS_SECONDS", 0.1)
+    async with _Call() as call:
+        replies = await _start(call)
+        _user_state(call, "listening", "speaking")
+        call.speaker.release()
+        await call.settle()
+        assert len(call.permitted) == 1 and not call.state.supporter_waits
+        for words in (FIRE, "The door is hot."):  # the second one is for the supporter
+            _final(call, words)
+            await _turn_through_the_sdk(call, words)
+            await asyncio.sleep(0.1)
+        assert [i.text_content for i in replies if i.role == "user"] == [FIRE]
+        assert replies[-1].role == "assistant"
+
+
+async def test_a_request_for_a_person_during_the_notice_goes_to_the_ai(quick):
+    """No alert (person_request.py): a supporter is there."""
+    async with _Call() as call:
+        replies = await _start(call)
+        await _say_turn(call, "I want to talk to a person.")
+        await call.settle()
+        assert _roles(replies) == ["user", "assistant"] and len(call.permitted) == 1
+
+
+@pytest.mark.parametrize("notice_first", [True, False])
+async def test_a_join_and_a_leave_at_the_same_moment(quick, notice_first):
+    async with _Call() as call:
+        room = call.room
+        agent = SupportAgent(call.state, sink=_FakeSink())
+        set_mode = _wire_mode_transitions(SimpleNamespace(room=room), None, agent, call.state, None)
+        call.notice._on_gate = lambda: _refresh_prompt(set_mode, call.state)
+        for event in ("participant_connected", "participant_disconnected"):
+            room._events[event] = sorted(
+                room._events[event],
+                key=lambda f: ("JoinNotice" in f.__qualname__) is not notice_first,
+            )
+        room.join(UNVERIFIED)
+        room.leave(UNVERIFIED)
+        await call.settle()
+        await asyncio.sleep(0.05)
+        assert call.state.mode is AgentMode.SOLO and not call.state.supporter_waits

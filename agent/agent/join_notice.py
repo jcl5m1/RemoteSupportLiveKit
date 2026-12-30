@@ -36,9 +36,10 @@ import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from difflib import SequenceMatcher
 from pathlib import Path
+from typing import NamedTuple
 
 from livekit import rtc
-from livekit.agents import tts, utils
+from livekit.agents import llm, tts, utils
 from livekit.agents.types import APIConnectOptions
 from livekit.agents.voice import SpeechHandle
 
@@ -75,6 +76,7 @@ MAX_ANSWER_SECONDS = 20.0
 MAX_WORDS_SECONDS = 8.0
 TEXT_SECONDS = 4.0
 TURN_SECONDS = 3.0
+LATE_SECONDS = 15.0  # for the turn that began before the supporter could speak
 MAX_OPEN_SECONDS = 60.0  # older words get no answer
 # With a supporter without sign-in in the call, the agent tells the backend that it
 # is there. BEAT_LOST_SECONDS is in the backend (services/agent_watch.py).
@@ -517,9 +519,21 @@ def _is_notice_echo(words: str) -> bool:
     return same >= 3 and same >= 0.7 * len(heard)
 
 
-def _without_notice(text: str, notice: str) -> str:
+# One or two words of the caller inside our own words. Others there are an error of
+# speech-to-text.
+_SHORT = re.compile(rf"fire|911|{_STRONG}|{_FEAR.pattern}")
+
+
+def _without_notice(text: str, name: str = "") -> str:
     """The caller's own words, if the text also has a part of the notice from the speaker
-    of the phone: "... joined the call. There is a fire. The name they typed is ..." """
+    of the phone: "... joined the call. There is a fire. The name they typed is ..."
+
+    The person typed the name, and it can be a sentence of the caller ("Hang up"). So it is
+    an echo only directly after "The name they typed is"."""
+    if said := re.findall(r"[\w']+", name):
+        pattern = r"\W+".join(map(re.escape, said))
+        text = re.sub(rf"(\btyped is)\W+{pattern}\b", r"\1", text, flags=re.IGNORECASE)
+    notice = _NOTICE_WORDS
     heard = list(re.finditer(r"[\w']+", text.lower().replace("\u2019", "'")))
     own = re.findall(r"[\w']+", notice.lower())
     kept = [True] * len(heard)
@@ -546,8 +560,11 @@ def _without_notice(text: str, notice: str) -> str:
         sentence = (not before or before[-1] in ".!?") and (not after or after[0] in ".!?")
         # One or two words in a sentence of ours are an error of speech-to-text. Often it
         # does not know the name: "The name they typed is day in a fox."
-        name = len(run) <= 4 and re.search(r"\btyped is$", before, re.IGNORECASE)
-        if not ours and not name and (len(run) >= 3 or sentence):
+        wrong_name = len(run) <= 4 and re.search(r"\btyped is$", before, re.IGNORECASE)
+        words = " ".join(heard[n][0] for n in run)
+        # Without the "say" of our text, it is not clear who said this.
+        ours = ours or (words == "hang up" and re.search(r"\bknow them\W*$", before, re.IGNORECASE))
+        if not ours and not wrong_name and (len(run) >= 3 or sentence or _SHORT.fullmatch(words)):
             parts.append(text[start:end])
     return ". ".join(parts)
 
@@ -609,6 +626,18 @@ async def _iterate(frames: list[rtc.AudioFrame]) -> AsyncIterator[rtc.AudioFrame
         yield frame
 
 
+def _plain(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.lower()))
+
+
+class _Open(NamedTuple):
+    """Words of the caller that wait for an answer."""
+
+    text: str
+    final: str  # with the echo of the notice, as in the turn of the SDK
+    at: float
+
+
 class JoinNotice:
     def __init__(
         self,
@@ -642,11 +671,15 @@ class JoinNotice:
         self._notice_stops = 0  # of the present notice
         self._notice_since = 0.0
         self._notice_stopped_at = 0.0
-        self._notice_heard = ("", 0.0)  # its text, and when it ended
+        self._notice_ended_at = 0.0
+        self._notice_name = ""
         self._other_words_at = 0.0  # words for the AI while the supporter waits
         # These words, until the SDK passed the turn to the AI. It drops a turn while the
         # notice plays to its end, so the notice then gives them to the AI.
-        self._open_words: list[tuple[str, float]] = []
+        self._open_words: list[_Open] = []
+        self._final = ""  # the last text of speech-to-text, also with an echo
+        self.given: str | None = None  # id of the turn that this class gave to the AI
+        self._late_until = 0.0  # words that began before the supporter could speak
         self._speech_ended_at = self._text_at = 0.0  # of the caller
         self._remove_supporter = remove_supporter
         self._delete_room = delete_room
@@ -772,9 +805,11 @@ class JoinNotice:
             and any(_is_part(_words(text), own) for own in spoken if own != CONFIRM_TEXT)
         ):
             return  # only the echo of our text
-        notice, ended = self._notice_heard
-        notice_echo = self._notice_speech is not None or now - ended < NOTICE_ECHO_SECONDS
-        if notice_echo and not (rest := _without_notice(text, notice)):
+        self._final = text
+        notice_echo = (
+            self._notice_speech is not None or now - self._notice_ended_at < NOTICE_ECHO_SECONDS
+        )
+        if notice_echo and not (rest := _without_notice(text, self._notice_name)):
             self._claim_echo(now)
             return
         if notice_echo:
@@ -914,7 +949,7 @@ class JoinNotice:
             return
         self._other_words_at = now
         if text is not None:
-            self._open_words.append((text, now))
+            self._open_words.append(_Open(text, self._final, now))
         speech = self._notice_speech
         if (
             speech is None
@@ -962,12 +997,18 @@ class JoinNotice:
         return (
             self._session.user_state == "speaking"
             or (no_text and now - self._speech_ended_at < TEXT_SECONDS)
-            or (bool(self._open_words) and now - self._open_words[-1][1] < TURN_SECONDS)
+            or (bool(self._open_words) and now - self._open_words[-1].at < TURN_SECONDS)
         )
 
-    def turn_passed(self) -> None:
-        """The SDK gave the caller's turn to the AI."""
-        self._open_words = []
+    def turn_passed(self, text: str) -> None:
+        """The SDK gave this turn of the caller to the AI. It possibly dropped older words."""
+        turn = f" {_plain(text)} "
+        self._open_words = [w for w in self._open_words if f" {_plain(w.final)} " not in turn]
+        self._late_until = 0.0
+
+    def words_began_early(self) -> bool:
+        """The caller began to speak before the supporter could: the AI answers this turn."""
+        return time.monotonic() < self._late_until
 
     async def _answer_open_words(self) -> None:
         """Words near the end of the notice, or during a notice that did not stop."""
@@ -978,14 +1019,16 @@ class JoinNotice:
             await asyncio.sleep(0.05)
             now = time.monotonic()
         words, self._open_words = self._open_words, []
-        text = " ".join(w for w, at in words if now - at < MAX_OPEN_SECONDS)
+        text = " ".join(w.text for w in words if now - w.at < MAX_OPEN_SECONDS)
         if self._ending or self._caller_here() is None:
             return
         try:
             if text and self._answers(text):
                 logger.info("the caller spoke during the notice: the AI answers now")
                 self._claimed_until = 0.0
-                self._session.generate_reply(user_input=text)
+                message = llm.ChatMessage(role="user", content=[text])
+                self.given = message.id  # checked: "Hang up, there is a fire" is for the AI
+                self._session.generate_reply(user_input=message)
                 await asyncio.sleep(0)
             if text or self._other_words_at > start:
                 await self._wait_for_answer()
@@ -1080,6 +1123,7 @@ class JoinNotice:
                 return  # nobody hears it; the notice starts when the caller is back
             joined = self._notice_since = time.monotonic()
             self._notice_stops = 0
+            self._notice_name = spoken_name(p.name or "")
             _, audio = await asyncio.gather(
                 asyncio.sleep(self._delay), self._notice_audio(p.name or "")
             )
@@ -1103,6 +1147,8 @@ class JoinNotice:
             await self._permit(p.identity, True)
             if self._still_here(p):
                 self._permitted[p.identity] = p.sid
+            if self._words_come(now := time.monotonic()):
+                self._late_until = now + LATE_SECONDS
             self._update_gate()
         except Exception as exc:
             if self._ending or not self._still_here(p):
@@ -1188,13 +1234,12 @@ class JoinNotice:
         except RuntimeError:
             pass  # another notice is on; this one follows it
         seconds = sum(f.duration for f in frames)
-        self._notice_heard = (text, 0.0)
         try:
             return await self._speak(
                 text, timeout=2 * seconds + 15, notice=True, audio=_iterate(frames)
             )
         finally:
-            self._notice_heard = (text, time.monotonic())
+            self._notice_ended_at = time.monotonic()
 
     async def _say(self, text: str, *, answer: bool = False) -> None:
         await self._speak(text, timeout=30, answer=answer)
