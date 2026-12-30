@@ -1867,3 +1867,18 @@ async def test_no_answer_to_open_words_keeps_the_supporter(quick, monkeypatch):
         call.speaker.release()
         await call.settle()
         assert call.removed == [] and len(call.permitted) == 1 and len(call.errors) == 1
+
+
+async def test_the_notice_waits_for_the_text_of_the_next_words(quick):
+    """The caller speaks again during the answer: the notice does not start before the text."""
+    async with _Call() as call:
+        replies = await _start(call)
+        await _say_turn(call, FIRE)
+        _user_state(call, "listening", "speaking")
+        _user_state(call, "speaking", "listening")
+        await asyncio.sleep(0.6)  # longer than NO_ANSWER_SECONDS
+        assert call.said == [NOTICE]
+        await _say_turn(call, "I cannot breathe.")
+        await call.settle()
+        assert _roles(replies) == ["user", "assistant"] * 2 and call.said == [NOTICE] * 2
+        assert len(call.permitted) == 1

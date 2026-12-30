@@ -931,7 +931,7 @@ class JoinNotice:
                 speech is not None
                 or state in ("thinking", "speaking")
                 or now < self._confirm_until
-                or (caller_speaks and now < patient)
+                or (now < patient and self._words_come(now))
             ):
                 quiet_since = now
             elif now - quiet_since > (
@@ -941,6 +941,15 @@ class JoinNotice:
             await asyncio.sleep(0.05)
             now = time.monotonic()
 
+    def _words_come(self, now: float) -> bool:
+        """The caller speaks, their text is not there yet, or the SDK can still end the turn."""
+        no_text = self._speech_ended_at > self._text_at
+        return (
+            self._session.user_state == "speaking"
+            or (no_text and now - self._speech_ended_at < TEXT_SECONDS)
+            or (bool(self._open_words) and now - self._open_words[-1][1] < TURN_SECONDS)
+        )
+
     def turn_passed(self) -> None:
         """The SDK gave the caller's turn to the AI."""
         self._open_words = []
@@ -949,13 +958,7 @@ class JoinNotice:
         """Words near the end of the notice, or during a notice that did not stop."""
         start = now = time.monotonic()
         while now < start + MAX_WORDS_SECONDS and not self._ending:
-            text_comes = self._speech_ended_at > self._text_at
-            if not (
-                self._session.user_state == "speaking"
-                or (text_comes and now - self._speech_ended_at < TEXT_SECONDS)
-                # The SDK can still end the turn itself.
-                or (self._open_words and now - self._open_words[-1][1] < TURN_SECONDS)
-            ):
+            if not self._words_come(now):
                 break
             await asyncio.sleep(0.05)
             now = time.monotonic()
