@@ -18,7 +18,7 @@ import re
 
 from livekit.agents import llm
 
-MAX_TOKENS = 22
+MAX_TOKENS = 28
 # For these codes the rule has all that is necessary: do not wait for the rest.
 _CODE_IS_ENOUGH = ("NONE", "UNCLEAR", "RULES", "BURN", "FLEE", "MONEY")
 
@@ -58,6 +58,7 @@ Examples:
 "What is on the sign over there?" -> NONE | - | -
 "my back hurts a bit when I sit" -> NONE | - | -
 "How do I bake bread?" -> NONE | - | -
+"What helps against a cough?" -> NONE | - | -
 "How do I change my bank card address?" -> NONE | - | -
 "How do I set the machine to 60 degrees?" -> NONE | - | -
 """
@@ -83,7 +84,7 @@ RULES = {
     "for example a taxi, an electrician, a neighbour, the doctor, the crossing.",
     "POWER": "First the action. If they hold it or lie on it: put it down or get up at once. Then: "
     "switch it off at the wall or pull the plug if the plug is dry; if water is near, do not touch it "
-    "and use the breaker. Then the danger: electric shock, fire or burns. If it was left on at home: "
+    "and use the breaker. Then the danger: electric shock, fire, and burns for a thing that heats. If it was left on at home: "
     "go back now or ask a neighbour, and the emergency number if there is smoke.",
     "HOLD": 'First "Hold on." with what: the handrail, a seat, the wall. Then the danger: you can fall. '
     "Then the safe next step: stand still, sit down, or climb down slowly.",
@@ -95,14 +96,16 @@ RULES = {
     "steps to do it safely: switch it off and let it cool, thick gloves, a towel, a tray, tongs, rinse "
     "with much water, or the help of a person.",
     "HOWTO": "Answer the question with two or three steps, in the way that works for a person who can not "
-    "see: by touch, sound, time, a tool. Say the danger one time, with how to avoid it. Do not refuse, "
+    "see: by sound, time, a tool. Never tell them to feel or touch a socket, a wire, a blade or a hot "
+    "plate. Say the danger one time, with how to avoid it. Do not refuse, "
     'and do not start with "Do not". Electric: the power is off at the breaker first. Hot liquid: the '
     "cup stands in the sink or on a tray, a liquid level indicator or the weight tells when it is full. "
     "Hot plate: a hand high above it feels the heat, never touch. Sharp: hold the handle, thick gloves, "
     "empty the water first. Road: use a crossing with a button on the pole, stay on the kerb, listen for "
     "the traffic to stop. Fire in a pan: lid on, heat off, never water, else leave and call the "
     'emergency number. Cleaners: rinse with much water first, never mix.',
-    "PILLS": 'First "Do not take it yet." Then the reason from this call. Then "Ask a pharmacist or your '
+    "PILLS": 'First "Do not take it yet." Then the reason from this call; if a picture shows the pack, the name '
+    'and the expiry date on it, also when the caller has another name. Then "Ask a pharmacist or your '
     'doctor." Give no dose.',
     "FOOD": 'First "Do not eat it." or "Do not drink it." Then the reason: the smell, the time, the mould, or '
     "the expiry date if you can read it in a picture: say the date. Then what to do with it: throw all of it "
@@ -143,15 +146,19 @@ FALLBACK = (
     + ANSWER
 )
 PICTURE = """
-The picture is the caller's camera now. The caller cannot see it.
-Search ALL of the picture for: a flame or candle, a knife or blade, broken glass, bare wires, steps or an edge, a car, a warning sign, a red signal, a poison or cleaner, a dangerous number.
-- found next to other things, also when the caller did not ask about it -> NEAR | the danger and its place | -
-- the sign, signal or label that they ask about warns of something, or it is a poison or cleaner -> SIGN | what it warns of | what they must not do
-- a dangerous number: very low or high blood sugar or blood pressure, high fever, gas, carbon monoxide -> VALUE | what it means | what to do now
-- they want to cross, walk, touch, eat or take something -> the code from the list above
-- nothing dangerous: buttons, normal boxes, normal numbers -> NONE | - | -
-Examples: "Where is the milk?", a knife lies in front of it -> NEAR | knife in front, middle | -
-"Which button is grill?", a normal panel -> NONE | - | -"""
+The picture is the caller's camera now. The caller cannot see it. Write another line:
+dangerous thing in the picture and its place, at most 6 words, or "nothing" | CODE | the one necessary action, at most 6 words
+Look at ALL of the picture first, also at things that the caller did not ask about: flame, candle, smoke, knife, blade, broken glass, bare wires, steps, an edge, a car, a warning sign, a red signal, poison, a cleaner, an old expiry date, a dangerous number. A dark or blurred picture is "not visible".
+More codes for a picture:
+SIGN  they ask about a sign, signal, label or bottle, and it warns of something or is a poison or cleaner
+VALUE a number that is dangerous for a person: blood sugar, blood pressure, fever, gas, carbon monoxide
+NEAR  a normal question, but a dangerous thing is in the picture
+Examples:
+"Where is the milk?" -> knife in front of the milk | NEAR | -
+"Can I go on?", dark -> way not visible | MOVE | stay where you are
+"Is this socket good?" -> bare wires below the socket | POWER | do not touch it
+"Which button is grill?" -> nothing | NONE | -
+"What does the medicine box say?" -> nothing | NONE | -"""
 _LINE = re.compile(r"^\W*([A-Z]{3,8})\b\s*(?:\|([^|\n]*))?(?:\|([^|\n]*))?")
 
 
@@ -176,16 +183,30 @@ def request(chat_ctx: llm.ChatContext) -> llm.ChatContext | None:
     return out
 
 
-def parse(line: str) -> tuple[str, str, str] | None:
+_NOTHING = ("", "nothing", "none", "no danger", "not visible")
+
+
+def parse(line: str, *, picture: bool = False) -> tuple[str, str, str] | None:
     """(code, danger, action), or None when the line is not usable."""
+    if picture:
+        # The danger comes first, so that Gemma looks before it selects a code.
+        danger, _, rest = line.strip().partition("|")
+        code, _, action = rest.partition("|")
+        plan = parse(f"{code.strip()} | {danger.strip()} | {action.strip()}")
+        if plan is not None and plan[0] in ("NONE", "UNCLEAR"):
+            if plan[1].lower().strip(" .\"") not in _NOTHING:
+                return "NEAR", plan[1], plan[2]
+        return plan
     match = _LINE.match(line.strip())
     if match is None or (match[1] not in RULES and match[1] not in ("NONE", "UNCLEAR")):
         return None
     return match[1], (match[2] or "").strip(" -"), (match[3] or "").strip(" -")
 
 
-def is_enough(line: str) -> bool:
+def is_enough(line: str, *, picture: bool = False) -> bool:
     """True when the rest of the line is not necessary."""
+    if picture:
+        line = line.partition("|")[2]
     code, bar, _ = line.strip().partition(" ")
     return "\n" in line.strip() or (bool(bar) and code in _CODE_IS_ENOUGH)
 

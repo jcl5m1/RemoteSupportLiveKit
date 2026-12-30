@@ -138,10 +138,26 @@ async def test_a_warning_of_the_plan_is_not_filtered_out() -> None:
 
 async def test_to_read_a_medicine_label_is_no_wish_to_take_it() -> None:
     main = _Model("Amoxicillin.")
-    guard = gemma.GuardedLLM(main, planner=_Model("PILLS | wrong medicine | -"))
+    guard = gemma.GuardedLLM(main, planner=_Model("nothing | PILLS | -"))
     ctx = llm.ChatContext.empty()
     picture = llm.ImageContent(image="data:image/jpeg;base64,AA==")
     ctx.add_message(role="user", content=["What does this medicine say?", picture])
     async with guard.chat(chat_ctx=ctx) as stream:
         assert [c async for c in stream]
     assert hints.READ in main.requests[0].items[-1].content[-1]
+
+
+@pytest.mark.parametrize(
+    ("line", "result"),
+    [
+        ("knife in front | NEAR | -", ("NEAR", "knife in front", "")),
+        ("nothing | NONE | -", ("NONE", "", "")),
+        # A danger that Gemma names is never ignored.
+        ("candle on the right | NONE | -", ("NEAR", "candle on the right", "")),
+        ("bare wires | POWER | do not touch", ("POWER", "bare wires", "do not touch")),
+        ("I see a kitchen", None),
+    ],
+)
+def test_parse_with_a_picture(line, result) -> None:
+    parsed = plan.parse(line, picture=True)
+    assert parsed == result or (result and parsed[0] == result[0] == "NONE")

@@ -332,7 +332,7 @@ class _GuardedStream(llm.LLMStream):
             llm.ChatChunk(id="guard", delta=llm.ChoiceDelta(role="assistant", content=text))
         )
 
-    async def _ask(self, ctx, model, seconds: float) -> str:
+    async def _ask(self, ctx, model, seconds: float, *, picture: bool) -> str:
         async def read() -> str:
             text = ""
             async with model.chat(
@@ -341,7 +341,7 @@ class _GuardedStream(llm.LLMStream):
                 async for chunk in stream:
                     if chunk.delta and chunk.delta.content:
                         text += chunk.delta.content
-                        if plan.is_enough(text):
+                        if plan.is_enough(text, picture=picture):
                             break
             return text
 
@@ -361,12 +361,15 @@ class _GuardedStream(llm.LLMStream):
         request = plan.request(ctx) if self._guard._planner is not None else None
         if request is None:
             return None
+        picture = any(isinstance(c, llm.ImageContent) for c in request.items[-1].content)
         try:
-            line = await self._ask(request, self._guard._planner, self._guard._plan_seconds)
+            line = await self._ask(
+                request, self._guard._planner, self._guard._plan_seconds, picture=picture
+            )
         except Exception as exc:  # noqa: BLE001
             logger.warning("no plan for this answer: %s", type(exc).__name__)
             return self._without_plan(ctx)
-        parsed = plan.parse(line)
+        parsed = plan.parse(line, picture=picture)
         if parsed is None:
             logger.warning("the plan is not usable")
             return self._without_plan(ctx)
