@@ -45,6 +45,11 @@ cmd_run() {  # the systemd unit: server, tunnel and watch; systemd ends all of i
     # slot, so that jobs of up to 60 GiB can use the gpu slot beside it.
     job=(--class rs-gemma --prio prod --max-wait 3600 --name "prod: Gemma for RemoteSupport callers (#2634)")
     limit=4500
+    # heavy does not count GPU memory on this machine (unified memory), so it would
+    # start Gemma beside a job that needs all of it.
+    until [ "$(awk '/^MemAvailable/ {print int($2 / 1048576)}' /proc/meminfo)" -ge "${GEMMA_FREE_GIB:-30}" ]; do
+      echo "waiting for 30 GiB of free memory" >"$STATE"; sleep 15
+    done
   fi
   echo loading >"$STATE"
   heavy "${job[@]}" --disk none --mem "$MEM" -- "$HERE/gemma.sh" run &

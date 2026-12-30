@@ -19,11 +19,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).parents[2]
 sys.path[:0] = [str(ROOT / "agent")]
-from agent import models, vision_input  # noqa: E402
-from agent.config import AgentSettings  # noqa: E402
-from agent.prompts import compose_instructions  # noqa: E402
-from agent.state import AgentMode  # noqa: E402
-from livekit.agents import llm  # noqa: E402
+from agent.config import AgentSettings
+from agent.prompts import compose_instructions
+from agent.state import AgentMode
+from livekit.agents import llm
+
+from agent import models, vision_input
 
 TURNS = [
     "My washing machine does not start.",
