@@ -31,6 +31,8 @@ import httpx
 import openai as openai_sdk
 from livekit.agents import DEFAULT_API_CONNECT_OPTIONS, APIConnectOptions, llm
 
+from .hints import with_rule
+
 logger = logging.getLogger("support-agent.gemma")
 
 UNAVAILABLE = (
@@ -66,25 +68,40 @@ _SUPPORT = re.compile(
     re.IGNORECASE,
 )
 _NO_EYES = re.compile(r"\b(can ?not|can't|do not|don't) see\b|\bno picture\b", re.IGNORECASE)
+# "The sugar is in the middle box. Do not eat it yet." After the answer to a
+# question that is not about eating or taking something, this only disturbs.
+_NEEDLESS = re.compile(
+    r"^\W*(please )?(do not|don't) (eat|drink|take) [^.!?]{0,30}[.!?]?\W*$", re.IGNORECASE
+)
+_WANTS_IT = re.compile(
+    r"\b(eat|drink|take|taking|taste|swallow|safe|okay|ok|good|still|bad|old|pills?|dose|many|much"
+    r"|can i|may i|shall i|should i)\b",
+    re.IGNORECASE,
+)
 _ASKS_PERSON = re.compile(
     r"\b(person|human|someone|somebody|operator|agent|support|connect|transfer|anyone|who)\b", re.IGNORECASE
 )
 
 
 class ReplyFilter:
-    """Filter for a streamed reply. Two kinds of sentences are left out:
+    """Filter for a streamed reply. Three kinds of sentences are left out:
 
     - after a warning, a request to move the camera or the phone (``_MOVE``)
     - the routine sentence about a support person: it stays only with
       ``asked_person``, or one time after "I cannot see" with ``support_ok``
+    - after the answer, "Do not eat it" if the caller does not want to
+      (``wants_it`` is False)
 
     Text goes on as soon as it can not be such a sentence: the first sentence
     without a delay, later ones when they are complete.
     """
 
-    def __init__(self, *, support_ok: bool = True, asked_person: bool = False) -> None:
+    def __init__(
+        self, *, support_ok: bool = True, asked_person: bool = False, wants_it: bool = True
+    ) -> None:
         self._support_ok = support_ok
         self._asked_person = asked_person
+        self._wants_it = wants_it
         self._said = ""
         self._held = ""
         self._first_done = False
@@ -122,6 +139,8 @@ class ReplyFilter:
             )
             if not useful or "support person" in self._said:
                 return ""
+        if not self._wants_it and _NEEDLESS.search(sentence):
+            return ""
         self._said += sentence
         return sentence
 
@@ -141,6 +160,7 @@ def reply_filter(chat_ctx: llm.ChatContext) -> ReplyFilter:
     return ReplyFilter(
         support_ok=not (said_before or picture),
         asked_person=bool(_ASKS_PERSON.search(question)),
+        wants_it=bool(_WANTS_IT.search(question)),
     )
 
 
@@ -312,7 +332,7 @@ class _GuardedStream(llm.LLMStream):
         words = reply_filter(self._chat_ctx)
         try:
             stream = guard._inner.chat(
-                chat_ctx=newest_picture_only(self._chat_ctx),
+                chat_ctx=with_rule(newest_picture_only(self._chat_ctx)),
                 tools=self._tools,
                 conn_options=APIConnectOptions(max_retry=0, timeout=guard._first),
                 **self._extra,

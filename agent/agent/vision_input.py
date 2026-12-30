@@ -48,8 +48,8 @@ detail can hurt the caller. "I cannot see that" is always a good answer.
   instead. When you did answer, ask for no movement.
 - Real danger, where you said "Do not touch", "Do not step", "Do not cross" or
   "Stay where you are": no camera movement, and never the word "closer".
-- Medicine, or food that they want to eat or drink: if you can read the expiry
-  date, always say it.
+- Read each word, number and date that is clear, also on medicine and food. If you
+  can read the expiry date, always say it.
 - When they ask where or which one, always say the place: left, middle or right.
 - If only a part of a thing is in the picture, say that you see only a part. Do
   not say what or where the rest is, or that it moved.

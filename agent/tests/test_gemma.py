@@ -339,6 +339,24 @@ def test_support_sentence_only_when_it_is_news() -> None:
     assert _filter(answer, support_ok=False, asked_person=True) == answer
 
 
+def test_no_needless_food_warning_after_the_answer() -> None:
+    reply = "The sugar is in the red box in the middle. Do not eat it yet."
+    assert _filter(reply, wants_it=False) == "The sugar is in the red box in the middle."
+    assert _filter(reply) == reply
+    first = "Do not eat it yet. The date is 12/2025."  # a warning comes first: keep it
+    assert _filter(first, wants_it=False) == first
+
+
+@pytest.mark.parametrize(
+    ("question", "wants"),
+    [("Which box is the sugar?", False), ("Can I still eat this?", True), ("Is it one pill?", True)],
+)
+def test_does_the_caller_want_to_eat_or_take_it(question, wants) -> None:
+    c = llm.ChatContext.empty()
+    c.add_message(role="user", content=question)
+    assert gemma.reply_filter(c)._wants_it is wants
+
+
 def test_what_the_filter_knows_of_the_call() -> None:
     def made(*turns) -> tuple[bool, bool]:
         c = llm.ChatContext.empty()
