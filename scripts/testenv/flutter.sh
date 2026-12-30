@@ -26,6 +26,20 @@ EMU_PORT=${EMU_PORT:-5580}
 SERIAL=emulator-$EMU_PORT
 BOOT_TIMEOUT=${BOOT_TIMEOUT:-300}
 
+# Memory of an Android build (#2673). BUILD_HEAP is the heap of the Gradle JVM.
+# BUILD_MEM is the limit of the complete build under heavy. Measured on
+# 2026-12-30: a clean debug build of mobile/ passes with a 3G heap. The complete
+# build then has a peak of 5955 MiB, because the JVM uses about 2.5 GiB outside
+# the heap. A smaller heap, a release build and translation_mobile/ are not
+# measured. If a build runs out of memory, set both variables to larger values.
+BUILD_HEAP=${BUILD_HEAP:-3G}
+BUILD_MEM=${BUILD_MEM:-7G}
+# heavy is the job queue of our computers. It must be on the PATH or in
+# $RS_TESTENV/bin. Without it (CI) the builds run directly. Find it here,
+# because this script sets a new PATH below. HEAVY= turns it off.
+HEAVY=${HEAVY-$(PATH=$RS_TESTENV/bin:$PATH command -v heavy || true)}
+USER_HOME=$HOME
+
 # Tools that ignore ANDROID_USER_HOME (adb keys, AGP analytics) write to
 # $HOME/.android: give them a HOME inside RS_TESTENV so nothing lands in ~.
 export HOME=$RS_TESTENV/home
@@ -120,16 +134,21 @@ disk.dataPartition.size=6G
 EOF
 }
 
-configure_tools() {
-  mkdir -p "$PUB_CACHE" "$GRADLE_USER_HOME" "$XDG_CONFIG_HOME" "$ANDROID_USER_HOME"
+configure_gradle() {
+  mkdir -p "$GRADLE_USER_HOME"
   # No long-lived Gradle/Kotlin daemons left behind after a run.
   cat >"$GRADLE_USER_HOME/gradle.properties" <<EOF
 org.gradle.daemon=false
 kotlin.compiler.execution.strategy=in-process
-# Overrides mobile/android/gradle.properties (4G): Jetifier + in-process Kotlin
-# in a single-use build JVM runs out of heap at 4G. No heap dumps into the repo.
-org.gradle.jvmargs=-Xmx8G -XX:MaxMetaspaceSize=2G
+# Overrides the gradle.properties of mobile/ (4G) and translation_mobile/ (8G).
+# See BUILD_HEAP in flutter.sh. No heap dumps into the repo.
+org.gradle.jvmargs=-Xmx$BUILD_HEAP -XX:MaxMetaspaceSize=2G
 EOF
+}
+
+configure_tools() {
+  mkdir -p "$PUB_CACHE" "$XDG_CONFIG_HOME" "$ANDROID_USER_HOME"
+  configure_gradle
   flutter --disable-analytics >/dev/null 2>&1 || true
   flutter config --no-analytics --android-sdk "$ANDROID_HOME" --jdk-dir "$JAVA_HOME" \
     --no-enable-web --no-enable-linux-desktop --no-enable-ios --no-enable-macos-desktop >/dev/null
@@ -240,7 +259,23 @@ PY
 
 pub_get() { (cd "$1" && flutter pub get); }
 analyze() { (cd "$1" && flutter analyze --no-fatal-infos); }
-build_apk() { (cd "$1" && flutter build apk --debug "${@:2}"); }
+
+# heavy_gradle <name> <cmd...>: run a command that starts Gradle. With heavy it
+# waits for the gradle slot and for free memory, and it runs with a memory
+# limit. heavy also stops processes that the build leaves. heavy adds its Gradle
+# flags to gradlew only, not to flutter: configure_gradle sets them for us.
+# heavy gets the real HOME. In a heavy job (HEAVY_UNIT) we do not ask again.
+heavy_gradle() {
+  local name=$1; shift
+  if [[ -z $HEAVY || -n ${HEAVY_UNIT:-} ]]; then "$@"; return; fi
+  # heavy also limits the disk use: tell it which type of disk we use.
+  local disk=nvme
+  [[ $(lsblk -dno ROTA "$(findmnt -no SOURCE -T "$(readlink -f "$RS_TESTENV")")" 2>/dev/null) == *1* ]] && disk=hdd
+  HOME=$USER_HOME "$HEAVY" --class gradle --disk "$disk" --mem "$BUILD_MEM" --name "rs-testenv: $name" -- \
+    env HOME="$HOME" "$@"
+}
+
+build_apk() { (cd "$1" && heavy_gradle "${1##*/} build apk" flutter build apk --debug "${@:2}"); }
 
 ensure_mobile_config() {
   # The Android build applies the google-services plugin, which needs
@@ -286,7 +321,7 @@ screenshot_app() {
 integration_test() {
   grep -q '^  integration_test:' "$REPO/mobile/pubspec.yaml" \
     || { echo "mobile/pubspec.yaml lacks the integration_test dev_dependency"; return 1; }
-  (cd "$REPO/mobile" && flutter test integration_test -d "$SERIAL" \
+  (cd "$REPO/mobile" && heavy_gradle "mobile integration_test" flutter test integration_test -d "$SERIAL" \
      --reporter expanded --file-reporter "json:$RESULTS/mobile_integration.json")
 }
 
@@ -304,6 +339,7 @@ cmd_test() {
   local t_all=$SECONDS
   command -v tojunit >/dev/null || dart pub global activate junitreport >/dev/null 2>&1 || true
   ensure_mobile_config
+  configure_gradle
 
   local app
   for app in mobile translation_mobile; do
