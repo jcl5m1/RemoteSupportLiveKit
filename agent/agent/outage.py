@@ -91,6 +91,9 @@ _HARMLESS = _p(
     r"\bburn\w* (calories|(a|the) (cd|dvd|disc)|my toast|the toast)\b|\bheart ?burn\b|\bsun ?burn\w*\b|\bbleed\w* (the |my )?(radiators?|brakes?)\b",
 )
 
+_RINGING = _p(rf"\b{_RINGS}")
+_QUIET_ALARM = _p(r"\b(smoke|fire) (alarm|detector)s?\b")
+_WARM_PERSON = _p(rf"\b({_PERSON}|i am|i'm|i feel)( \w+){{0,3}} hot\b")
 # "Leave now" does not help these people, or the exit is the danger.
 _BLOCKED = _p(
     r"\b(can ?not|can't|unable to) (get|go|come|move|climb|walk|stand|leave|run|find|see)\b(?! (out )?(of )?(the |my )?(app|menu|page|settings|account|setting|full)\b)",
@@ -180,6 +183,8 @@ def _now(words: str) -> str:
     """The words without the clauses that are not about a danger now."""
     text = _NEGATED.sub("-", words[-_LONGEST:].replace("’", "'"))
     text = "".join("-" if _NOT_NOW.search(part) else part for part in _CLAUSE.split(text))
+    if not _RINGING.search(text):
+        text = _QUIET_ALARM.sub("-", text)  # "The light on the smoke detector is green."
     return _HARMLESS.sub("-", text)
 
 
@@ -198,7 +203,7 @@ def advice(words: str) -> str | None:
     rule = hints.rule_for(q, picture=False)
     if _TRAPPED.search(q) or _UNSURE.search(q) or rule == hints.EMERGENCY:
         return CALL
-    if _THING.search(q) or rule == hints.TOUCH:
+    if _THING.search(q) or (rule == hints.TOUCH and not _WARM_PERSON.search(q)):
         return STAY_AWAY
     return None
 

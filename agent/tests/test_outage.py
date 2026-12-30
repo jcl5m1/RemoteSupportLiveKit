@@ -203,6 +203,7 @@ I am bleeding from the head
 """.splitlines()
 
 DO_NOT_TOUCH = """\
+he grabbed the power cable and he can't let go
 My husband touched a broken wire and he is shaking
 My son is holding the bare wire and cannot let go
 My wife is lying in water next to the socket
@@ -305,6 +306,7 @@ The computer is slow. My mother is not answering.
 
 # The patterns do not know these. The general sentence is for them.
 MISSED = """\
+my baby is very hot and does not drink
 the elevator stopped between floors and nobody answers
 my blood sugar is thirty five
 my baby has a fever of forty one
@@ -324,6 +326,9 @@ I drove into a tree
 
 # No advice here.
 NORMAL = """\
+the smoke detector light is green is that right
+I can't reach the smoke alarm
+I was in a fire twenty years ago
 Hello, can you help me?
 My washing machine does not start.
 What do you see in front of me?
