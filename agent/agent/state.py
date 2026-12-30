@@ -51,6 +51,9 @@ class SessionState:
     loaded_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     _start_task: asyncio.Task | None = field(default=None, repr=False)
     chat_context: llm.ChatContext = field(default_factory=llm.ChatContext)
+    # A supporter without sign-in is there and cannot speak yet, because the caller did
+    # not hear the notice (join_notice.py). Until then no support person leads.
+    supporter_waits: bool = False
     # The agent spoke in this call before: this job started again (#2689).
     resumed: bool = False
     _http: httpx.AsyncClient | None = field(default=None, repr=False)

@@ -795,7 +795,7 @@ async def test_no_reply_with_the_ai_off_or_a_leading_support_person(mode, ai, mo
     """These turns stop before the LLM, so the outage message can not come."""
     monkeypatch.setattr(main, "get_agent_settings", _settings)
     state = SimpleNamespace(
-        mode=mode, ai_enabled=ai, caller_identity="c", support_unverified=False
+        mode=mode, ai_enabled=ai, caller_identity="c", support_unverified=False, supporter_waits=False
     )
     agent = SupportAgent(state, sink=SimpleNamespace(emit=lambda **_: None))
     words = "There is smoke in my kitchen."

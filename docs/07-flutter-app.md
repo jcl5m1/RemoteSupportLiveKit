@@ -84,6 +84,11 @@ The button "Ask for a person" alerts the supporters on duty and shows the result
 ([15](15-waiting-callers.md)). The assistant says the result. The text is a live region
 only when the assistant is not in the call, or for an error.
 
+Below the button, `LanguageNote` says in Spanish and English that the AI assistant
+understands only English, that the button asks for a person, and that this person may
+speak only English (#2772). Each text has its locale, so the screen reader can use the
+voice of that language.
+
 Auto-advances to `CallScreen` on `participantConnected` for a `support-` identity.
 
 ### `SupportJoin`

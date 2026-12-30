@@ -15,6 +15,7 @@ import '../models/call_state.dart';
 import '../providers.dart';
 import '../utils/join_code.dart';
 import '../widgets/ask_person.dart';
+import '../widgets/language_note.dart';
 import '../widgets/participant_video.dart';
 import 'call_screen.dart';
 
@@ -81,6 +82,9 @@ class _WaitingRoomScreenState extends ConsumerState<WaitingRoomScreen> {
                 state: state,
                 onAsk: ref.read(callControllerProvider.notifier).askForPerson,
               ),
+              const SizedBox(height: 12),
+              // It names the button above: keep them on the same screen.
+              const LanguageNote(),
               const SizedBox(height: 16),
               Text(
                 'Or give this code to your supporter. It works for one person.',
