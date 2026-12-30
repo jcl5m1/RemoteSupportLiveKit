@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     livekit_api_key: str
     livekit_api_secret: str
     livekit_agent_name: str = "support-agent"
+    # The backend sends a new agent into a live call that lost its agent for this
+    # long (#2689). LiveKit can be faster: then there is nothing to do.
+    agent_return_seconds: float = 12.0
 
     # --- Database ------------------------------------------------------
     database_url: str

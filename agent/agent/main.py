@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import sys
+from collections.abc import Awaitable, Callable
 
 from livekit import agents, rtc
 from livekit.agents import Agent, AgentSession, llm, room_io
@@ -36,6 +37,7 @@ from .control import ControlPlane
 from .failures import AnswerWatch, FailureReporter, wire_failure_sources
 from .feedback import FeedbackFlow
 from .prompts import compose_instructions, is_direct_address
+from .replay import RESUMED
 from .state import AgentMode, SessionState
 from .support_transcriber import SupportTranscriber
 from .transcript_sink import TranscriptSink
@@ -66,6 +68,7 @@ class SupportAgent(Agent):
         self._sink = sink
         self._camera = camera
         self._early_refused = False  # the last request for a turn was not made
+        self._turn_checked: str | None = None  # id of the turn that passed the hook
         self.feedback: FeedbackFlow | None = None  # set when the session exists
         super().__init__(instructions=self._with_vision(compose_instructions(state.mode)))
 
@@ -93,7 +96,8 @@ class SupportAgent(Agent):
 
         The SDK can start the request before ``on_user_turn_completed`` (early
         answer generation, #2668), so both belong here, not only in the hook.
-        No request goes out while the AI is off or a support person leads.
+        No request goes out while the AI is off or a support person leads, or for
+        spoken feedback (#2684).
         """
         last = next(
             (
@@ -108,7 +112,12 @@ class SupportAgent(Agent):
             return
         # Without a caller turn that waits (the greeting), nobody spoke to answer.
         if last is not None and last.role == "user":
-            self._early_refused = not self._may_answer(last.text_content or "")
+            text = last.text_content or ""
+            self._early_refused = not self._may_answer(text) or (
+                last.id != self._turn_checked
+                and self.feedback is not None
+                and self.feedback.claims(text)
+            )
             if self._early_refused:
                 return
             if self._camera is not None:
@@ -137,9 +146,10 @@ class SupportAgent(Agent):
 
         if not self._may_answer(new_message.text_content or ""):
             raise agents.StopResponse()
+        self._turn_checked = new_message.id
         if self._early_refused:
-            # The AI may answer since a moment ago (AI switched on, or the support
-            # person left). The SDK would use the early answer, which is empty. It
+            # The AI may answer since a moment ago (AI switched on, the support
+            # person left, or the words were no feedback). The SDK would use the early answer, which is empty. It
             # makes a new request when the context changes: a new id is enough.
             self._early_refused = False
             if turn_ctx.items:
@@ -279,12 +289,16 @@ async def _run_session(
     control = ControlPlane(session=session, agent=agent, state=state, settings=settings)
     control.attach(ctx.room)
 
-    _wire_mode_transitions(ctx, session, agent, state, support_stt)
+    set_mode = _wire_mode_transitions(ctx, session, agent, state, support_stt)
+    await set_mode(_mode_at_start(ctx.room, state))
     await control.start_heartbeat()
 
     # In SOLO mode the instructions tell the agent to greet; because the input
     # pipeline is waiting on caller speech, prompt a proactive greeting now.
-    if state.mode is AgentMode.SOLO and state.ai_enabled:
+    if state.mode is AgentMode.SOLO and state.ai_enabled and state.resumed:
+        logger.info("the agent is back in the call: session=%s", state.session_id)
+        session.say(RESUMED)
+    elif state.mode is AgentMode.SOLO and state.ai_enabled:
         logger.info("generating proactive greeting")
         watch.expect_answer()
         try:
@@ -308,13 +322,26 @@ def _say_ai_is_back(session: AgentSession, state: SessionState) -> None:
         logger.info("AI is back, but the session is closed")
 
 
+def _mode_at_start(room: rtc.Room, state: SessionState) -> AgentMode:
+    """The mode for the people who are in the room now. People who came or left
+    while no agent was there cause no event, and the stored mode can be old."""
+    people = [p.identity for p in room.remote_participants.values()]
+    supporter = next((i for i in people if i.startswith("support-")), None)
+    if supporter is not None:
+        state.support_identity = supporter
+        return AgentMode.ASSISTED
+    if state.caller_identity in people:
+        return AgentMode.SOLO
+    return state.mode
+
+
 def _wire_mode_transitions(
     ctx: agents.JobContext,
     session: AgentSession,
     agent: SupportAgent,
     state: SessionState,
     support_stt: SupportTranscriber,
-) -> None:
+) -> Callable[[AgentMode], Awaitable[None]]:
     """Drive the SOLO / ASSISTED / WRAP_UP state machine.
 
     Re-composing instructions on every transition keeps the model's contract in
@@ -344,6 +371,8 @@ def _wire_mode_transitions(
             asyncio.create_task(_set_mode(AgentMode.WRAP_UP))
         elif p.identity.startswith("support-") and state.mode is AgentMode.ASSISTED:
             asyncio.create_task(_set_mode(AgentMode.SOLO))
+
+    return _set_mode
 
 
 def _wire_transcript_sources(

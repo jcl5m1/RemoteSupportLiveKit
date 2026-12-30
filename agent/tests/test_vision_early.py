@@ -234,3 +234,65 @@ async def test_no_frame_is_said_in_the_early_request_too() -> None:
         await call.turn("What do you see?", early=True)
         assert len(call.llm.requests) == 1
         assert NO_FRAME in call.llm.requests[0].items[-1].content
+
+
+# --- spoken feedback (#2684) ------------------------------------------------
+
+
+def _with_feedback(call) -> None:
+    from agent.feedback import FeedbackFlow
+
+    async def saved(item) -> bool:
+        return True
+
+    store = SimpleNamespace(save=saved, add=lambda item: None)
+    settings = SimpleNamespace(
+        feedback_enabled=True,
+        feedback_silence_seconds=5.0,
+        feedback_no_speech_seconds=5.0,
+        feedback_more_seconds=5.0,
+        feedback_max_seconds=60.0,
+    )
+    call.state.session_id = "s1"
+    call.state.now_offset_ms = lambda: 0
+    flow = FeedbackFlow(
+        session=call.session,
+        state=call.state,
+        sink=SimpleNamespace(emit=lambda **_: None),
+        settings=settings,
+        store=store,
+    )
+
+    async def silent(text) -> None:
+        return None
+
+    flow._say = silent
+    call.agent.feedback = flow
+
+
+@pytest.mark.parametrize("early", [False, True])
+async def test_feedback_makes_no_request(early) -> None:
+    async with _Call(vision=False) as call:
+        _with_feedback(call)
+        for text in ("Feedback, it is too slow.", "It is also too loud.", "No."):
+            await call.turn(text, early=early)
+        assert call.llm.requests == []
+        call.agent.feedback._reset()
+        call.agent.feedback = None  # its close needs a real session
+
+
+async def test_words_that_are_no_feedback_get_an_answer() -> None:
+    async with _Call(vision=False) as call:
+        _with_feedback(call)
+        await call.turn("I got no feedback from the shop.", early=True)
+        assert (len(call.llm.requests), call.answers()) == (1, 1)
+        # "Do you want to leave feedback?" Another question is no answer to that.
+        await call.turn("How do I give feedback?", early=True)
+        assert len(call.llm.requests) == 1
+        await call.turn("What is the red light?", early=True)
+        assert (len(call.llm.requests), call.answers()) == (2, 2)
+        # "No": the AI answers the first words.
+        await call.turn("How do I give feedback?", early=True)
+        await call.turn("No.", early=True)
+        assert (len(call.llm.requests), call.answers()) == (3, 3)
+        call.agent.feedback = None

@@ -315,6 +315,10 @@ CANCELLED = "Cancelled. No feedback is saved."
 DELETED = "Your feedback is deleted."
 NOT_DELETED = "I could not delete your feedback. Please ask the support team to delete it."
 GO_ON = "Thank you. We can go on."
+CLOSING_PROMPTS = frozenset(
+    {SAVED, NOT_SAVED, NOTHING_SAVED, CANCELLED, DELETED, NOT_DELETED, GO_ON}
+)
+PROMPTS = CLOSING_PROMPTS | {ASK, ASK_SHORT, ASK_AGAIN, CONFIRM, SAVED_MORE}
 
 
 class Phase(enum.Enum):
@@ -348,6 +352,7 @@ class FeedbackFlow:
         self._phase = Phase.IDLE
         self._item: FeedbackItem | None = None
         self._original = ""  # the turn behind an uncertain match
+        self._no_feedback = ""  # such a turn, after the caller said no
         self._asked_again = False
         self._new_words_from = 0  # the parts before this index are saved
         self._deadline = 0.0
@@ -407,6 +412,23 @@ class FeedbackFlow:
             self._interim = text
         if self._left is not None:
             self._save_last_words()
+
+    def _match(self, text: str) -> tuple[Match, str]:
+        """How a turn outside of the dialog starts one."""
+        if not self._settings.feedback_enabled:
+            return Match.NO, ""
+        match, words = match_feedback(text)
+        # Do not break into a call between people for a guess.
+        with_people = self._state.mode is AgentMode.ASSISTED or not self._state.ai_enabled
+        return (Match.NO, "") if match is Match.MAYBE and with_people else (match, words)
+
+    def claims(self, text: str) -> bool:
+        """True if ``on_turn`` can take this turn. For an LLM request that starts
+        before ``on_turn``: a comment must not go to the LLM (#2684)."""
+        text = text.strip()
+        if self.active or self._left is not None:
+            return True
+        return text != self._no_feedback and self._match(text)[0] is not Match.NO
 
     def on_turn(self, message: Any) -> bool:
         """True if the turn belongs to the dialog: the AI must not answer it.
@@ -482,12 +504,9 @@ class FeedbackFlow:
     # Turns -----------------------------------------------------------------
 
     def _on_idle_turn(self, text: str) -> bool:
-        match, words = (Match.NO, "")
-        if self._settings.feedback_enabled:
-            match, words = match_feedback(text)
-        # Do not break into a call between people for a guess.
-        with_people = self._state.mode is AgentMode.ASSISTED or not self._state.ai_enabled
-        if match is Match.NO or (match is Match.MAYBE and with_people):
+        self._no_feedback = ""
+        match, words = self._match(text)
+        if match is Match.NO:
             self._last_question = text[:MAX_CONTEXT_CHARS]
             return False
         logger.info("feedback dialog: session=%s match=%s", self._state.session_id, match.value)
@@ -610,7 +629,7 @@ class FeedbackFlow:
 
     def _answer_original(self) -> None:
         """No feedback wanted: the AI answers what the caller said first."""
-        text = self._original
+        text = self._no_feedback = self._original
         self._last_question = text[:MAX_CONTEXT_CHARS]
         self._reset()
         if self._state.ai_enabled and self._state.mode is AgentMode.SOLO:
