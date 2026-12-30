@@ -29,7 +29,7 @@ import sys
 from livekit import agents, rtc
 from livekit.agents import Agent, AgentSession, llm, room_io
 
-from . import models
+from . import gemma, models
 from .config import get_agent_settings
 from .control import ControlPlane
 from .failures import AnswerWatch, FailureReporter, wire_failure_sources
@@ -131,6 +131,14 @@ async def _run_session(
         on_failed=lambda: reporter.report("agent_error", component="tts", code="speech_failed"),
     )
 
+    # Our own Gemma. While it is down, the caller hears a message (#2634).
+    llm_guard = models.make_agent_llm(
+        settings,
+        on_down=lambda code: reporter.report("agent_error", component="llm", code=f"down:{code}"),
+        on_up=lambda: _say_ai_is_back(session, state),
+    )
+    ctx.add_shutdown_callback(llm_guard.aclose)
+
     # LiveKit Inference IDs, or ``local:`` self-hosted models (agent/models.py).
     # Local STT is utterance-at-a-time, so the session needs a VAD to cut speech.
     extra: dict = {}
@@ -142,7 +150,7 @@ async def _run_session(
 
     session = AgentSession(
         stt=models.make_stt(settings.stt_model, settings),
-        llm=models.make_llm(settings.llm_model, settings),
+        llm=llm_guard,
         tts=tts,
         turn_handling=agents.TurnHandlingOptions(
             turn_detection=agents.inference.TurnDetector(**turn_kwargs),
@@ -219,6 +227,17 @@ async def _run_session(
         except Exception as exc:
             logger.exception("proactive greeting failed")
             reporter.error("greeting", exc)
+
+
+def _say_ai_is_back(session: AgentSession, state: SessionState) -> None:
+    """The caller heard that the AI is not available; correct that."""
+    if not state.ai_enabled or state.mode is AgentMode.WRAP_UP:
+        return
+    try:
+        assisted = state.mode is AgentMode.ASSISTED
+        session.say(gemma.BACK_ASSISTED if assisted else gemma.BACK)
+    except RuntimeError:  # the session is closed
+        logger.info("AI is back, but the session is closed")
 
 
 def _wire_mode_transitions(

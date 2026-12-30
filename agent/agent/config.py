@@ -1,8 +1,9 @@
 """Agent worker settings.
 
-Every model is a ``provider/model`` identifier resolved through **LiveKit Cloud
+STT and TTS are ``provider/model`` identifiers resolved through **LiveKit Cloud
 Inference**, authenticated with ``LIVEKIT_API_KEY``. There are deliberately no
-per-provider API keys: one vendor relationship, one bill (NFR-6).
+per-provider API keys: one vendor relationship, one bill (NFR-6). The LLM is our
+own Gemma server (#2634).
 
 Catalog verified 2026-08 against docs.livekit.io/agents/models/inference/.
 Anthropic/Claude is **not** in the catalog -- an ``anthropic/*`` identifier will
@@ -27,11 +28,11 @@ class AgentSettings(BaseSettings):
     backend_url: str = "http://localhost:8000"
     service_api_key: str
 
-    # Models — all via LiveKit Cloud Inference
+    # Models — STT and TTS via LiveKit Cloud Inference, LLM self-hosted
     stt_model: str = "deepgram/nova-3:en"
-    # Kimi K2.6, served via Baseten. Retired ids that will NOT resolve:
-    # moonshotai/kimi-k2-instruct, moonshotai/kimi-k2.5.
-    llm_model: str = "moonshotai/kimi-k2.6"
+    # Our own Gemma (#2634). Only ``local:`` IDs work: agent/models.py refuses
+    # each other ID, so no call can reach an outside LLM.
+    llm_model: str = "local:gemma"
     # LiveKit Inference TTS format is ``provider/model:voice_id``.  The old
     # ``:en`` language suffix is not a valid voice id and causes the synthesizer
     # to emit no audio frames.  ``deepgram/aura-2:athena`` is the documented
@@ -54,6 +55,14 @@ class AgentSettings(BaseSettings):
     # TTS -> the local speech server. See agent/models.py.
     local_llm_url: str = "http://127.0.0.1:8401/v1"
     local_llm_api_key: str | None = None
+    # Unix socket of the tunnel from gx10 (scripts/gemma/tunnel.sh). When set,
+    # LOCAL_LLM_URL gives only the path, for example http://gemma/v1.
+    local_llm_uds: str | None = None
+    # Without a first token in this time, the caller hears that the AI is not
+    # available (agent/gemma.py). The agent then checks Gemma at this interval.
+    llm_first_token_seconds: float = 4.0
+    llm_probe_seconds: float = 5.0
+    llm_max_tokens: int = 300
     local_tts_url: str = "http://100.87.240.10:8400"
     # End-of-turn detector: "auto" (LiveKit Inference v1, falling back to the
     # on-device model) or "v1-mini" (always on-device, needs no LiveKit Cloud).

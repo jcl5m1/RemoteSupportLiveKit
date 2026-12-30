@@ -43,7 +43,7 @@ async def entrypoint(ctx: agents.JobContext):
 
     session = AgentSession(
         stt=STT_MODEL,          # "deepgram/nova-3:multi"
-        llm=LLM_MODEL,          # "anthropic/claude-sonnet-5"
+        llm=llm_guard,          # our Gemma (agent/gemma.py)
         tts=TTS_MODEL,          # "cartesia/sonic-3:<voice-id>"
         turn_handling=agents.TurnHandlingOptions(
             turn_detection=agents.inference.TurnDetector(),
@@ -276,14 +276,15 @@ update self-healing.
 
 ## Model configuration
 
-Every model is a `provider/model` identifier resolved through **LiveKit Cloud
+The LLM is our own **Gemma** on gx10 (#2634, [docs/14](14-gemma.md)). There is no
+fallback to an outside LLM. STT and TTS are `provider/model` identifiers resolved through **LiveKit Cloud
 Inference**, authenticated with `LIVEKIT_API_KEY`. There are no per-provider
 API keys anywhere in this project (NFR-6):
 
 | Slot | Default | Env var |
 |---|---|---|
 | STT | `deepgram/nova-3:en` | `STT_MODEL` |
-| LLM | `moonshotai/kimi-k2.6` | `LLM_MODEL` |
+| LLM | `local:gemma` (only `local:` IDs work) | `LLM_MODEL` |
 | TTS | `cartesia/sonic-3:en` | `TTS_MODEL` |
 | Support STT | falls back to `STT_MODEL` | `SUPPORT_STT_MODEL` |
 | Turn detection | `inference.TurnDetector()` | — |
@@ -292,33 +293,11 @@ API keys anywhere in this project (NFR-6):
 Support-side STT uses the same identifier but a **separate `inference.STT`
 instance** — sharing one across two streams is not safe.
 
-### ADR: everything through Inference, and why not Claude
+### ADR: STT and TTS through Inference, LLM self-hosted
 
-One vendor relationship, one bill, one key to rotate. It also removes three
-secrets from the deployment surface. The cost is a layer of indirection and a
-dependency on LiveKit's catalog.
-
-The original spec chose Claude for the LLM. **Anthropic is not in the LiveKit
-Inference catalog** (verified 2026-08 against both the models docs and the
-pricing table — the LLM list is OpenAI, Google Gemini/Gemma, xAI Grok,
-DeepSeek, and Kimi). Keeping Claude would have meant retaining
-`ANTHROPIC_API_KEY` and a second bill, so the LLM is now
-**`moonshotai/kimi-k2.6`**, served via Baseten. Kimi's strength on agentic
-tool-calling and long context suits the layered role prompts and the
-`[SUPPORT]`-tagged context injection this agent depends on.
-
-An `anthropic/*` identifier will not resolve. If Claude becomes a hard
-requirement later, the options are a direct Anthropic key or Claude via GCP
-Vertex AI — both reintroduce a separate billing relationship.
-
-**Retired Kimi identifiers that will not resolve:**
-`moonshotai/kimi-k2-instruct` (retired 2026-03-07) and `moonshotai/kimi-k2.5`
-(retired 2026-07-23). Note that LiveKit's own Kimi doc page still shows
-`kimi-k2.5` in its code sample — use `kimi-k2.6`.
-
-The bare identifier form (`llm="moonshotai/kimi-k2.6"`) lets Inference select
-the provider. Use `inference.LLM(model=..., provider="baseten", extra_kwargs={...})`
-only if you need to pin the provider or pass model parameters.
+STT and TTS: one vendor relationship, one bill, one key to rotate. LLM: the
+project owner decided on 2026-12-30 that the AI is Gemma on our own machine.
+Before that, the LLM was `moonshotai/kimi-k2.6` through Inference.
 
 Two plugins remain in `pyproject.toml` because they are local or
 LiveKit-native rather than vendor gateways: `livekit-plugins-silero` (VAD, runs

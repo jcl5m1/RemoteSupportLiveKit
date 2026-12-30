@@ -39,6 +39,10 @@
 ## Post-incident
 
 - Capture the traceback and open an issue.
-- If the root cause is an invalid model identifier (`moonshotai/kimi-k2.6`,
-  `deepgram/nova-3:en`, `cartesia/sonic-3:en`), verify the LiveKit Cloud
+- If the root cause is an invalid model identifier (`deepgram/nova-3:en`, `cartesia/sonic-3:en`), verify the LiveKit Cloud
   Inference catalog has not retired the ID.
+
+## The caller hears "The AI assistant is not available right now"
+
+The worker is good, but Gemma on gx10 does not answer (#2634). On gx10, run
+`scripts/gemma/gemma.sh status`. See [docs/14](../14-gemma.md).

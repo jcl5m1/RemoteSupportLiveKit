@@ -1,0 +1,225 @@
+"""The LLM of the support agent: self-hosted Gemma, and nothing else (#2634).
+
+Decision of the project owner (2026-12-30): the AI is Gemma on our own machine
+(gx10). When it does not answer, the caller hears a spoken message and the call
+goes on. There is no fallback to an outside LLM.
+
+``GuardedLLM`` wraps the Gemma client:
+
+- No first token in ``llm_first_token_seconds``, or a connection error: the
+  reply is a fixed sentence. It goes through the normal reply path, so it is
+  spoken and it is in the transcript. ``AgentSession`` sees no error (three LLM
+  errors in a row would close the session).
+- While Gemma is down, each turn gets the sentence at once, without a new wait.
+  A background check asks for one token until Gemma answers again.
+- ``on_down`` and ``on_up`` let the worker log the failure and tell the caller
+  that the assistant is back.
+
+The agent worker stays on the production VM. Thus the sentence also works when
+all of gx10 is off.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import Awaitable, Callable
+
+import httpx
+import openai as openai_sdk
+from livekit.agents import DEFAULT_API_CONNECT_OPTIONS, APIConnectOptions, llm
+
+logger = logging.getLogger("support-agent.gemma")
+
+UNAVAILABLE = (
+    "The AI assistant is not available right now. "
+    "A support person can still help you in this call. "
+    "I will tell you when the assistant is back."
+)
+STILL_UNAVAILABLE = "The AI assistant is still not available."
+CUT_OFF = " Sorry, I lost the connection to the AI assistant."
+BACK = "The AI assistant is back. How can I help you?"
+BACK_ASSISTED = "The AI assistant is back."  # a support person leads the call
+
+# The SDK can ask for a reply before the turn is final and then ask again
+# (preemptive generation). Both requests must get the full sentence.
+_REPEAT_AFTER_S = 5.0
+
+
+def make_client(
+    *, base_url: str, api_key: str, uds: str | None = None, timeout: float = 30.0
+) -> openai_sdk.AsyncClient:
+    """OpenAI-compatible client, through a Unix socket when ``uds`` is set.
+
+    The socket is the VM end of the SSH tunnel from gx10
+    (scripts/gemma/tunnel.sh). No TCP port is open for Gemma.
+    """
+    transport = httpx.AsyncHTTPTransport(uds=uds) if uds else None
+    return openai_sdk.AsyncClient(
+        base_url=base_url,
+        api_key=api_key,
+        max_retries=0,
+        http_client=httpx.AsyncClient(
+            transport=transport,
+            timeout=httpx.Timeout(timeout, connect=3.0),
+            trust_env=False,  # no proxy from the environment
+        ),
+    )
+
+
+class GuardedLLM(llm.LLM):
+    """``inner`` with a time limit and a spoken message. ``inner=None``: no
+    usable LLM is configured, so each turn gets the message."""
+
+    def __init__(
+        self,
+        inner: llm.LLM | None,
+        *,
+        first_token_seconds: float = 4.0,
+        gap_seconds: float = 6.0,
+        probe: Callable[[], Awaitable[None]] | None = None,
+        probe_seconds: float = 5.0,
+        on_down: Callable[[str], None] | None = None,
+        on_up: Callable[[], None] | None = None,
+    ) -> None:
+        super().__init__()
+        self._inner = inner
+        self._first = first_token_seconds
+        self._gap = gap_seconds
+        self._probe = probe
+        self._probe_seconds = probe_seconds
+        self._on_down = on_down
+        self._on_up = on_up
+        self._down = False
+        self._probe_task: asyncio.Task | None = None
+        self._message_since: float | None = None
+        if inner is not None:
+            inner.on("metrics_collected", self._forward_metrics)
+
+    @property
+    def model(self) -> str:
+        return self._inner.model if self._inner else "none"
+
+    @property
+    def provider(self) -> str:
+        return "self-hosted"
+
+    @property
+    def available(self) -> bool:
+        return self._inner is not None and not self._down
+
+    def _forward_metrics(self, *args, **kwargs) -> None:
+        self.emit("metrics_collected", *args, **kwargs)
+
+    def prewarm(self, **kwargs) -> None:
+        if self._inner is not None:
+            self._inner.prewarm(**kwargs)
+
+    def chat(
+        self,
+        *,
+        chat_ctx: llm.ChatContext,
+        tools: list | None = None,
+        conn_options: APIConnectOptions = DEFAULT_API_CONNECT_OPTIONS,
+        **kwargs,
+    ) -> llm.LLMStream:
+        return _GuardedStream(
+            self, chat_ctx=chat_ctx, tools=tools or [], conn_options=conn_options, extra=kwargs
+        )
+
+    def message(self) -> str:
+        now = asyncio.get_running_loop().time()
+        if self._message_since is None:
+            self._message_since = now
+        if now - self._message_since > _REPEAT_AFTER_S:
+            return STILL_UNAVAILABLE
+        return UNAVAILABLE
+
+    def mark_down(self, code: str) -> None:
+        if self._down:
+            return
+        self._down = True
+        logger.error("llm_down model=%s code=%s", self.model, code)
+        if self._on_down is not None:
+            self._on_down(code)
+        if self._probe is not None and self._inner is not None:
+            self._probe_task = asyncio.create_task(self._wait_until_up())
+
+    async def _wait_until_up(self) -> None:
+        while True:
+            await asyncio.sleep(self._probe_seconds)
+            try:
+                await asyncio.wait_for(self._probe(), timeout=self._first)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("llm still down: %s", type(exc).__name__)
+                continue
+            self._down = False
+            self._message_since = None
+            logger.info("llm_up model=%s", self.model)
+            if self._on_up is not None:
+                self._on_up()
+            return
+
+    async def aclose(self) -> None:
+        task, self._probe_task = self._probe_task, None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        if self._inner is not None:
+            self._inner.off("metrics_collected", self._forward_metrics)
+            await self._inner.aclose()
+
+
+class _GuardedStream(llm.LLMStream):
+    def __init__(self, guard: GuardedLLM, *, chat_ctx, tools, conn_options, extra) -> None:
+        super().__init__(guard, chat_ctx=chat_ctx, tools=tools, conn_options=conn_options)
+        self._guard = guard
+        self._extra = extra
+
+    def _say(self, text: str) -> None:
+        self._event_ch.send_nowait(
+            llm.ChatChunk(id="guard", delta=llm.ChoiceDelta(role="assistant", content=text))
+        )
+
+    async def _run(self) -> None:
+        guard = self._guard
+        if guard._inner is None:
+            guard.mark_down("not_configured")
+        if not guard.available:
+            self._say(guard.message())
+            return
+
+        sent = False
+        try:
+            stream = guard._inner.chat(
+                chat_ctx=self._chat_ctx,
+                tools=self._tools,
+                conn_options=APIConnectOptions(max_retry=0, timeout=guard._first),
+                **self._extra,
+            )
+            async with stream:
+                chunks = aiter(stream)
+                while True:
+                    limit = guard._gap if sent else guard._first
+                    try:
+                        chunk = await asyncio.wait_for(anext(chunks), timeout=limit)
+                    except StopAsyncIteration:
+                        break
+                    if chunk.delta and (chunk.delta.content or chunk.delta.tool_calls):
+                        sent = True
+                    self._event_ch.send_nowait(chunk)
+            if sent:
+                return
+            code = "empty_reply"
+        except Exception as exc:  # noqa: BLE001
+            # Class name only: an error text can hold the caller's words.
+            code = type(exc).__name__
+        guard.mark_down(code)
+        self._say(CUT_OFF if sent else guard.message())
+
+    async def _metrics_monitor_task(self, event_aiter) -> None:
+        # ``inner`` reports its own metrics; they are forwarded.
+        async for _ in event_aiter:
+            pass

@@ -47,6 +47,9 @@ services:
       - agent.env
     environment:
       BACKEND_URL: http://backend:8000
+    volumes:
+      # Socket of the tunnel to Gemma on gx10 (scripts/gemma/tunnel.sh, #2634)
+      - ./gemma-tunnel:/run/gemma:ro
     depends_on:
       - backend
     restart: unless-stopped

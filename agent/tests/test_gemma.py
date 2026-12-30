@@ -1,0 +1,265 @@
+"""Gemma guard (#2634): spoken message, recovery, and no outside LLM."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+from types import SimpleNamespace
+from typing import Self
+
+import pytest
+from livekit.agents import Agent, AgentSession, inference
+
+from agent import gemma, models
+from agent.config import AgentSettings
+
+
+def _settings(**kw) -> AgentSettings:
+    base = {
+        "livekit_url": "ws://x",
+        "livekit_api_key": "k",
+        "livekit_api_secret": "s",
+        "service_api_key": "s",
+        "llm_first_token_seconds": 0.4,
+        "llm_probe_seconds": 0.1,
+        "local_llm_api_key": "right-key",
+    }
+    return AgentSettings(_env_file=None, **{**base, **kw})
+
+
+class FakeGemma:
+    """OpenAI-compatible server on a Unix socket. ``mode`` sets its behaviour."""
+
+    def __init__(self, path: str) -> None:
+        self.path, self.mode, self.requests = path, "ok", []
+        self._server = None
+
+    async def start(self) -> None:
+        self._server = await asyncio.start_unix_server(self._serve, self.path)
+
+    async def stop(self) -> None:
+        self._server.close()
+
+    async def _serve(self, reader, writer) -> None:
+        with contextlib.suppress(Exception):
+            head = (await reader.readuntil(b"\r\n\r\n")).decode()
+            size = next(
+                int(line.split(":")[1])
+                for line in head.splitlines()
+                if line.lower().startswith("content-length")
+            )
+            body = json.loads(await reader.readexactly(size))
+            self.requests.append(body)
+            if "Bearer right-key" not in head:
+                await self._reply(writer, "401 Unauthorized", b"{}")
+            elif self.mode == "error":
+                await self._reply(writer, "500 Server Error", b"{}")
+            elif self.mode == "hang":
+                await asyncio.sleep(30)
+            elif not body.get("stream"):
+                await self._reply(writer, "200 OK", json.dumps(self._chunk("OK", "message")).encode())
+            else:
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n"
+                )
+                words = [] if self.mode == "empty" else ["Press the ", "red button."]
+                for i, word in enumerate(words):
+                    if self.mode == "cut" and i == 1:
+                        writer.transport.abort()
+                        return
+                    self._event(writer, json.dumps(self._chunk(word, "delta")))
+                    await writer.drain()
+                    await asyncio.sleep(0.01)
+                self._event(writer, "[DONE]")
+                writer.write(b"0\r\n\r\n")
+                await writer.drain()
+        writer.close()
+
+    @staticmethod
+    def _event(writer, data: str) -> None:
+        event = f"data: {data}\n\n".encode()
+        writer.write(f"{len(event):x}\r\n".encode() + event + b"\r\n")
+
+    @staticmethod
+    def _chunk(text: str, key: str) -> dict:
+        return {
+            "id": "1", "object": "chat.completion", "created": 1, "model": "gemma",
+            "choices": [
+                {"index": 0, "finish_reason": None, key: {"role": "assistant", "content": text}}
+            ],
+        }
+
+    @staticmethod
+    async def _reply(writer, status: str, body: bytes) -> None:
+        writer.write(
+            f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body
+        )
+        await writer.drain()
+
+
+@pytest.fixture
+async def server(tmp_path):
+    fake = FakeGemma(str(tmp_path / "llm.sock"))
+    await fake.start()
+    yield fake
+    await fake.stop()
+
+
+class Call:
+    """A text-only agent session with the guarded LLM."""
+
+    def __init__(self, settings: AgentSettings) -> None:
+        self.down: list[str] = []
+        self.up = asyncio.Event()
+        self.texts: list[str] = []
+        self.closed: list[object] = []
+        self.llm = models.make_agent_llm(settings, on_down=self.down.append, on_up=self.up.set)
+        self.session = AgentSession(llm=self.llm)
+        self.session.on("close", self.closed.append)
+        self.session.on(
+            "conversation_item_added",
+            lambda ev: getattr(ev.item, "role", "") == "assistant"
+            and self.texts.append(ev.item.text_content),
+        )
+
+    async def __aenter__(self) -> Self:
+        await self.session.start(agent=Agent(instructions="x"))
+        return self
+
+    async def __aexit__(self, *_) -> None:
+        await self.session.aclose()
+        await self.llm.aclose()
+
+    async def turn(self, text: str = "help") -> str:
+        await asyncio.wait_for(self.session.generate_reply(user_input=text), timeout=10)
+        return self.texts[-1]
+
+
+def _uds(server: FakeGemma, **kw) -> AgentSettings:
+    return _settings(local_llm_uds=server.path, local_llm_url="http://gemma/v1", **kw)
+
+
+async def test_answer_through_the_socket(server) -> None:
+    async with Call(_uds(server)) as call:
+        assert await call.turn() == "Press the red button."
+        assert call.down == []
+    request = server.requests[0]
+    assert request["model"] == "gemma"
+    assert request["chat_template_kwargs"] == {"enable_thinking": False}
+    assert request["max_completion_tokens"] == 300
+
+
+@pytest.mark.parametrize("mode", ["error", "hang", "empty"])
+async def test_message_then_recovery(server, mode) -> None:
+    server.mode = mode
+    async with Call(_uds(server)) as call:
+        for _ in range(5):  # AgentSession closes after 3 LLM errors in a row
+            assert await call.turn() == gemma.UNAVAILABLE
+        assert len(call.down) == 1
+        assert not call.closed
+        server.mode = "ok"
+        await asyncio.wait_for(call.up.wait(), timeout=5)
+        assert await call.turn() == "Press the red button."
+        # A second outage gives the full message and a new log entry.
+        server.mode = "error"
+        assert await call.turn() == gemma.UNAVAILABLE
+        assert len(call.down) == 2
+
+
+async def test_host_is_off_from_the_start(tmp_path) -> None:
+    settings = _settings(local_llm_uds=str(tmp_path / "none.sock"), local_llm_url="http://gemma/v1")
+    async with Call(settings) as call:
+        assert await call.turn() == gemma.UNAVAILABLE
+        assert call.down == ["APIConnectionError"]
+
+
+async def test_message_and_return_are_spoken(server) -> None:
+    """The real wiring of main.py: outage and return give audio."""
+    from agent.dummy_tts import ToneTTS
+    from agent.main import _say_ai_is_back
+    from agent.state import AgentMode
+    from tests.test_agent_tts import _Speaker
+
+    server.mode = "error"
+    state = SimpleNamespace(ai_enabled=True, mode=AgentMode.SOLO)
+    guard = models.make_agent_llm(_uds(server), on_up=lambda: _say_ai_is_back(session, state))
+    session = AgentSession(llm=guard, tts=ToneTTS())
+    speaker = session.output.audio = _Speaker()
+    texts: list[str] = []
+    session.on(
+        "conversation_item_added", lambda ev: texts.append(getattr(ev.item, "text_content", ""))
+    )
+    await session.start(agent=Agent(instructions="x"))
+    await asyncio.wait_for(session.generate_reply(user_input="hi"), timeout=20)
+    outage_audio = speaker.total
+    assert outage_audio > 1
+    server.mode = "ok"
+    for _ in range(100):
+        if gemma.BACK in texts:
+            break
+        await asyncio.sleep(0.05)
+    assert gemma.UNAVAILABLE in texts and gemma.BACK in texts
+    assert speaker.total > outage_audio
+
+    # AI switched off by a supporter: the agent stays silent.
+    state.ai_enabled = False
+    before = len(texts)
+    _say_ai_is_back(session, state)
+    await asyncio.sleep(0.2)
+    assert len(texts) == before
+    await session.aclose()
+    await guard.aclose()
+
+
+async def test_later_turns_do_not_wait_and_get_the_short_message(server, monkeypatch) -> None:
+    monkeypatch.setattr(gemma, "_REPEAT_AFTER_S", 0.0)
+    server.mode = "hang"
+    async with Call(_uds(server, llm_probe_seconds=60)) as call:
+        await call.turn()
+        started = asyncio.get_running_loop().time()
+        assert await call.turn() == gemma.STILL_UNAVAILABLE
+        assert asyncio.get_running_loop().time() - started < 0.3
+
+
+async def test_connection_lost_in_the_middle_of_an_answer(server) -> None:
+    server.mode = "cut"
+    async with Call(_uds(server)) as call:
+        text = await call.turn()
+        assert text.startswith("Press the") and text.endswith(gemma.CUT_OFF.strip())
+        assert len(call.down) == 1 and not call.closed
+
+
+async def test_wrong_key_is_an_outage(server) -> None:
+    async with Call(_uds(server, local_llm_api_key="wrong")) as call:
+        assert await call.turn() == gemma.UNAVAILABLE
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"llm_model": "moonshotai/kimi-k2.6"},
+        {"llm_model": "openai/gpt-5"},
+        {"local_llm_url": "https://api.openai.com/v1"},
+        {"local_llm_url": "http://8.8.8.8/v1"},
+    ],
+)
+async def test_no_outside_llm(bad, monkeypatch, caplog) -> None:
+    def refuse(*_, **__):
+        raise AssertionError("an outside LLM was made")
+
+    monkeypatch.setattr(inference, "LLM", refuse)
+    with pytest.raises(ValueError, match="2634"):
+        models.make_llm(_settings(**bad).llm_model, _settings(**bad))
+    with caplog.at_level(logging.ERROR, logger="support-agent"):
+        async with Call(_settings(**bad)) as call:
+            assert await call.turn() == gemma.UNAVAILABLE
+            assert call.down == ["not_configured"]
+
+
+def test_default_is_gemma(monkeypatch) -> None:
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    assert _settings().llm_model == "local:gemma"
