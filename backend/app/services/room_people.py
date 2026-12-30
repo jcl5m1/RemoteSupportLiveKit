@@ -23,6 +23,20 @@ async def identities(lkapi: api.LiveKitAPI, room_name: str) -> list[str]:
     return [p.identity for p in people.participants]
 
 
+async def set_right_to_speak(
+    lkapi: api.LiveKitAPI, room_name: str, identity: str, allowed: bool
+) -> None:
+    await lkapi.room.update_participant(
+        api.UpdateParticipantRequest(
+            room=room_name,
+            identity=identity,
+            permission=api.ParticipantPermission(
+                can_subscribe=True, can_publish=allowed, can_publish_data=allowed
+            ),
+        )
+    )
+
+
 def has_agent(people: list[str]) -> bool:
     return any(map(is_agent_identity, people))
 

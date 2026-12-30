@@ -237,6 +237,15 @@ Side effects, in order: update `sessions.ai_enabled` → insert `agent_events` r
 metadata update fails the DB write is **not** rolled back; the agent reconciles
 from `GET /v1/sessions/{id}` on its next heartbeat (30 s).
 
+### `POST /v1/sessions/{id}/agent/heartbeat`
+
+Auth: service. Body `{"identity": "agent-AJ_x"}`. The agent calls it every second
+while a supporter without sign-in is in the call. Answer:
+`{"active": true, "silenced": false}`. `active` is false if a newer agent is in the
+call. `silenced`: the backend took the right to speak from the supporter since the
+last heartbeat, and this agent can give it back
+([05 § the caller hears who joins](05-agent-design.md)).
+
 ### `POST /v1/sessions/{id}/agent/mode`
 
 Auth: service (agent worker reporting) or support user (forcing a mode).

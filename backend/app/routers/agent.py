@@ -16,9 +16,11 @@ from ..deps import (
     SupportTokenPayload,
     _get_verifier,
     is_service_key,
+    require_service_key,
     require_support_user,
 )
 from ..models import AgentEvent, Session
+from ..services import agent_watch
 from ..services.dispatch import update_room_metadata
 from ..services.rate_limit import check_rate_limit
 
@@ -114,6 +116,19 @@ async def set_ai_enabled(
             metadata_version=session.metadata_version,
             applied_at=applied_at,
         )
+
+
+@router.post("/{session_id}/agent/heartbeat", response_model=schemas.AgentHeartbeatResponse)
+async def agent_heartbeat(
+    session_id: uuid.UUID,
+    body: schemas.AgentHeartbeatRequest,
+    request: Request,
+    _service: None = Depends(require_service_key),
+):
+    """The agent of a call works. It calls this every second while a supporter
+    without sign-in is in the call (services/agent_watch.py)."""
+    active, silenced = await agent_watch.beat(request.app.state.lkapi, session_id, body.identity)
+    return schemas.AgentHeartbeatResponse(active=active, silenced=silenced)
 
 
 @router.post("/{session_id}/agent/mode")

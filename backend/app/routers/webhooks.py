@@ -34,7 +34,7 @@ from ..models import (
     SessionParticipant,
     SessionState,
 )
-from ..services import dispatch, egress, failures, room_people, transcripts
+from ..services import agent_watch, dispatch, egress, failures, room_people, transcripts
 from ..services.livekit_tokens import UNVERIFIED_SUPPORT_PREFIX, is_agent_identity
 
 router = APIRouter(prefix="/v1/webhooks", tags=["webhooks"])
@@ -189,15 +189,7 @@ async def _silence_without_agent(
     try:
         if room_people.has_agent(await room_people.identities(lkapi, room_name)):
             return
-        await lkapi.room.update_participant(
-            api.UpdateParticipantRequest(
-                room=room_name,
-                identity=identity,
-                permission=api.ParticipantPermission(
-                    can_subscribe=True, can_publish=False, can_publish_data=False
-                ),
-            )
-        )
+        await room_people.set_right_to_speak(lkapi, room_name, identity, False)
     except Exception as exc:  # noqa: BLE001 -- the person or the room can be gone
         logger.warning("could not silence the supporter: %s", exc)
 
@@ -382,6 +374,10 @@ async def _handle_participant_left(request: Request, event) -> None:
         role = _role_for_identity(session, identity)
         if role is None:
             return
+        if role is ParticipantRole.AGENT and (session.support_identity or "").startswith(
+            UNVERIFIED_SUPPORT_PREFIX
+        ):
+            await agent_watch.agent_left(request.app.state.lkapi, session, identity)
 
         result = await db.execute(
             select(SessionParticipant).where(

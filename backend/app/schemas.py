@@ -260,6 +260,15 @@ class AgentToggleResponse(BaseModel):
     applied_at: datetime
 
 
+class AgentHeartbeatRequest(BaseModel):
+    identity: str = Field(max_length=128)
+
+
+class AgentHeartbeatResponse(BaseModel):
+    active: bool  # false: another agent is in the call now
+    silenced: bool  # the supporter lost the right to speak since the last heartbeat
+
+
 class AgentModeRequest(BaseModel):
     mode: AgentMode
 

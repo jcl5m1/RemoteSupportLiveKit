@@ -161,6 +161,7 @@ class _Room(rtc.EventEmitter):
     def __init__(self, *people) -> None:
         super().__init__()
         self.remote_participants = {p.identity: p for p in (CALLER, *people)}
+        self.local_participant = SimpleNamespace(identity="agent-AJ_1")
 
     def join(self, person) -> None:
         self.remote_participants[person.identity] = person
@@ -256,8 +257,12 @@ class _Call:
         self.said: list[str] = []
         self.voice = _Voice(voice) if voice else None
 
+        self.beat_status, self.beat_answer = 200, {"active": True, "silenced": False}
+
         def backend(request: httpx.Request) -> httpx.Response:
             self.requests.append(request)
+            if request.url.path.endswith("/heartbeat"):
+                return httpx.Response(self.beat_status, json=self.beat_answer)
             return httpx.Response(end_status)
 
         self.room = _Room(*people)
@@ -594,7 +599,7 @@ async def test_the_caller_ends_the_call_by_voice(ai_enabled):
 
 @pytest.mark.parametrize(
     ("answer", "ends"),
-    [("Yes.", True), ("End call.", True), ("Hang up.", True), ("No.", False), ("What?", False),
+    [("Yes.", True), ("End call.", True), ("Hang up.", True), ("No.", False),
      ("Hang up? No.", False), ("End the call? No, thanks.", False), ("No! Hang up!", True),
      ("No, don't hang up.", False), ("Please don't end the call", False), ("Don't.", False)],
 )
@@ -608,6 +613,79 @@ async def test_an_unclear_request_needs_an_answer(answer, ends):
         if not ends:
             await call.hear("Yes.")  # the question is over
             assert call.requests == []
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["Yes, yes.", "Yes yes yes", "Yes, I don't know him.", "Yes, I do not know them.",
+     "Yes, no idea who that is.", "Yeah, please.", "Yes, thank you.", "Yes, right now",
+     "Yes, I want to.", "Yes, hang up, I don't know him.", "Yes, don't let him talk.",
+     "Yes, of course", "Uh, yes", "Um, well, yeah.", "I said yes", "Yes, end it, I don't trust him",
+     "Yes, not a friend", "Yep.", "Yes! Hang up!", "Absolutely.", "Please do.", "Of course.",
+     # The phone hears the question too.
+     "Say yes. Yes.", "Do you want to end the call? Say yes. Yes, I don't know him."],
+)
+async def test_each_answer_that_starts_with_yes_ends_the_call(answer):
+    async with _Call(UNVERIFIED) as call:
+        await call.settle()
+        await call.hear("Disconnect.")
+        await call.hear(answer)
+        assert len(call.requests) == 1 and call.said[-1] == "Ending the call."
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["What?", "Who is that?", "I don't know him.", "No idea who that is.", "Yes, don't hang up",
+     "Yes, I don't want to hang up", "Yes... no.", "Yes, no, wait.", "Yesterday he called me."],
+)
+async def test_an_unclear_answer_gets_the_question_again(answer):
+    async with _Call(UNVERIFIED) as call:
+        await call.settle()
+        await call.hear("Disconnect.")
+        await call.hear(answer)
+        assert call.requests == [] and call.said[-2:] == [CONFIRM_TEXT] * 2
+        await call.hear("Yes.")
+        assert len(call.requests) == 1
+
+
+async def test_the_question_does_not_repeat_without_end():
+    """The caller talks to the supporter and does not answer."""
+    async with _Call() as call:
+        await call.hear("Disconnect.")
+        for _ in range(join_notice.MAX_QUESTIONS + 2):
+            await call.hear("The lamp is red.")
+        assert call.said == [CONFIRM_TEXT] * join_notice.MAX_QUESTIONS + ["The call goes on."]
+        await call.hear("Hang up.")
+        assert len(call.requests) == 1
+
+
+@pytest.mark.parametrize("echo", [CONFIRM_TEXT, "Do you want to end the call?", "Say yes."])
+async def test_the_agent_does_not_answer_its_own_question(echo):
+    async with _Call(UNVERIFIED) as call:
+        await call.settle()
+        await call.hear("Disconnect.")
+        said = list(call.said)
+        await call.hear(echo)
+        assert call.said == said and call.requests == []
+        await call.hear("Yes.")
+        assert len(call.requests) == 1
+
+
+async def test_a_no_during_the_question_closes_it():
+    async with _Call() as call:
+        call.speaker.hold = True
+        call.session.emit(
+            "user_input_transcribed", SimpleNamespace(is_final=True, transcript="Disconnect.")
+        )
+        while not call.said:
+            await asyncio.sleep(0.01)
+        call.session.emit(
+            "user_input_transcribed", SimpleNamespace(is_final=True, transcript="No.")
+        )
+        call.speaker.release()
+        await call.settle()
+        await call.hear("Yes, the lamp is on.")
+        assert call.requests == []
 
 
 async def test_a_coat_does_not_answer_the_question():
@@ -735,3 +813,80 @@ async def test_unverified_supporter_cannot_switch_the_ai_off():
         ))
     await asyncio.sleep(0)
     assert applied == [False]
+
+
+# --- the agent tells the backend that it is there ------------------------
+
+
+async def test_the_agent_beats_only_with_an_unverified_supporter():
+    async with _Call(_person("support-abc", "Ann", "true")) as call:
+        await call.settle()
+        await call.notice.beat()
+        assert call.requests == []
+        await call.join()
+        await call.notice.beat()
+        (request,) = call.requests
+        assert request.url.path == "/v1/sessions/s1/agent/heartbeat"
+        assert json.loads(request.content) == {"identity": "agent-AJ_1"}
+
+
+@pytest.mark.parametrize("backend", ["silenced", "was away"])
+async def test_the_same_agent_gives_the_right_back(backend):
+    """Only the connection to the backend was away: no second notice."""
+    async with _Call() as call:
+        await call.join()
+        said, rights = list(call.said), list(call.rights)
+        await call.notice.beat()
+        assert call.rights == rights  # nothing to do
+        if backend == "silenced":
+            call.beat_answer = {"active": True, "silenced": True}
+        else:
+            call.beat_status = 503
+            await call.notice.beat()
+            assert call.rights == rights
+            call.beat_status = 200
+        await call.notice.beat()
+        assert call.rights == [*rights, ("support-guest-1", True)] and call.said == said
+
+
+async def test_no_right_without_a_complete_notice():
+    async with _Call() as call:
+        call.speaker.hold = True
+        call.beat_answer = {"active": True, "silenced": True}
+        call.room.join(UNVERIFIED)
+        while not call.said:
+            await asyncio.sleep(0.01)
+        await call.notice.beat()
+        assert call.permitted == []
+        call.speaker.release()
+        await call.settle()
+        assert len(call.permitted) == 1
+        # The caller is away: the notice starts again when they are back.
+        call.room.leave(CALLER)
+        await call.notice.beat()
+        assert len(call.permitted) == 1
+
+
+async def test_a_replaced_agent_gives_no_right():
+    """An agent that hung comes back while the next one is in the call."""
+    async with _Call() as call:
+        await call.join()
+        call.beat_answer = {"active": False, "silenced": True}
+        await call.notice.beat()
+        assert len(call.permitted) == 1
+
+
+async def test_the_audio_stays_on_while_another_text_waits():
+    async with _Call(ai_enabled=False) as call:
+        call.speaker.hold = True
+        first = asyncio.create_task(call.notice._say("One."))
+        while not call.said:
+            await asyncio.sleep(0.01)
+        second = asyncio.create_task(call.notice._say("Two."))
+        await asyncio.sleep(0.05)
+        first.cancel()
+        await asyncio.gather(first, return_exceptions=True)
+        assert call.session.output.audio_enabled
+        call.speaker.release()
+        await asyncio.wait_for(second, 10)
+        assert not call.session.output.audio_enabled

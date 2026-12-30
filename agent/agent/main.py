@@ -336,6 +336,8 @@ async def _run_session(
         on_error=lambda exc: reporter.error("join_notice", exc),
     )
     agent.join_notice.attach()
+    agent.join_notice.start_heartbeat()
+    ctx.add_shutdown_callback(agent.join_notice.stop_heartbeat)
     await control.start_heartbeat()
 
     # In SOLO mode the instructions tell the agent to greet; because the input
