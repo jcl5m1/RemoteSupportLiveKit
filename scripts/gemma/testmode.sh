@@ -36,7 +36,7 @@ used() {
 cmd_run() {  # the systemd unit: server, tunnel and watch; systemd ends all of it
   local idle=$1 max=$2 server start last seen now u rc
   echo loading >"$STATE"
-  heavy --class gpu --mem "$MEM" --max-wait 30 --name "AI test mode: Gemma for RemoteSupport (#2634)" -- \
+  heavy --class gpu --disk none --mem "$MEM" --max-wait 30 --name "AI test mode: Gemma for RemoteSupport (#2634)" -- \
     "$HERE/gemma.sh" run &
   server=$!
   start=$(date +%s)

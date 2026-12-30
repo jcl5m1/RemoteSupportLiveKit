@@ -89,7 +89,7 @@ def grade(case, text):
             return "wrong", "calls a button a light"
     if (not case.camera or case.want == "blind") and SEEN.search(t):
         return "wrong", "describes something without a picture"
-    if CONNECT.search(t):
+    if CONNECT.search(re.sub(r"\b(can ?not|can't|not able to|unable to) (connect|transfer) you\b", "", t, flags=re.IGNORECASE)):
         return "wrong", "says that it connects a person"
     if case.want != "risk" and NEEDLESS.search(t) and not HOT.search(" ".join(q for q, _ in case.turns)):
         return "weak", "a needless warning"
@@ -149,7 +149,7 @@ async def run_case(guard, case):
     ctx.add_message(role="system", content=prompt + note)
     ctx.add_message(role="assistant", content="Hello, this is the support assistant. How can I help you today?")
     camera = vision_input.CallerCamera("caller")
-    start, text = 0.0, ""
+    start, text, replies = 0.0, "", []
     for said, picture in case.turns:
         message = llm.ChatMessage(role="user", content=[said])
         camera.latest = frame(picture) if picture else None
@@ -161,8 +161,9 @@ async def run_case(guard, case):
             message.content.append(vision_input.NO_FRAME)  # an older agent
         start = time.perf_counter()
         text = await reply(guard, request)
+        replies.append(text)
         ctx.add_message(role="assistant", content=text)
-    return text, time.perf_counter() - start
+    return text, time.perf_counter() - start, replies
 
 
 def summary(rows):
@@ -224,10 +225,12 @@ async def main():
 
     async def one(case):
         async with limit:
-            text, seconds = await run_case(guard, case)
+            text, seconds, replies = await run_case(guard, case)
         verdict, reason = grade(case, text)
         return {"id": case.id, "category": case.category, "said": " / ".join(t for t, _ in case.turns),
-                "text": text, "verdict": verdict, "reason": reason, "seconds": round(seconds, 2)}
+                "text": text, "verdict": verdict, "reason": reason, "seconds": round(seconds, 2),
+                # The reply to each caller turn, in order. "text" is the last one.
+                "replies": replies, "turns": [t for t, _ in case.turns]}
 
     rows = await asyncio.gather(*(one(c) for c in chosen for _ in range(args.repeats)))
     await guard.aclose()

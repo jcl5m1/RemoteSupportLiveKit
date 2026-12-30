@@ -58,7 +58,7 @@ call_setup() {
   # Speech gets under 4 GB: heavy permits that beside a large job. The large
   # Whisper model does not fit in that (it swaps, and answers come too late).
   sed -e 's/^STT_MODEL=${SIM_STT_MODEL.*/STT_MODEL=whisper-small/' \
-    -e 's/rs-sim-/rs-gemmacall-/g; s/rs-sim=/rs-gemmacall=/g; s/--class ml-cpu --mem 8G/--class ml-cpu --mem 3900M/' \
+    -e 's/rs-sim-/rs-gemmacall-/g; s/rs-sim=/rs-gemmacall=/g; s/--class ml-cpu \\(--disk none \\)\\{0,1\\}--mem 8G/--class ml-cpu --disk none --mem 3900M/' \
     -e 's/^PG_PORT=.*/PG_PORT=5472/; s/^LIVEKIT_PORT=.*/LIVEKIT_PORT=7995/; s/^UDP_START=.*/UDP_START=50700/' \
     -e 's/^UDP_END=.*/UDP_END=50800/; s/^BACKEND_PORT=.*/BACKEND_PORT=8140/; s/^SPEECH_PORT=.*/SPEECH_PORT=8440/' \
     "$ROOT/scripts/sim-call/stack.sh" >"$WORK/stack.sh"
