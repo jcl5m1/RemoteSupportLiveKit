@@ -45,8 +45,9 @@ sentence with two messages:
 | The request and other words | The alert goes out at once, without a word. The LLM answers the caller. Then comes the fixed text, when nobody speaks. After 60 s without such a moment, it does not come |
 | Possibly a request: "support for my phone" | The LLM answers. Then: "Do you want me to alert a support person?" |
 
-A clear request for a person also ends the question "Do you want to end the call?". Only
-a clear "Hang up" wins over it.
+"Cut the call and get me a person" is a request for a person. Only a clear "Hang up"
+wins over it. While the question "Do you want to end the call?" is open, the agent does
+not ask about the alert: a "yes" must have one meaning.
 
 There is no list of emergency words, because such a list always has gaps. The texts are
 short (at most 18 words), and the caller can interrupt them. A new text replaces an old
@@ -97,18 +98,60 @@ Nobody can know if the person saw the alert. So the agent says "I sent an alert"
 - **Push addresses come from clients:** the server sends only to the known push
   services, with no redirect. The address is a secret and never goes to a log.
 
-## Setup
+## Release
 
-Make one key for the server. A new key makes all subscriptions invalid; each
-supporter must then open the page again.
+Do the steps in this order, with no active call. All commands for the VM run in the
+folder of `docker-compose.prod.yml`.
+
+**0. Before:** the backend that is live must have the check for a newer database
+(`database_is_newer` in `backend/alembic/env.py`). Then a rollback needs no downgrade.
+
+**1. The key for web push**, one time, on the VM, before the deploy. It goes into
+`backend.env`, and nobody sees it. If a key is there already, the command changes nothing.
 
 ```bash
-python3 -c "import secrets,base64; n=secrets.randbelow(2**255)+1; print(base64.urlsafe_b64encode(n.to_bytes(32,'big')).decode().rstrip('='))"
+sudo grep -q '^WEB_PUSH_PRIVATE_KEY=.' backend.env ||
+  python3 -c "import secrets,base64; n=secrets.randbelow(2**255)+1; print('WEB_PUSH_PRIVATE_KEY='+base64.urlsafe_b64encode(n.to_bytes(32,'big')).decode().rstrip('='))" |
+  sudo tee -a backend.env >/dev/null
 ```
 
-Put it in `WEB_PUSH_PRIVATE_KEY` of the backend. Without it, only the open page rings.
-Deploy the backend before the agent: an older backend does not know the request, and
-the caller then hears "I do not know if the alert went out". This is the other order
-than for #2716, and it is safe because both parts of #2716 are live already. Roll back
-the agent first, then the backend. To a version before #2716, use the order of the
-[runbook](runbooks/agent-worker-down.md) for that step.
+Never print the key or put it in a message. A new key makes all subscriptions invalid:
+each supporter must open the page again. Without a key, only the open page rings.
+`FIREBASE_WEB_API_KEY` must be in the same file (#2631).
+
+**2. Backend, then agent, then the app.** This is not the usual order: the agent and the
+app use the new request of the backend. An agent from before this release works with the
+new backend.
+
+```bash
+scripts/deploy-backend-gcp.sh backend   # also starts the Android release of this commit
+scripts/deploy-backend-gcp.sh agent
+```
+
+**3. Check.** Expected: `True`, the revision `20261230_0011_support_requests`, then
+`200` and `401`.
+
+```bash
+# on the VM
+C="sudo docker compose -f docker-compose.prod.yml"
+$C exec -T backend python -c "from app.services import web_push; print(web_push.public_key() is not None)"
+$C exec -T postgres psql -U rs -d remote_support -Atc "select version_num from alembic_version"
+# from any machine
+U=https://remotesupport.lgitech.net/livekit
+curl -s -o /dev/null -w '%{http_code}\n' $U/support-web/waiting/
+curl -s -o /dev/null -w '%{http_code}\n' $U/v1/support/waiting
+# the Android release: the newest build must name the deployed commit
+gh run list --workflow android-build.yml --limit 1
+gh release view --json tagName,body
+```
+
+Then a supporter opens the page, switches "On duty" on, and uses "Send a test alert to
+me" with the page closed.
+
+**Rollback:** the agent first, then the backend, with the commands of the
+[runbook](runbooks/agent-worker-down.md). The agent of the version before works with
+both backends, if it is from #2716 or later. With the check of step 0, the database stays
+as it is, and the duty and the browsers of the supporters stay too. Without it, do the
+downgrade in the runbook with `OLD=20261230_0010_join_guard`. An app that has the button
+then shows "It is not known if the alert went out". To take the app back, run
+`gh workflow run android-build.yml -f commit=<old commit> -f release=true`.

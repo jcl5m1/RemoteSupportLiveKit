@@ -47,6 +47,11 @@ agent works: the supporter is silent".
 |---|---|---|
 | Deploy | agent | backend |
 | Rollback | backend | agent |
+| Deploy of #2666 (alert for a waiting caller) | key, then backend | agent |
+| Rollback of #2666 | agent | backend |
+
+For #2666, see [15](../15-waiting-callers.md#release). That order is safe only because
+the agent before it already sends the heartbeat of #2716.
 
 **Never roll back only the agent.** An agent from before #2716 sends no heartbeat, so
 the backend keeps each supporter without sign-in silent. A rollback of only the backend

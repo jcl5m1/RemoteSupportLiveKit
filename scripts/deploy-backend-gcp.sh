@@ -17,6 +17,10 @@
 #          recreating only the `agent` container; no env changes.
 # Order: deploy the agent first, then the backend. Roll back the backend first, then
 #   the agent, never only the agent (docs/runbooks/agent-worker-down.md).
+#   Exception: the release with the alert for a waiting caller (#2666). First the key,
+#   then the backend, then the agent; roll back the agent first (docs/15-waiting-callers.md).
+# An older image starts with a newer database only if it has the check in
+#   backend/alembic/env.py. If not, undo the migration first (same runbook).
 # Requires: plain SSH access to the VM (no gcloud sign-in). The VM uses OS Login;
 #   the OS Login key ~/.ssh/google_compute_engine does not expire, and the user
 #   needs passwordless sudo on the VM. The IP is the reserved static address
