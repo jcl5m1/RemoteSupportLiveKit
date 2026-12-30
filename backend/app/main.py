@@ -209,6 +209,7 @@ def create_app() -> FastAPI:
     app.include_router(failures.router)
     app.include_router(failures.admin_router)
     app.include_router(feedback.router)
+    app.include_router(feedback.admin_router)
     app.include_router(webhooks.router)
     app.include_router(calls.router)
 

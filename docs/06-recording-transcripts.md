@@ -291,7 +291,8 @@ Rules:
 
 Code: `backend/app/services/failures.py`, `backend/app/routers/failures.py`,
 `agent/agent/failures.py`, `backend/app/static/support-web/failures/`. The
-spoken feedback of the caller (#2617) gets its own section on the same page.
+same page lists the spoken feedback of callers (#2617), also for sessions
+without a failure.
 
 The page uses Google sign-in in the browser. This needs `FIREBASE_WEB_API_KEY`
 on the server, and the host name in the Firebase console under Authentication >

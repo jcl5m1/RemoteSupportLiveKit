@@ -1,21 +1,27 @@
-"""Spoken feedback of callers (#2617). The agent worker writes it."""
+"""Spoken feedback of callers (#2617): the agent worker writes, admins read.
+
+One session with its feedback: GET /v1/admin/failures/{session_id}. The admin
+page is static/support-web/failures/index.html.
+"""
 
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import schemas
 from ..db import AsyncSessionLocal
-from ..deps import require_service_key
+from ..deps import SupportTokenPayload, require_admin, require_service_key
 from ..models import ConsentEvent, Session, SessionFeedback, SessionState
 
 router = APIRouter(prefix="/v1/sessions", tags=["feedback"])
+admin_router = APIRouter(prefix="/v1/admin/feedback", tags=["feedback"])
 
 # Consent texts that name development and training. Text v1.0 does not (#2619).
 TRAINING_CONSENT_VERSIONS = frozenset({"v2.0"})
@@ -95,3 +101,41 @@ async def delete_feedback(
             )
         )
         await db.commit()
+
+
+@admin_router.get("", response_model=schemas.FeedbackPage)
+async def list_feedback(
+    _admin: Annotated[SupportTokenPayload, Depends(require_admin)],
+    days: Annotated[int, Query(ge=1, le=365)] = 30,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    before: datetime | None = None,
+) -> schemas.FeedbackPage:
+    """All comments, newest first. ``before`` is ``next_before`` of the previous
+    page."""
+    query = (
+        select(SessionFeedback, Session.app_version, Session.app_platform)
+        .join(Session, Session.id == SessionFeedback.session_id)
+        .where(SessionFeedback.occurred_at >= datetime.now(UTC) - timedelta(days=days))
+        .order_by(SessionFeedback.occurred_at.desc(), SessionFeedback.id.desc())
+        .limit(limit + 1)
+    )
+    if before is not None:
+        before = before if before.tzinfo else before.replace(tzinfo=UTC)
+        query = query.where(SessionFeedback.occurred_at < before)
+    async with AsyncSessionLocal() as db:
+        rows = (await db.execute(query)).all()
+    return schemas.FeedbackPage(
+        feedback=[
+            schemas.FeedbackListItem(
+                session_id=f.session_id,
+                occurred_at=f.occurred_at,
+                comment=f.comment,
+                status=f.status,
+                app_version=version,
+                app_platform=platform,
+                training_allowed=f.training_allowed,
+            )
+            for f, version, platform in rows[:limit]
+        ],
+        next_before=rows[limit - 1][0].occurred_at if len(rows) > limit else None,
+    )

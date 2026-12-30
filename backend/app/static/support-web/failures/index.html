@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Failed sessions — Remote Support</title>
+  <title>Failed sessions and feedback — Remote Support</title>
   <style>
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
@@ -34,7 +34,7 @@
 </head>
 <body>
   <header>
-    <h1>Failed sessions</h1>
+    <h1>Failed sessions and feedback</h1>
     <span id="who"></span>
     <button id="signIn" class="primary" hidden>Sign in with Google</button>
   </header>
@@ -42,6 +42,7 @@
     <div id="message" role="status"></div>
 
     <section id="listView" hidden>
+      <h2>Failed sessions</h2>
       <div class="filters">
         <label>Failure <select id="typeFilter"><option value="">All</option></select></label>
         <label>Period
@@ -59,11 +60,22 @@
       </div>
       <p id="empty" class="muted" hidden>No failed sessions in this period.</p>
       <button id="more" hidden>Show more</button>
+
+      <h2>Feedback from callers</h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Time</th><th>Comment</th><th>App version</th><th>Session</th><th></th></tr></thead>
+          <tbody id="feedbackRows"></tbody>
+        </table>
+      </div>
+      <p id="feedbackEmpty" class="muted" hidden>No feedback in this period.</p>
+      <button id="feedbackMore" hidden>Show more feedback</button>
     </section>
 
     <section id="detailView" hidden>
       <button id="back">Back to the list</button>
       <p id="summary"></p>
+      <div id="failuresSection">
       <h2>Failures</h2>
       <div class="scroll">
         <table>
@@ -71,9 +83,16 @@
           <tbody id="failures"></tbody>
         </table>
       </div>
-      <!-- #2617: the caller's spoken feedback goes here, as its own section with
-           the same "Play" control. Fill it from the detail response in
-           failures.js showDetail(). -->
+      </div>
+      <div id="feedbackSection">
+      <h2>Feedback from the caller</h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Time in call</th><th>Comment</th><th>Before the feedback</th><th>Training</th><th></th></tr></thead>
+          <tbody id="feedback"></tbody>
+        </table>
+      </div>
+      </div>
       <h2>Recording</h2>
       <div class="filters"><label>File <select id="recordingSelect"></select></label>
         <label id="aiVoiceLabel" hidden><input type="checkbox" id="aiVoiceOn" checked> Play the AI voice too</label></div>

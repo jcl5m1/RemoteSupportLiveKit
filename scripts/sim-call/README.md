@@ -220,6 +220,23 @@ scripts/sim-call/run.sh --mode external --agent-io voice --echo --no-gpu-hold --
 
 `--echo` starts `echo_participant.py --run-env <folder>/run.env`. The stand-in waits for `run.env` and joins with its token. If the token cannot publish, it answers each chat message with the main colour of the newest camera frame, and it checks that a microphone track is refused. If the token can publish, it answers each caller turn with a 1.5 s tone (microphone) and a chat reply. It tries a camera track and an attribute change, and prints that the server refuses them. It uses no model. Use a test folder for `--run-env-dir`: the real external agent can watch `~/rs-sim/arnab-run`.
 
+### Spoken feedback (`feedback_call.py`, #2617)
+
+`feedback_call.py` makes calls with several voice turns and checks the feedback
+dialog. It needs the local stack without a GPU: the dialog uses no LLM, and
+`--stub-llm` gives fixed answers for the other turns.
+
+```bash
+$PY scripts/sim-call/feedback_call.py --stub-llm 18499 &
+printf 'SIM_LLM_BASE_URL=http://127.0.0.1:18499/v1\nSIM_LLM_MODEL=stub\nSIM_LLM_VISION=false\n' > ~/stub-llm.env
+chmod 600 ~/stub-llm.env
+SIM_LLM_ENV=~/stub-llm.env scripts/sim-call/stack.sh up
+$PY scripts/sim-call/feedback_call.py                  # all cases; --case NAME for one
+```
+
+Each case prints `ok` or `FAIL`. The result folder has the transcript, the stored
+row and the agent audio.
+
 ## Results
 
 The default result folder is `~/rs-sim/results/<YYMMDD_HHMMSS>/`. Folders have mode 700. Files have mode 600.

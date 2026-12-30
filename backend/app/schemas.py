@@ -336,7 +336,9 @@ class FailedSession(BaseModel):
     duration_ms: int | None = None
     failure_count: int
     counts: dict[str, int]
-    last_failure_at: datetime
+    last_failure_at: datetime | None = None  # None: only feedback (#2617)
+    app_version: str | None = None
+    app_platform: str | None = None
 
 
 class FailedSessionPage(BaseModel):
@@ -402,9 +404,25 @@ class FailureUtterance(BaseModel):
     text: str
 
 
+class FeedbackOut(BaseModel):
+    """What a caller said after the word "feedback" (#2617)."""
+
+    comment: str
+    status: str
+    occurred_at: datetime
+    last_question: str | None = None
+    last_answer: str | None = None
+    consent_text_version: str | None = None
+    training_allowed: bool
+    session_offset_ms: int
+    recording_id: int | None = None
+    recording_offset_ms: int | None = None
+
+
 class FailedSessionDetail(BaseModel):
     session: FailedSession
     failures: list[FailureOut]
+    feedback: list[FeedbackOut]
     recordings: list[FailureRecording]
     transcript: list[FailureUtterance]
 
@@ -427,3 +445,18 @@ class FeedbackIn(BaseModel):
 class FeedbackSaved(BaseModel):
     client_feedback_id: str
     training_allowed: bool
+
+
+class FeedbackListItem(BaseModel):
+    session_id: uuid.UUID
+    occurred_at: datetime
+    comment: str
+    status: str
+    app_version: str | None = None
+    app_platform: str | None = None
+    training_allowed: bool
+
+
+class FeedbackPage(BaseModel):
+    feedback: list[FeedbackListItem]
+    next_before: datetime | None = None

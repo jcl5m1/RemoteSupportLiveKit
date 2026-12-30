@@ -238,6 +238,29 @@ Note the identity check on the data path. The fast path bypasses the backend's
 authorization, so the agent must re-authorize locally: only a `support-` identity
 can toggle the AI. Without this, a malicious caller client could mute the agent.
 
+## Spoken feedback
+
+The caller says "feedback" in a support session and leaves a comment (#2617,
+`agent/agent/feedback.py`). Open calls have no agent, so they do not have it.
+
+- `match_feedback` checks each final caller turn with fixed rules. No LLM call
+  decides, and all prompts are fixed texts. Support speech never reaches it.
+- Certain ("Feedback.", "I want to leave feedback"): the agent asks for the
+  comment. The comment ends after `FEEDBACK_SILENCE_SECONDS` (4) of silence.
+- Certain with a comment ("Feedback, the answer was too slow"): the agent saves
+  it and asks "Anything else?" one time.
+- Not certain ("How do I give feedback?"): the agent asks "Do you want to leave
+  feedback?". After a "no", the AI answers the first question. With a supporter
+  in the call or with the AI off, the agent does not ask.
+- The word in a normal sentence ("I got no feedback from the shop") does nothing.
+- "Cancel" stops it. After a save, "cancel" deletes the row.
+- The agent says "saved" only after the backend confirmed it. If the save fails,
+  the agent says so and tries again until the job ends.
+- If the caller leaves in the comment, the words are saved as `partial`.
+- With the AI off, the agent turns its audio on only for the fixed prompts.
+- `StopResponse` keeps the turns of the dialog away from the LLM context.
+  livekit-agents can still start an early LLM call for such a turn and drop it.
+
 ## Transcript sink
 
 A single buffered writer owns all three sources:

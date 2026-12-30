@@ -36,6 +36,9 @@ How to use the RemoteSupportLiveKit system as a caller or support operator.
   joins, the agent goes silent by default unless support turns it back on.
 - A "REC" indicator appears when the call is being recorded.
 - Live captions appear at the bottom of the screen.
+- Say "feedback" to leave feedback by voice. The assistant asks for your comment
+  and says when it is saved. You can also say it in one sentence: "Feedback, the
+  answer was too slow." Say "cancel" to stop.
 
 ### Ending the call
 

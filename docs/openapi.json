@@ -1137,7 +1137,7 @@
           "failures"
         ],
         "summary": "Failed Session",
-        "description": "One session: failures, recordings with signed URLs, and the transcript.",
+        "description": "One session with failures or feedback: both, the recordings with signed\nURLs, and the transcript.",
         "operationId": "failed_session_v1_admin_failures__session_id__get",
         "security": [
           {
@@ -1163,6 +1163,227 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/FailedSessionDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sessions/{session_id}/feedback/{client_feedback_id}": {
+      "put": {
+        "tags": [
+          "feedback"
+        ],
+        "summary": "Save Feedback",
+        "description": "Create or replace one feedback. Auth: service. Idempotent.",
+        "operationId": "save_feedback_v1_sessions__session_id__feedback__client_feedback_id__put",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "client_feedback_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-Za-z-]{8,64}$",
+              "title": "Client Feedback Id"
+            }
+          },
+          {
+            "name": "x-service-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Service-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeedbackIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedbackSaved"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "feedback"
+        ],
+        "summary": "Delete Feedback",
+        "description": "The caller took the feedback back in the call. Auth: service. Idempotent.",
+        "operationId": "delete_feedback_v1_sessions__session_id__feedback__client_feedback_id__delete",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "client_feedback_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-Za-z-]{8,64}$",
+              "title": "Client Feedback Id"
+            }
+          },
+          {
+            "name": "x-service-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Service-Key"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/feedback": {
+      "get": {
+        "tags": [
+          "feedback"
+        ],
+        "summary": "List Feedback",
+        "description": "All comments, newest first. ``before`` is ``next_before`` of the previous\npage.",
+        "operationId": "list_feedback_v1_admin_feedback_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 365,
+              "minimum": 1,
+              "default": 30,
+              "title": "Days"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedbackPage"
                 }
               }
             }
@@ -2586,6 +2807,30 @@
             "type": "string",
             "title": "Locale",
             "default": "en-US"
+          },
+          "app_version": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Version"
+          },
+          "app_platform": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Platform"
           }
         },
         "type": "object",
@@ -2722,9 +2967,38 @@
             "title": "Counts"
           },
           "last_failure_at": {
-            "type": "string",
-            "format": "date-time",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Last Failure At"
+          },
+          "app_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Version"
+          },
+          "app_platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Platform"
           }
         },
         "type": "object",
@@ -2733,8 +3007,7 @@
           "session_type",
           "created_at",
           "failure_count",
-          "counts",
-          "last_failure_at"
+          "counts"
         ],
         "title": "FailedSession"
       },
@@ -2749,6 +3022,13 @@
             },
             "type": "array",
             "title": "Failures"
+          },
+          "feedback": {
+            "items": {
+              "$ref": "#/components/schemas/FeedbackOut"
+            },
+            "type": "array",
+            "title": "Feedback"
           },
           "recordings": {
             "items": {
@@ -2769,6 +3049,7 @@
         "required": [
           "session",
           "failures",
+          "feedback",
           "recordings",
           "transcript"
         ],
@@ -3045,6 +3326,290 @@
           "text"
         ],
         "title": "FailureUtterance"
+      },
+      "FeedbackIn": {
+        "properties": {
+          "comment": {
+            "type": "string",
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Comment"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "partial"
+            ],
+            "title": "Status",
+            "default": "complete"
+          },
+          "start_ms": {
+            "type": "integer",
+            "title": "Start Ms"
+          },
+          "end_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Ms"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Occurred At"
+          },
+          "last_question": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Question"
+          },
+          "last_answer": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Answer"
+          },
+          "agent_mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ai_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ai Enabled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "comment",
+          "start_ms",
+          "occurred_at"
+        ],
+        "title": "FeedbackIn"
+      },
+      "FeedbackListItem": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Session Id"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Occurred At"
+          },
+          "comment": {
+            "type": "string",
+            "title": "Comment"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "app_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Version"
+          },
+          "app_platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Platform"
+          },
+          "training_allowed": {
+            "type": "boolean",
+            "title": "Training Allowed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "occurred_at",
+          "comment",
+          "status",
+          "training_allowed"
+        ],
+        "title": "FeedbackListItem"
+      },
+      "FeedbackOut": {
+        "properties": {
+          "comment": {
+            "type": "string",
+            "title": "Comment"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Occurred At"
+          },
+          "last_question": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Question"
+          },
+          "last_answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Answer"
+          },
+          "consent_text_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consent Text Version"
+          },
+          "training_allowed": {
+            "type": "boolean",
+            "title": "Training Allowed"
+          },
+          "session_offset_ms": {
+            "type": "integer",
+            "title": "Session Offset Ms"
+          },
+          "recording_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recording Id"
+          },
+          "recording_offset_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recording Offset Ms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "comment",
+          "status",
+          "occurred_at",
+          "training_allowed",
+          "session_offset_ms"
+        ],
+        "title": "FeedbackOut",
+        "description": "What a caller said after the word \"feedback\" (#2617)."
+      },
+      "FeedbackPage": {
+        "properties": {
+          "feedback": {
+            "items": {
+              "$ref": "#/components/schemas/FeedbackListItem"
+            },
+            "type": "array",
+            "title": "Feedback"
+          },
+          "next_before": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Before"
+          }
+        },
+        "type": "object",
+        "required": [
+          "feedback"
+        ],
+        "title": "FeedbackPage"
+      },
+      "FeedbackSaved": {
+        "properties": {
+          "client_feedback_id": {
+            "type": "string",
+            "title": "Client Feedback Id"
+          },
+          "training_allowed": {
+            "type": "boolean",
+            "title": "Training Allowed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "client_feedback_id",
+          "training_allowed"
+        ],
+        "title": "FeedbackSaved"
       },
       "HTTPValidationError": {
         "properties": {

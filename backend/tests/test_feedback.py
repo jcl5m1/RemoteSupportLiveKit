@@ -3,13 +3,23 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.config import get_settings
 from app.deps import require_admin
-from app.models import ConsentEvent, Session, SessionFeedback, SessionState
+from app.models import (
+    ConsentEvent,
+    ParticipantRole,
+    Recording,
+    RecordingKind,
+    RecordingState,
+    Session,
+    SessionFeedback,
+    SessionState,
+)
 
 KEY = {"X-Service-Key": get_settings().service_api_key}
 FID = "01JGAAAAAAAAAAAAAAAAAAAAAA"
@@ -145,3 +155,69 @@ async def test_session_keeps_the_app_version(client, db) -> None:
         ("261230_010203", "android"),
         (None, None),
     ]
+
+
+# --- admin -------------------------------------------------------------------
+
+
+async def test_admin_only(client) -> None:
+    assert (await client.get("/v1/admin/feedback")).status_code == 401
+    assert (await client.get("/v1/admin/feedback", headers=KEY)).status_code == 401
+
+
+async def test_admin_sees_feedback_of_a_session_without_failures(app, client, db) -> None:
+    app.dependency_overrides[require_admin] = lambda: None
+    start = datetime.now(UTC) - timedelta(minutes=5)
+    sid = await _session(
+        db, (True, "v1.0"), started_at=start, app_version="261230_010203", app_platform="android"
+    )
+    # The recording started 2 s after the session.
+    rec = Recording(
+        session_id=sid,
+        egress_id=f"EG_{uuid.uuid4().hex}",
+        kind=RecordingKind.PARTICIPANT,
+        role=ParticipantRole.CALLER,
+        state=RecordingState.COMPLETE,
+        started_at=start + timedelta(seconds=2),
+        duration_ms=60000,
+        gcs_uri="gs://ci-bucket/x.mp4",
+    )
+    db.add(rec)
+    await db.commit()
+    when = (start + timedelta(seconds=12)).isoformat()
+    await client.put(
+        f"/v1/sessions/{sid}/feedback/{FID}", json=_body(occurred_at=when), headers=KEY
+    )
+
+    detail = (await client.get(f"/v1/admin/failures/{sid}")).json()
+    assert detail["failures"] == []
+    assert detail["session"]["last_failure_at"] is None
+    assert detail["session"]["app_version"] == "261230_010203"
+    (f,) = detail["feedback"]
+    assert (f["comment"], f["training_allowed"]) == ("The answer was too slow.", False)
+    assert (f["session_offset_ms"], f["recording_id"], f["recording_offset_ms"]) == (
+        12000,
+        rec.id,
+        10000,
+    )
+
+    listed = (await client.get("/v1/admin/feedback")).json()["feedback"]
+    assert [
+        (x["app_version"], x["app_platform"]) for x in listed if x["session_id"] == str(sid)
+    ] == [("261230_010203", "android")]
+
+
+async def test_admin_list_pages(app, client, db) -> None:
+    app.dependency_overrides[require_admin] = lambda: None
+    await db.execute(text("TRUNCATE session_feedback"))
+    await db.commit()
+    sid = await _session(db, (True, "v2.0"))
+    now = datetime.now(UTC)
+    for i in range(3):
+        body = _body(comment=f"c{i}", occurred_at=(now - timedelta(minutes=i)).isoformat())
+        await client.put(f"/v1/sessions/{sid}/feedback/{FID}{i}", json=body, headers=KEY)
+    first = (await client.get("/v1/admin/feedback?limit=2")).json()
+    assert [f["comment"] for f in first["feedback"]] == ["c0", "c1"]
+    rest = await client.get("/v1/admin/feedback", params={"before": first["next_before"]})
+    assert [f["comment"] for f in rest.json()["feedback"]] == ["c2"]
+    assert rest.json()["next_before"] is None

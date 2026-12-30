@@ -30,8 +30,11 @@ Create a session. Auth: none. Rate limit: 5/min/IP, 20/hour/device.
 
 **Request**
 ```json
-{ "device_id": "opaque-stable-uuid", "display_name": "Sam", "locale": "en-US" }
+{ "device_id": "opaque-stable-uuid", "display_name": "Sam", "locale": "en-US",
+  "app_version": "261230_010203", "app_platform": "android" }
 ```
+
+`app_version` and `app_platform` are optional.
 
 **Response `201`**
 ```json
@@ -335,7 +338,27 @@ Query: `days` (1-365, default 30), `failure_type`, `limit` (max 200), `before`
 
 Auth: support user. The failures with their position in the
 session and in the best recording, the recordings with signed URLs, and the
-transcript. `404` if the session has no failures.
+transcript, and the feedback of the caller. `404` if the session has no
+failures and no feedback.
+
+## Spoken feedback
+
+### `PUT /v1/sessions/{id}/feedback/{client_feedback_id}`
+
+Auth: service key (agent worker). Body: `comment`, `status` (`complete` or
+`partial`), `start_ms`, `end_ms`, `occurred_at`, `last_question`, `last_answer`,
+`agent_mode`, `ai_enabled`. Idempotent. A second call replaces the comment, the
+status and `end_ms`. The backend adds the consent text version of the session.
+Response: `{"client_feedback_id", "training_allowed"}`. `404` for a purged session.
+
+### `DELETE /v1/sessions/{id}/feedback/{client_feedback_id}`
+
+Auth: service key. The caller took the feedback back in the call. `204`.
+
+### `GET /v1/admin/feedback`
+
+Auth: support user with `admin` claim. All comments, newest first. Query: `days`,
+`limit` and `before`, as `GET /v1/admin/failures`.
 
 ---
 
