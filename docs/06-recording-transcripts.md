@@ -191,7 +191,8 @@ recording gets lost by this:
   event. The failure log has the reason until a try works.
 - After a start without a clear answer (a timeout), the next try asks `list_egress`
   first. So a start that LiveKit accepted gives no second recording.
-- Nothing starts after the end of a call. A purge waits for the starts that run.
+- Nothing starts after the end of a call. A purge waits for the starts that run. It is
+  refused while the call is active or a recording is not saved yet (#2793).
 - A person can come back while the recording of the old connection still runs. When it
   ends, the backend starts the new one.
 - The consent is checked at the moment of the start, not at the moment of the event.
@@ -200,7 +201,9 @@ recording gets lost by this:
 - When it starts, the backend asks LiveKit who is in the rooms of the active calls,
   and starts each recording that is missing. This is also for a retry after a `429`
   that the stop ended. If LiveKit has an error, it asks again for 2.5 minutes, and then
-  writes a failure for each person without a recording.
+  writes a failure for each person without a recording. Not with `RECORDER_MODE=own`:
+  our recorder records then, and it logs its own failures.
+- A `429` is in the failure log from the first refusal. A later start that works removes it.
 - The check for missing recordings at the end of a call waits for a start that runs.
 
 ```python

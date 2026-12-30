@@ -369,7 +369,9 @@ A normal support session lists three recordings: two `participant` and one
 
 Auth: support user with `admin` claim. Purges GCS objects, transcript rows, and
 export files; writes a `data_purges` tombstone; sets state `purged`.
-Response `200` with counts.
+Response `200` with counts. `409 session_active` while the call is active: end the
+call first. `409 recording_not_saved` until the last recording has its file: try again
+in a few minutes. Nothing is deleted then.
 
 ---
 
