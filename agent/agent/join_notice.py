@@ -533,6 +533,8 @@ def _without_notice(text: str, name: str = "") -> str:
     if said := re.findall(r"[\w']+", name):
         pattern = r"\W+".join(map(re.escape, said))
         text = re.sub(rf"(\btyped is)\W+{pattern}\b", r"\1", text, flags=re.IGNORECASE)
+    # Speech-to-text often writes our "do not" as "don't".
+    text = re.sub(r"\b(if you) don['\u2019]t (know them)\b", r"\1 do not \2", text, flags=re.IGNORECASE)
     notice = _NOTICE_WORDS
     heard = list(re.finditer(r"[\w']+", text.lower().replace("\u2019", "'")))
     own = re.findall(r"[\w']+", notice.lower())
@@ -573,6 +575,8 @@ def _without_notice(text: str, name: str = "") -> str:
 _NOTICE_END_WORDS = re.compile(
     r"\bsay hang up(?: and (?:i )?(?:\w+ )?end the call)?\b|\bi \w+ end the call\b"
     r"|\byou (?:do not|don't) know them hang up\b"
+    # "This name is not- End the call.": the "not" is ours.
+    r"|\bthis name is not\b"
 )
 
 
