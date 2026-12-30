@@ -17,6 +17,7 @@
     button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     button.primary, .join, #duty[aria-checked="true"] { background: var(--accent); border-color: var(--accent); color: #202124; text-decoration: none; }
     #duty { min-width: 180px; min-height: 48px; font-weight: 500; }
+    #sound { display: block; width: 100%; min-height: 48px; margin-bottom: 16px; background: #fdd663; color: #202124; }
     #who { margin-left: auto; color: var(--muted); font-size: 13px; }
     #message { color: #f6aea9; }
     .muted, #push { color: var(--muted); }
@@ -29,10 +30,12 @@
     <h1>Waiting callers</h1>
     <span id="who"></span>
     <button id="signIn" class="primary" hidden>Sign in with Google</button>
+    <button id="signOut" hidden>Sign out</button>
   </header>
   <main>
     <p id="message" role="alert"></p>
     <section id="view" hidden>
+      <button id="sound" hidden>Sound is off. Click here to turn it on.</button>
       <button id="duty" role="switch" aria-checked="false" aria-describedby="push">On duty: off</button>
       <button id="test" hidden>Send a test alert to me</button>
       <p id="push" role="status"></p>

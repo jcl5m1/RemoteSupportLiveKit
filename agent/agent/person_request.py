@@ -186,12 +186,14 @@ class PersonRequest:
         session: AgentSession,
         room: rtc.Room,
         say: Callable[[str], Awaitable[object]],
+        remember: Callable[[str], Awaitable[object]],
         on_error: Callable[[BaseException], None],
     ) -> None:
         self._state = state
         self._session = session
         self._room = room
         self._say = say
+        self._remember = remember
         self._on_error = on_error
         self._asking: asyncio.Task | None = None
         self._timer: asyncio.Task | None = None
@@ -344,6 +346,9 @@ class PersonRequest:
             return
         if text == QUESTION:
             self._confirm_until = time.monotonic() + CONFIRM_SECONDS
+        # Before the speech. The SDK stores an interrupted text after the words that
+        # interrupted it: the LLM would think that it answered them already.
+        await self._remember(text)
         await self._say(text)
         if text == QUESTION and self._confirm_until:
             self._confirm_until = time.monotonic() + CONFIRM_SECONDS

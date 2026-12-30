@@ -43,14 +43,21 @@ async function guarded(work) {
 
 /* --- sound ------------------------------------------------------------ */
 
+const soundOn = () => audio?.state === 'running';
+
+/** A browser permits sound only after a click on the page, also after a reload. */
 function unlockSound() {
-  audio ||= new AudioContext();
-  if (audio.state === 'suspended') audio.resume();
+  if (audio && audio.state !== 'running') audio.resume().catch(() => {});
+}
+
+function showSound() {
+  const off = onDuty && !soundOn();
+  if ($('sound').hidden === off) $('sound').hidden = !off;
 }
 
 function ring() {
+  if (!soundOn()) return;
   window.testState.rings += 1;
-  if (!audio || audio.state !== 'running') return;
   [880, 1175, 880, 1175].forEach((freq, i) => {
     const at = audio.currentTime + i * 0.25;
     const osc = audio.createOscillator();
@@ -125,6 +132,7 @@ function showDuty(problem = '') {
     else text += 'Permit notifications for this site, then switch "On duty" off and on again.';
   }
   if ($('push').textContent !== text) $('push').textContent = text;
+  showSound();
 }
 
 /* --- the list --------------------------------------------------------- */
@@ -171,8 +179,9 @@ async function closeOldNotifications() {
 async function poll() {
   clearTimeout(timer);
   await guarded(async () => {
-    const page = await api('/v1/support/waiting');
+    const page = await api(`/v1/support/waiting?rings=${soundOn()}`);
     pushKey = page.push_public_key;
+    showSound();
     if (page.on_duty !== onDuty) {
       onDuty = page.on_duty; // the first answer, or a change on another device
       if (onDuty && !pushReady) await setDuty(true);
@@ -195,6 +204,11 @@ async function poll() {
 }
 
 async function start() {
+  audio = new AudioContext();
+  audio.onstatechange = () => {
+    showSound();
+    if (onDuty) poll(); // tell the server that this page rings, or not
+  };
   document.addEventListener('pointerdown', unlockSound);
   document.addEventListener('keydown', unlockSound);
   $('duty').onclick = () => guarded(async () => {
@@ -204,6 +218,7 @@ async function start() {
       await Notification.requestPermission();
     }
     await setDuty(!onDuty);
+    poll();
   });
   $('test').onclick = () => guarded(async () => {
     const { sent } = await api('/v1/support/push-test', {});
@@ -231,15 +246,26 @@ async function start() {
       throw new Error(`Sign-in failed (${err.code || err.message}).`);
     }
   });
+  $('signOut').onclick = () => guarded(async () => {
+    // Else this person still gets alerts, on a computer that others use.
+    await setDuty(false);
+    const registration = await navigator.serviceWorker?.getRegistration('./');
+    await (await registration?.pushManager?.getSubscription())?.unsubscribe();
+    await authMod.signOut(auth);
+  });
   authMod.onAuthStateChanged(auth, (user) => {
     clearTimeout(timer);
     $('signIn').hidden = !!user;
+    $('signOut').hidden = !user;
     $('view').hidden = !user;
     $('who').textContent = user ? user.email : '';
     if (user) {
       showDuty();
       poll();
     } else {
+      onDuty = pushReady = false;
+      alertsSeen.clear();
+      showCallers([]);
       $('message').textContent = 'Sign in with your lgitech.net account to see the callers.';
     }
   });

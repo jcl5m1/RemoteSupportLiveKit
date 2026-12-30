@@ -32,25 +32,43 @@ domain in Firebase (#2631), and `FIREBASE_WEB_API_KEY` must be set.
 ## What the caller hears
 
 The words of the caller are found with fixed rules (`agent/agent/person_request.py`),
-and the answers are fixed text. No LLM decides or speaks here, so it works with the
+before the LLM gets them, and the answers are fixed text. So this also works with the
 AI off and while the LLM is down. The prompt forbids the LLM to say that it connects
-a person. It tells the caller to say "Ask for a person".
+a person.
+
+**An emergency comes first.** "I think I'm having a heart attack, I need a human" is one
+sentence with two messages:
+
+| The caller says | What happens |
+|---|---|
+| Only the request: "I want to talk to a person, please" | Alert, then the fixed text. No LLM |
+| The request and other words | The alert goes out at once, without a word. The LLM answers the caller. Then comes the fixed text, when nobody speaks. After 60 s without such a moment, it does not come |
+| Possibly a request: "support for my phone" | The LLM answers. Then: "Do you want me to alert a support person?" |
+
+There is no list of emergency words, because such a list always has gaps. The texts are
+short (at most 18 words), and the caller can interrupt them. A new text replaces an old
+one. When a supporter joins, the text stops and the spoken notice comes.
 
 | `state` | Meaning |
 |---|---|
 | `alerted` | An alert went to `people` supporters now |
 | `waiting` | The last alert is less than 2 minutes old. No new alert |
 | `nobody_on_duty` | No alert. The caller is on the list |
-| `not_reached` | Supporters are on duty, but no push service took the alert |
+| `not_reached` | Supporters are on duty, but no push service took the alert. This does not count for the limits |
+| `sending` | Another request sends the alert at this moment |
+| `unknown` | A push service did not answer in 5 seconds, or the backend stopped. The alert can have gone out |
 | `limit` | Too many alerts. The caller stays on the list |
 | `joined` | A supporter used the one place in this call |
 
-If nobody joins in 2 minutes (`SUPPORT_ANSWER_SECONDS`), the caller hears "Nobody
-has answered yet".
+If nobody joins in 2 minutes (`SUPPORT_ANSWER_SECONDS`), the caller hears "Nobody has
+joined yet". If the caller is away at that moment, the text waits. When a supporter
+joined, also for a short time, it does not come.
 
-A supporter counts as alerted if a push service took the alert, or if the page was
-open in the last 75 seconds. Nobody can know if the person saw it. So the agent says
-"I sent an alert", not "They know".
+A supporter counts as alerted if a push service took the alert, or if a page with its
+sound on asked for the list in the last 75 seconds. A browser permits no sound before a
+click, also after a reload: then the page shows "Sound is off" and does not count.
+Nobody can know if the person saw the alert. So the agent says "I sent an alert", not
+"They know".
 
 ## On duty
 
@@ -58,6 +76,7 @@ open in the last 75 seconds. Nobody can know if the person saw it. So the agent 
   for one browser. Each browser where the switch was used gets the alerts.
 - Before each alert, the server checks the email against the allowlist again. A
   supporter who did not open the page for 14 days gets no alert.
+- "Sign out" on the page also switches the duty off, for all browsers of the person.
 - The button "Send a test alert to me" proves the alert on a device.
 
 ## Protections
@@ -66,9 +85,10 @@ open in the last 75 seconds. Nobody can know if the person saw it. So the agent 
   fixed in `sw.js`. Only a signed-in supporter sees the name in the list.
 - **The join has all normal rules:** sign-in, consent, spoken notice, one supporter.
 - **Limits** (`services/support_requests.py`): 3 alerts for a call, 2 minutes
-  between them, 6 in an hour from one address, 30 in an hour in all. A request over
-  a limit still puts the caller on the list. A caller with many addresses can use up
-  the limit of all callers for one hour; the open page rings also then.
+  between them, 3 in an hour from one address, 30 in an hour in all. So one address can
+  use at most a tenth of the limit of all. A request over a limit still puts the caller
+  on the list, and an open page rings. The hour is a clock hour: around its end, twice
+  the number is possible.
 - **Only a caller in the call:** the button works only while LiveKit has the caller
   in the room.
 - **Push addresses come from clients:** the server sends only to the known push

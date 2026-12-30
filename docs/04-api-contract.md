@@ -232,8 +232,9 @@ than 10 requests in a minute.
 ### `GET /v1/support/waiting`
 
 Auth: support user. `{"on_duty", "push_public_key", "waiting": [{"session_id",
-"caller_name", "requested_at", "alerted_at", "alerts"}]}`, oldest first. The request
-also tells the server that the page of this supporter is open.
+"caller_name", "requested_at", "alerted_at", "alerts"}]}`, oldest first. Query:
+`rings=true` if the page can make a sound. Then an alert reaches this supporter also
+without web push.
 
 ### `POST /v1/support/duty`
 

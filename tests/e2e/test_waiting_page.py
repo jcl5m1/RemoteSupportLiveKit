@@ -19,6 +19,7 @@ const user = { email: 'dana@lgitech.net' }; const auth = { currentUser: null }; 
 export const getAuth = () => auth; export class GoogleAuthProvider {}
 export const getIdToken = async () => 'token-of-dana';
 export const signInWithPopup = async () => { auth.currentUser = user; changed(user); };
+export const signOut = async () => { auth.currentUser = null; changed(null); };
 export const onAuthStateChanged = (a, f) => { changed = f; f(a.currentUser); };
 """
 
@@ -29,6 +30,7 @@ class _Api:
         self.waiting: list[dict] = []
         self.duty_requests: list[dict] = []
         self.tokens: set[str | None] = set()
+        self.rings: str | None = None  # what the page said last
         self.status = 200
 
     def attach(self, page: Page) -> None:
@@ -55,6 +57,7 @@ class _Api:
             self.on_duty = body["on_duty"]
             route.fulfill(json={"on_duty": self.on_duty})
         else:
+            self.rings = route.request.url.partition("rings=")[2]
             route.fulfill(json={
                 "on_duty": self.on_duty, "push_public_key": None, "waiting": self.waiting,
             })
@@ -109,6 +112,55 @@ def test_duty_is_off_and_then_the_page_rings(opened) -> None:
     expect(page.locator("#count")).to_have_text("Nobody waits.", timeout=15_000)
     duty.click()
     expect(duty).to_have_attribute("aria-checked", "false")
+
+
+# As in a normal browser: no sound before a click. (conftest.py permits it.)
+SILENT = """(() => { const Real = window.AudioContext; let clicked = false;
+document.addEventListener('pointerdown', () => { clicked = true; }, true);
+window.tones = 0;
+window.AudioContext = class extends Real {
+  constructor() { super(); this.ok = false; }
+  get state() { return this.ok ? super.state : 'suspended'; }
+  async resume() { if (!clicked) return; this.ok = true; await super.resume(); this.onstatechange?.(); }
+  createOscillator() { window.tones += 1; return super.createOscillator(); }
+}; })()"""
+
+
+def test_after_a_reload_the_page_says_that_it_is_silent(browser: Browser) -> None:
+    """The sign-in stays after a reload, and nobody clicks."""
+    page = browser.new_context().new_page()
+    api = _Api()
+    api.attach(page)
+    signed_in = AUTH.replace("currentUser: null }", "currentUser: { email: 'dana@lgitech.net' } }", 1)
+    page.route("**/firebase-auth.js", lambda r: r.fulfill(
+        body=signed_in, content_type="text/javascript",
+        headers={"Access-Control-Allow-Origin": "*"},
+    ))
+    page.add_init_script(SILENT)
+    api.on_duty = True
+    api.waiting = [_caller()]
+    page.goto(f"{BACKEND_URL}/support-web/waiting/")
+    sound = page.get_by_role("button", name="Sound is off")
+    expect(sound).to_be_visible()
+    page.wait_for_timeout(6_000)
+    assert api.rings == "false"
+    assert page.evaluate("[window.testState.rings, window.tones]") == [0, 0]
+    sound.click()
+    expect(sound).to_be_hidden()
+    page.wait_for_function("window.tones > 0 && window.testState.rings > 0", timeout=15_000)
+    assert api.rings == "true"
+    page.context.close()
+
+
+def test_sign_out_ends_the_duty(opened) -> None:
+    page, api = opened
+    _sign_in(page)
+    page.get_by_role("switch", name="On duty").click()
+    expect(page.get_by_role("switch")).to_have_attribute("aria-checked", "true")
+    page.get_by_role("button", name="Sign out").click()
+    expect(page.get_by_role("button", name="Sign in with Google")).to_be_visible()
+    expect(page.locator("#view")).to_be_hidden()
+    assert api.duty_requests[-1] == {"on_duty": False, "push_endpoint": None}
 
 
 def test_the_name_is_text_and_join_uses_the_normal_page(opened) -> None:

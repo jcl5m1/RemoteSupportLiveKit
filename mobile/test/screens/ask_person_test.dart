@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:livekit_client/livekit_client.dart' show RemoteParticipant;
 import 'package:remote_support/models/call_state.dart';
 import 'package:remote_support/models/person_request.dart';
 import 'package:remote_support/providers.dart';
@@ -18,7 +19,12 @@ import '../utils/fake_api_client.dart';
 Map<String, dynamic> result(String state, [int people = 0]) =>
     {'state': state, 'people': people, 'answer_seconds': 120};
 
-const noAnswer = 'Nobody has answered yet. You stay on the waiting list. You can ask again.';
+const noAnswer = 'Nobody has joined yet. You can ask again.';
+
+class _Supporter extends Fake implements RemoteParticipant {
+  @override
+  String get identity => 'support-abc';
+}
 
 void main() {
   late FakeApiClient api;
@@ -63,7 +69,7 @@ void main() {
     await t.tap(button);
     await t.pump();
     await t.pump();
-    expect(t.widget<Text>(shown).data, 'An alert went to 2 support persons. Nobody has joined yet.');
+    expect(t.widget<Text>(shown).data, 'An alert went to 2 support persons.');
     await t.pump(const Duration(seconds: 121));
     expect(t.widget<Text>(shown).data, noAnswer);
   });
@@ -92,17 +98,28 @@ void main() {
     expect(t.widget<Text>(shown).data, noAnswer);
   });
 
-  testWidgets('an error is no alert, and the screen reader says it', (t) async {
+  testWidgets('without an answer nothing is sure, and the screen reader says it', (t) async {
     final semantics = t.ensureSemantics();
     await open(t);
     api.supportResults.add(const ApiException(code: 'network', message: 'x'));
     await t.tap(button);
     await t.pump();
     await t.pump();
-    expect(t.widget<Text>(shown).data, startsWith('The alert was not sent.'));
+    expect(t.widget<Text>(shown).data, PersonRequest.unknownText);
     expect(t.getSemantics(shown).flagsCollection.isLiveRegion, isTrue);
     expect(t.widget<FilledButton>(button).onPressed, isNotNull); // try again
     semantics.dispose();
+  });
+
+  testWidgets('a supporter who joined and left again ends the wait', (t) async {
+    await open(t);
+    controller.applyMetadata(jsonEncode({'v': 3, 'support_request': result('alerted', 1)}));
+    final supporter = _Supporter();
+    // In one step: this test is about the time, not about the change of the screen.
+    controller.participantConnected(supporter);
+    controller.participantDisconnected(supporter);
+    await t.pump(const Duration(seconds: 121));
+    expect(t.widget<Text>(shown).data, isNot(noAnswer));
   });
 
   testWidgets('a request by voice shows too', (t) async {

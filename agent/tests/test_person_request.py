@@ -251,6 +251,7 @@ class _Call:
         self.results = list(results)
         self.requests: list[httpx.Request] = []
         self.errors: list[BaseException] = []
+        self.remembered: list[str] = []
         self.gate = asyncio.Event()
         self.gate.set()
         self.room = _Room()
@@ -285,7 +286,7 @@ class _Call:
         )
         self.asked = PersonRequest(
             state=self.state, session=self.session, room=self.room, say=notice.say_fixed,
-            on_error=self.errors.append,
+            remember=self._remember, on_error=self.errors.append,
         )
         self.asked.attach()
         notice.attach()
@@ -293,6 +294,10 @@ class _Call:
         self.agent.join_notice = notice
         self.agent.person_request = self.asked
         return self
+
+    async def _remember(self, text: str) -> None:
+        self.remembered.append(text)
+        self.sink.emit(role="agent", identity="agent", source="agent_llm", text=text)
 
     async def __aexit__(self, *exc) -> None:
         await self.asked.aclose()
@@ -339,7 +344,7 @@ async def test_the_caller_hears_the_result(ai_enabled):
         [request] = call.requests
         assert request.url.path == "/v1/sessions/s1/support-request"
         # The LLM knows it too, so it does not promise something else.
-        assert answer("alerted", 2) in json.dumps(call.session.history.to_dict())
+        assert call.remembered == [answer("alerted", 2)]
         assert call.session.output.audio_enabled is ai_enabled
         assert call.errors == []
 

@@ -350,11 +350,21 @@ async def _run_session(
     agent.join_notice.attach()
     agent.join_notice.start_heartbeat()
     ctx.add_shutdown_callback(agent.join_notice.stop_heartbeat)
+
+    async def remember(text: str) -> None:
+        """The fixed text belongs to the conversation: transcript and LLM."""
+        sink.emit(role="agent", identity="agent", source="agent_llm", text=text)
+        agent.feedback.note_answer(text)
+        context = agent.chat_ctx.copy()
+        context.add_message(role="assistant", content=text)
+        await agent.update_chat_ctx(context)
+
     agent.person_request = PersonRequest(
         state=state,
         session=session,
         room=ctx.room,
         say=agent.join_notice.say_fixed,
+        remember=remember,
         on_error=lambda exc: reporter.error("person_request", exc),
     )
     agent.person_request.attach()

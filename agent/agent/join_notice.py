@@ -667,18 +667,11 @@ class JoinNotice:
         await self._speak(text, timeout=30)
 
     async def say_fixed(self, text: str) -> None:
-        """Fixed text that belongs to the conversation (person_request.py): the
-        transcript and the LLM get it too. The caller can interrupt it."""
-        await self._speak(text, timeout=30, remember=True, interruptible=True)
+        """Fixed text of person_request.py. The caller can interrupt it."""
+        await self._speak(text, timeout=30, interruptible=True)
 
     async def _speak(
-        self,
-        text: str,
-        *,
-        timeout: float,
-        remember: bool = False,
-        interruptible: bool = False,
-        **options,
+        self, text: str, *, timeout: float, interruptible: bool = False, **options
     ) -> bool:
         """Speak also with the AI off, then restore the switch.
 
@@ -690,7 +683,7 @@ class JoinNotice:
         handle = None
         try:
             handle = self._session.say(
-                text, allow_interruptions=interruptible, add_to_chat_ctx=remember, **options
+                text, allow_interruptions=interruptible, add_to_chat_ctx=False, **options
             )
             await asyncio.wait_for(handle.wait_for_playout(), timeout)
             return not handle.interrupted

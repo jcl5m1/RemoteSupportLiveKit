@@ -27,16 +27,21 @@ class PersonRequest {
   PersonRequest get withoutAnswer =>
       PersonRequest(state: state, people: people, answerTime: answerTime, noAnswer: true);
 
+  /// Also when the answer of the server got lost: the alert can have gone out.
+  static const unknownText = 'It is not known if the alert went out. Ask again in two minutes.';
+
   String get text {
-    if (noAnswer) return 'Nobody has answered yet. You stay on the waiting list. You can ask again.';
+    if (noAnswer) return 'Nobody has joined yet. You can ask again.';
     final persons = people == 1 ? 'one support person' : '$people support persons';
     return switch (state) {
-      'alerted' => 'An alert went to $persons. Nobody has joined yet.',
+      'alerted' => 'An alert went to $persons.',
       'waiting' => 'An alert already went to $persons. Please wait a little longer.',
       'nobody_on_duty' =>
         'No support person is on duty now, so nobody got an alert. You are on the waiting list.',
       'not_reached' =>
-        'The alert did not reach any support person. You are on the waiting list. Ask again in a few minutes.',
+        'The alert did not reach anybody. You are on the waiting list. Ask again in two minutes.',
+      'sending' => 'The alert is on its way.',
+      'unknown' => unknownText,
       'limit' => 'No more alerts are possible now. You stay on the waiting list.',
       'joined' =>
         'A supporter already joined this call, and nobody else can join it. If that person does not come back, start a new call.',

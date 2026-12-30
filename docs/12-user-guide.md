@@ -30,7 +30,9 @@ How to use the RemoteSupportLiveKit system as a caller or support operator.
 
 Say **"Ask for a person"**, or tap the button **Ask for a person** in the Waiting Room.
 The assistant tells you how many support persons got an alert, or that nobody is on
-duty. If nobody joins in 2 minutes, it tells you that too. You can then ask again.
+duty. If nobody joins in 2 minutes, it tells you that too. You can then ask again. If you
+say more in the same sentence, the assistant answers that first. In an emergency, call
+the emergency number: a support person cannot replace it.
 
 ### During the call
 
@@ -102,7 +104,9 @@ session, you see a clear error message.
 3. Tap **Send a test alert to me**. If you see the alert, this device is ready.
 
 When a caller asks for a person, the open page rings. If the page is closed, you get a
-notification. Open it and choose **Join**. Switch **On duty** off when you stop. If you
+notification. Open it and choose **Join**. If the page says "Sound is off", click there:
+after a reload, a browser makes no sound before a click. Switch **On duty** off or sign
+out when you stop. If you
 do not open the page for 14 days, you get no more alerts. On an iPhone, keep the page
 open.
 

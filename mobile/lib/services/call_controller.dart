@@ -221,6 +221,12 @@ class CallController extends StateNotifier<CallState> {
   }
 
   @visibleForTesting
+  void participantConnected(RemoteParticipant p) => _onParticipantConnected(p);
+
+  @visibleForTesting
+  void participantDisconnected(RemoteParticipant p) => _onParticipantDisconnected(p);
+
+  @visibleForTesting
   void applyMetadata(String raw) => _onMetadataChanged(raw);
 
   void _onMetadataChanged(String? raw) {
@@ -262,6 +268,7 @@ class CallController extends StateNotifier<CallState> {
   void _onParticipantConnected(RemoteParticipant participant) {
     final identity = participant.identity;
     if (identity.startsWith(_otherPerson)) {
+      _noAnswerTimer?.cancel(); // somebody joined, also if the person leaves again
       state = state.copyWith(remoteHuman: participant);
     } else if (identity.startsWith('agent')) {
       state = state.copyWith(agent: participant);
@@ -350,9 +357,10 @@ class CallController extends StateNotifier<CallState> {
     try {
       _onPersonRequest(PersonRequest.fromJson(await _apiClient.requestSupport(sessionId)));
     } on ApiException catch (e) {
-      error = e.code == 'network' ? 'The alert was not sent. Check your connection and try again.' : e.message;
+      // Without an answer, the server can still have sent it.
+      error = (e.statusCode ?? 500) >= 500 ? PersonRequest.unknownText : e.message;
     } catch (_) {
-      error = 'The alert was not sent. Please try again.';
+      error = PersonRequest.unknownText;
     }
     if (mounted) state = state.copyWith(askingPerson: false, askPersonError: error);
   }
@@ -360,12 +368,12 @@ class CallController extends StateNotifier<CallState> {
   void _onPersonRequest(PersonRequest? request) {
     if (request == null || !mounted) return;
     state = state.copyWith(personRequest: request, askPersonError: null);
-    // "waiting" is about an earlier alert: its time goes on.
-    if (request.state == 'waiting') return;
+    // These are about an earlier alert: its time goes on.
+    if (request.state == 'waiting' || request.state == 'sending') return;
     _noAnswerTimer?.cancel();
-    if (request.state != 'alerted') return;
+    if (request.state != 'alerted' || state.remoteHuman != null) return;
     _noAnswerTimer = Timer(request.answerTime, () {
-      if (mounted && state.remoteHuman == null) {
+      if (mounted) {
         state = state.copyWith(personRequest: request.withoutAnswer);
       }
     });

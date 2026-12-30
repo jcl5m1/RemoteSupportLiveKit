@@ -99,8 +99,9 @@ does not get it, and the prompt has other fixed rules. They also cannot switch t
 ## "Ask for a person" (#2666)
 
 `agent/agent/person_request.py` finds a request for a person with fixed rules and asks
-the backend. The answer is fixed text and goes to the transcript and the LLM. While a
-supporter is in the call, it does nothing. See [15](15-waiting-callers.md).
+the backend. The answer is fixed text and goes to the transcript and the LLM. If the turn
+has other words too, for example an emergency, the LLM answers first. While a supporter
+is in the call, it does nothing. See [15](15-waiting-callers.md).
 
 ## Mode state machine
 
@@ -274,6 +275,9 @@ Note the identity check on the data path. The fast path bypasses the backend's
 authorization, so the agent must re-authorize locally: only a `support-` identity
 can toggle the AI. Without this, a malicious caller client could mute the agent.
 The app sends `{"ai_enabled": false}`.
+
+Every heartbeat also applies `ai_enabled`: the app sends the data message before the
+server answers, and the server can refuse the change.
 
 The mode comes only from the heartbeat, not from the metadata: the agent sees who
 is in the room, and the metadata can be a moment older.
