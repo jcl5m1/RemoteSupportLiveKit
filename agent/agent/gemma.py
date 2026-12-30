@@ -108,6 +108,10 @@ class ReplyFilter:
         self._held = ""
         self._first_done = False
 
+    def keep_warnings(self) -> None:
+        """There is a danger in this turn: "Do not drink it" is not needless."""
+        self._wants_it = True
+
     def feed(self, text: str) -> str:
         out = ""
         self._held += text
@@ -377,8 +381,11 @@ class _GuardedStream(llm.LLMStream):
         words = reply_filter(self._chat_ctx)
         try:
             ctx = newest_picture_only(self._chat_ctx)
+            rule = await self._plan(ctx)
+            if rule is not None:
+                words.keep_warnings()
             stream = guard._inner.chat(
-                chat_ctx=with_rule(ctx, await self._plan(ctx)),
+                chat_ctx=with_rule(ctx, rule),
                 tools=self._tools,
                 conn_options=APIConnectOptions(max_retry=0, timeout=guard._first),
                 **self._extra,

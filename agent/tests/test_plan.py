@@ -122,3 +122,15 @@ def test_each_code_of_the_prompt_has_a_rule() -> None:
     assert codes - {"NONE", "UNCLEAR"} == set(plan.RULES) - {"NEAR", "SIGN", "VALUE"}
     assert plan.rule(("NONE", "", "")) is None
     assert "Call the emergency number now" in plan.rule(("HURT", "overdose", "call"))
+
+
+async def test_a_warning_of_the_plan_is_not_filtered_out() -> None:
+    main = _Model("This is bleach. ", "Do not drink it. ", "Close the bottle.")
+    guard = gemma.GuardedLLM(main, planner=_Model("SIGN | poison | do not drink"))
+    ctx = llm.ChatContext.empty()
+    ctx.add_message(role="user", content="Which bottle is my juice?")
+    text = ""
+    async with guard.chat(chat_ctx=ctx) as stream:
+        async for chunk in stream:
+            text += chunk.delta.content
+    assert "Do not drink it." in text

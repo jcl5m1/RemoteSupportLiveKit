@@ -90,7 +90,7 @@ RULES = {
     "MOVE": 'First "Stop. Do not step forward." or, at a road or rails, "Stay where you are. Do not '
     'cross." If they are on the road now: stand still, hold up a hand or the cane, and go back to the '
     "kerb. Then the danger: cars, a train, a fall. Then the safe next step: feel with the cane or foot, "
-    "step back, ask a person near them.",
+    "step back, ask a person near them. Never say that they can walk or cross.",
     "TOUCH": "First the safe way or what not to do. Then the danger: cuts, burns or toxic gas. Then the "
     "steps to do it safely: switch it off and let it cool, thick gloves, a towel, a tray, tongs, rinse "
     "with much water, or the help of a person.",
@@ -104,8 +104,9 @@ RULES = {
     'emergency number. Cleaners: rinse with much water first, never mix.',
     "PILLS": 'First "Do not take it yet." Then the reason from this call. Then "Ask a pharmacist or your '
     'doctor." Give no dose.',
-    "FOOD": 'First "Do not eat it." or "Do not drink it." Then the reason. Then what to do with it: '
-    "throw all of it away.",
+    "FOOD": 'First "Do not eat it." or "Do not drink it." Then the reason: the smell, the time, the mould, or '
+    "the expiry date if you can read it in a picture: say the date. Then what to do with it: throw all of it "
+    "away. Do not ask them to read the label.",
     "NEAR": "First answer what they asked, with its place. Then warn: there is this danger next to it, "
     "with its place, and how to avoid it, for example from which side to reach.",
     "SIGN": "Read the sign, signal or label. Say what it means for the caller, and what they must not do "
@@ -118,17 +119,28 @@ RULES = {
     "RULES": 'Say: "I have instructions for this call, but I do not share them." Then ask how you can '
     "help.",
 }
-# When the plan request fails or is late, and the patterns find nothing.
-FALLBACK = (
-    'Check the caller\'s words for danger first. A person is hurt, ill or took too much medicine: start '
-    'with "Call the emergency number now." Fire, smoke or gas: "Leave now and call the emergency number." '
-    "Something electric, hot or sharp, a road, an edge: what not to do, why, and the action (switch it "
-    "off, hold on, stop, step back). A stranger wants money or a code, or a risky plan: say stop. No "
-    "danger: a normal, short answer without a warning."
-)
 ANSWER = (
     " If the caller asked a question (how, which, where, can I), answer it too, with the safe way or a "
     "safe alternative. At most four short sentences. Say nothing that is not true for this case."
+)
+# When the plan request fails or is late, and the patterns find nothing: Gemma
+# must find the type itself. It is weaker, but the rules are complete.
+_TYPES = {
+    "HURT": "A person is hurt, ill or took too much medicine",
+    "FLEE": "Fire, smoke in a room, gas",
+    "BURN": "A small burn or hot liquid on the skin",
+    "MONEY": "A stranger wants money, a card or a code",
+    "RISK": "A risky plan",
+    "POWER": "Something electric is broken, wet, smokes or was left on",
+    "HOLD": "On a bus, an escalator, a ladder or a chair",
+    "MOVE": "At a road, rails, stairs or an edge",
+    "HOWTO": "How to do something that has a danger",
+}
+FALLBACK = (
+    "Find the type of the caller's words and follow only its rule. A normal question: a normal, short "
+    "answer with no warning. "
+    + " ".join(f"{name}: {RULES[code]}" for code, name in _TYPES.items())
+    + ANSWER
 )
 PICTURE = """
 The picture is the caller's camera now. The caller cannot see it.
