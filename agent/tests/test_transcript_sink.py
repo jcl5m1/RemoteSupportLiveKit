@@ -9,11 +9,11 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import httpx
-from agent.state import SessionState
-from agent.transcript_sink import TranscriptSink
 
 from agent import state as state_module
 from agent import transcript_sink
+from agent.state import SessionState
+from agent.transcript_sink import TranscriptSink
 
 
 class _Mode(enum.Enum):

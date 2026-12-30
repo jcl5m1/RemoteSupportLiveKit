@@ -6,6 +6,7 @@ docs/09 phase 2).
 """
 
 import pytest
+
 from agent.prompts import is_direct_address
 
 

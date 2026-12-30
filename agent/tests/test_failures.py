@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+
 from agent.failures import AnswerWatch, FailureReporter, error_code, wire_failure_sources
 
 

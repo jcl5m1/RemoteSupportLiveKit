@@ -11,11 +11,11 @@ from types import SimpleNamespace
 from typing import Self
 
 import pytest
-from agent.config import AgentSettings
-from agent.vision_input import NO_CAMERA_NOTE, NO_FRAME, VISION_NOTE, CallerCamera
 from livekit.agents import Agent, AgentSession, inference, llm
 
 from agent import gemma, models
+from agent.config import AgentSettings
+from agent.vision_input import NO_CAMERA_NOTE, NO_FRAME, VISION_NOTE, CallerCamera
 
 
 def _settings(**kw) -> AgentSettings:
@@ -184,7 +184,6 @@ async def test_message_and_return_are_spoken(server) -> None:
     from agent.dummy_tts import ToneTTS
     from agent.main import _say_ai_is_back
     from agent.state import AgentMode
-
     from tests.test_agent_tts import _Speaker
 
     server.mode = "error"
