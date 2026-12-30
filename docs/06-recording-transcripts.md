@@ -95,6 +95,65 @@ not list it. Use `GET /v1/sessions/{id}/recordings`.
 call with a supporter then uses two egresses, not three. Keep it `true` until a
 production call proved the agent voice file.
 
+## Our own recorder (#2635)
+
+LiveKit egress has 60 free minutes per month. Our own recorder (`recorder/`)
+needs no egress. It is a small Go service on the production VM.
+
+```
+backend ◄── POST /v1/recorder/sync, 1 per second ──► recorder ──► joins the room, hidden
+   │        "record these people" / "these are safe"     │         and subscribe-only
+   │                                                     ▼
+   │                         spool/<session>/<role>_<time>_<sid>/*.rec   encoded frames
+   │                                                     │ the person left
+   │                                                     ▼
+   └◄── PUT /v1/recorder/sessions/<id>/files/<file> ── mux.py ──► MP4 (H.264) or WebM (VP8)
+            sessions/<id>/media/<role>-participant-own-<utc>-<id>.mp4
+            recordings row: kind participant, egress_id own:<file id>
+```
+
+`RECORDER_MODE` (in `backend.env`):
+
+| Mode | LiveKit egress | Our recorder |
+|---|---|---|
+| `cloud` (default) | records, as before | joins no call |
+| `both` | records, as before | records too, for the comparison |
+| `own` | only as the fallback; no composite | records |
+
+- **Consent:** the backend names a person only if the last stored answer of this
+  person is "yes" and the person is in the room. The recorder subscribes to
+  nobody else. The backend checks the consent again before it stores a file.
+- **Quality:** the recorder copies the encoded frames. It does not decode or
+  encode. It asks for the best video layer. Each person has separate files.
+- **Several files for one person:** each connection gives a new file. A new video
+  size (a turned phone) also starts a new file, because players show a change of
+  the size in one file wrongly. Align the files with `started_at`.
+- **Time:** `started_at` plus the position in the file is the wall-clock time on
+  the VM when the frame arrived. Local tests: the picture is within 5 ms.
+- **Fallback in mode `own`:** the recorder confirms each person every second,
+  after the frames are on the disk. If the first confirmation takes longer than
+  `RECORDER_CONFIRM_SECONDS` (6), or a later one is older than
+  `RECORDER_SILENCE_SECONDS` (10), the backend logs `recorder_failed` and starts
+  LiveKit egress for this person. Our recorder then leaves this person to
+  LiveKit. In mode `both`, the backend only logs the failure.
+- **End:** the recorder leaves when the last person leaves, when the session
+  ends, after 15 s without a person, or after 3 hours. LiveKit does not keep a
+  room open for it.
+- **Restart:** after a crash, the recorder joins the calls again and finishes the
+  files that it finds. A kill costs about 2 s of the recording.
+- **Limits:** 512 MB of memory and 0.75 CPU. With more than 3000 MB of waiting
+  files, or less than 2500 MB of free disk, it stops, and LiveKit takes over.
+- **Deletion:** the recorder deletes its copy after the upload. The backend
+  refuses files of a purged session, and the recorder then deletes them. A file
+  that it cannot send for 48 hours is deleted.
+- **Keys:** the recorder has only the service key. The backend gives it a token
+  for one room, for 60 s, that cannot send or publish.
+- **Open calls** do not use it yet.
+
+Tests: `recorder/`, `backend/tests/test_recorder.py`, and end to end with a local
+LiveKit server: `scripts/recorder-e2e/`. Operation:
+[runbooks/recorder.md](runbooks/recorder.md).
+
 ### ADR: force H.264
 
 The clients still publish H.264 (`videoCodec: 'h264'`, simulcast off). Track
@@ -209,6 +268,7 @@ transcript.
 | `recording_refused` | backend | LiveKit refused the egress start, also after the retries. A later successful start removes the row. |
 | `recording_failed` | backend, agent | an egress started, then failed or was aborted. Kind `agent_voice`: the worker could not save or send the voice; a later upload removes the row. |
 | `recording_missing` | backend | at the end of the session, an expected egress has no `recordings` row and no refusal. Kind `agent_voice`: the agent spoke, and no file came in `AGENT_VOICE_GRACE_SECONDS` (900). |
+| `recorder_failed` | backend | our own recorder did not confirm a person in time. Codes: `no_confirmation`, `stopped`, `disk_full` (#2635). |
 | `dropped_connection` | backend | a person left with a LiveKit reason that is not a hang-up (for example `CONNECTION_TIMEOUT`), or could not finish the connection |
 | `unclean_end` | backend | the idle sweeper closed the session (`room_gone`, `abandoned_room`), or the caller never joined |
 | `agent_missing` | backend | the agent never joined the call |

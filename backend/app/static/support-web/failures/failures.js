@@ -10,6 +10,7 @@ const TYPES = {
   recording_refused: 'Recording refused',
   recording_failed: 'Recording failed',
   recording_missing: 'Recording missing',
+  recorder_failed: 'Own recorder failed',
   agent_error: 'AI agent error',
   agent_no_answer: 'AI gave no answer',
   agent_slow_answer: 'AI answer was slow',
@@ -206,7 +207,7 @@ async function showDetail(sessionId) {
   $('recordingSelect').replaceChildren(
     ...playable.map((r) => {
       const option = el(
-        'option', `${RECORDING_KINDS[r.kind] || r.kind}${r.role ? ` (${r.role})` : ''}, ${clock(r.duration_ms)}`,
+        'option', `${RECORDING_KINDS[r.kind] || r.kind}${r.role ? ` (${r.role})` : ''}${r.own ? ', own recorder' : ''}, ${clock(r.duration_ms)}`,
       );
       option.value = String(r.id);
       return option;

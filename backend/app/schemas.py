@@ -350,6 +350,42 @@ class FailureRecording(BaseModel):
     duration_ms: int | None = None
     mime_type: str | None = None
     download_url: str | None = None
+    own: bool = False  # saved by our recorder, not by LiveKit egress
+
+
+class RecorderRoom(BaseModel):
+    session_id: uuid.UUID
+    ok: list[str] = Field(max_length=20)  # identities whose media is on disk
+
+
+class RecorderSyncRequest(BaseModel):
+    rooms: list[RecorderRoom] = Field(max_length=1000)
+    disk_ok: bool = True
+    spool_mb: int = 0
+    free_mb: int = 0
+
+
+class RecorderPerson(BaseModel):
+    identity: str
+    role: ParticipantRole
+
+
+class RecorderSession(BaseModel):
+    session_id: uuid.UUID
+    room_name: str
+    url: str
+    token: str  # empty if the recorder is in the room
+    people: list[RecorderPerson]
+
+
+class RecorderSyncResponse(BaseModel):
+    mode: Literal["cloud", "both", "own"]
+    sessions: list[RecorderSession]
+
+
+class RecorderFileResponse(BaseModel):
+    file_id: str
+    created: bool
 
 
 class AgentVoiceResponse(BaseModel):
