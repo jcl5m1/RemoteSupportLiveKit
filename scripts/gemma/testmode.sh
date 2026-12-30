@@ -17,7 +17,9 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 PORT=${GEMMA_PORT:-8420}
 LEASE=${GEMMA_LEASE:-gpu-gx10-645d}
-AS=${GEMMA_AS:-ci-remotesupportlivekit@gx10-645d}
+# Its own name: a lease of another job with our agent name must not be renewed or
+# released by this script.
+AS=${GEMMA_AS:-ci-remotesupportlivekit@gx10-645d/gemma-mode}
 MEM=${GEMMA_MEM:-28G}
 POLL=${GEMMA_POLL:-15}
 STATE=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/rs-gemma-mode.state
@@ -72,6 +74,12 @@ cmd_start() {
   done
   if active; then echo "AI test mode is on already"; cmd_status; return; fi
   if [ -n "$(ss -Hltn "sport = :$PORT")" ]; then echo "port $PORT is in use" >&2; exit 1; fi
+  # Look before the lease: another job can have the slot without a lease.
+  if ! heavy status | grep "^gpu: 0/" >/dev/null; then
+    echo "the GPU is in use; AI test mode did not start:" >&2
+    heavy status | sed -n '/^gpu:/,/^gpu-short/p' | sed '$d' >&2
+    exit 1
+  fi
   wl lease "$LEASE" --ttl $((max * 60 + 600)) --why "AI test mode #2634" --as "$AS"
   rm -f "$STATE"
   systemd-run --user --quiet --collect --unit rs-gemma-mode --setenv=PATH="$PATH" \

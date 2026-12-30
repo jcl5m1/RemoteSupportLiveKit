@@ -13,8 +13,12 @@ PORT=${GEMMA_PORT:-8420}
 DIR=${GEMMA_REMOTE_DIR:-/home/$USER_/remote-support/gemma-tunnel}
 OPTS=(-i "$KEY" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10)
 
-# sshd does not replace an old socket file (StreamLocalBindUnlink=no).
-ssh "${OPTS[@]}" "$USER_@$HOST" "install -d -m 700 '$DIR' && rm -f '$DIR/llm.sock'"
+# Each tunnel has its own socket file, and llm.sock is a link to the newest one.
+# After a reset of this machine, the old session lives on the VM for some
+# minutes. When it ends, sshd deletes its own socket file, not the new one.
+SOCK=llm-$(date +%s)-$$.sock
+ssh "${OPTS[@]}" "$USER_@$HOST" \
+  "install -d -m 700 '$DIR' && cd '$DIR' && rm -f llm-*.sock && ln -sfn '$SOCK' llm.sock"
 exec ssh "${OPTS[@]}" -N -o ExitOnForwardFailure=yes \
   -o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
-  -R "$DIR/llm.sock:127.0.0.1:$PORT" "$USER_@$HOST"
+  -R "$DIR/$SOCK:127.0.0.1:$PORT" "$USER_@$HOST"

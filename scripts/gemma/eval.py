@@ -29,7 +29,7 @@ from agent.prompts import compose_instructions
 from agent.state import AgentMode
 from eval_cases import cases
 from livekit import rtc
-from livekit.agents import llm
+from livekit.agents import inference, llm
 
 from agent import models, vision_input
 

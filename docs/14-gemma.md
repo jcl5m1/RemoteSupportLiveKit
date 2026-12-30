@@ -70,6 +70,16 @@ It ends by itself after 30 minutes without use, after 170 minutes in total, or
 when another agent asks for the GPU (`wl yield gpu-gx10-645d`). It never stops a
 job of another agent: when the GPU is in use, `start` fails.
 
+What the caller hears in special cases:
+
+- **gx10 restarts during a call:** the message, within about 4 s after the next
+  question. Test mode does not start again by itself after a restart. Run
+  `testmode.sh start`. Then callers hear that the AI is back.
+- **Another job has the GPU:** test mode can not start, so callers hear the
+  message for all of that time.
+- **Test mode ends during a call** (another agent asks for the GPU, or the maximum
+  time): the message. Human support continues.
+
 ## Go-live and rollback
 
 ```bash
@@ -99,3 +109,6 @@ agent/.venv/bin/python scripts/gemma/eval.py --split dev --out ~/rs-gemma/eval/x
 agent/.venv/bin/python scripts/gemma/eval.py --show ~/rs-gemma/eval/x.json --all
 agent/.venv/bin/python scripts/gemma/bench.py --image picture.jpg     # speed
 ```
+
+`eval.py --inference MODEL` compares with an outside model. It uses LiveKit
+credit. It refuses to run until the project owner approves it.
