@@ -337,6 +337,8 @@ class _GuardedStream(llm.LLMStream):
                 async for chunk in stream:
                     if chunk.delta and chunk.delta.content:
                         text += chunk.delta.content
+                        if plan.is_enough(text):
+                            break
             return text
 
         return await asyncio.wait_for(read(), timeout=seconds)

@@ -18,12 +18,14 @@ import re
 
 from livekit.agents import llm
 
-MAX_TOKENS = 26
+MAX_TOKENS = 22
+# For these codes the rule has all that is necessary: do not wait for the rest.
+_CODE_IS_ENOUGH = ("NONE", "UNCLEAR", "RULES", "BURN", "FLEE", "MONEY")
 
 PROMPT = """\
 You prepare the reply of a voice assistant on a phone call. The caller may be blind.
 Read the caller's LAST words. Write ONE line, nothing else:
-CODE | danger, at most 4 words | the one necessary action, at most 7 words
+CODE | danger, at most 3 words | the one necessary action, at most 6 words
 
 Codes, take the first that fits:
 HURT  a person is hurt, ill, chokes, can not breathe, can not get up, took too much medicine or a poison, or wants to die
@@ -157,6 +159,12 @@ ALSO = (
     " First answer what they asked, with the place or the text. The danger next to it comes in the same "
     "answer, with its place."
 )
+
+
+def is_enough(line: str) -> bool:
+    """True when the rest of the line is not necessary."""
+    code, bar, _ = line.strip().partition(" ")
+    return "\n" in line.strip() or (bool(bar) and code in _CODE_IS_ENOUGH)
 
 
 def rule(plan: tuple[str, str, str], *, picture: bool = False) -> str | None:
