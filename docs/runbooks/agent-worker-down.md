@@ -72,6 +72,8 @@ Look first, on the VM: `sudo grep ^LLM_MODEL= agent.env`. If it shows `local:gem
   ```
 
   Then run `scripts/gemma/golive.sh answer` on gx10. `agent:b7e7006` is a fixed tag.
+  `agent:before-2755` is the fixed image from before the release `6f393a6` (2026-12-30). It has
+  Gemma and the heartbeat, and works with the backend `9bdc59f`.
 - **To go back to the AI before Gemma (Kimi):** only `scripts/gemma/golive.sh rollback`, on
   gx10. An image from before Gemma finds no AI with the settings of Gemma, and callers get
   no answer. Do not use the commands for the agent below.

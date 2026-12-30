@@ -96,8 +96,14 @@ class SupportAgent(Agent):
 
     async def on_exit(self) -> None:
         # The session closes after this. Speech-to-text still runs here.
-        if self.feedback is not None:
-            await self.feedback.before_close()
+        try:
+            if self.feedback is not None:
+                await self.feedback.before_close()
+        finally:
+            # The last words can start an early answer. livekit-agents 1.6.10 does
+            # not cancel an answer that starts here and waits 60 s for it (#2760;
+            # 1.8.0 does). This cancels it; the words stay in the transcript.
+            self.session.interrupt(force=True)
 
     def _may_answer(self, text: str) -> bool:
         if not self._state.ai_enabled:
