@@ -135,6 +135,8 @@ def frame(im):
     return rtc.VideoFrame(im.width, im.height, rtc.VideoBufferType.RGBA, im.tobytes())
 
 
+# Gemma on this machine (gemma.sh). GEMMA_URL: another server, for example a stub.
+SOCK = os.environ.get("GEMMA_SOCK", str(Path.home() / "rs-gemma/run/llm.sock"))
 FIRST = []  # (first text, end of the first sentence) in seconds, for each reply
 
 
@@ -220,7 +222,8 @@ async def main():
     key = (Path.home() / "rs-gemma/api-key.env").read_text().split("=", 1)[1].strip()
     settings = AgentSettings(
         _env_file=None, livekit_url="ws://x", livekit_api_key="x", livekit_api_secret="x",
-        service_api_key="x", llm_model="local:gemma", local_llm_url=os.environ.get("GEMMA_URL", "http://127.0.0.1:8420/v1"),
+        service_api_key="x", llm_model="local:gemma", local_llm_url=os.environ.get("GEMMA_URL", "http://gemma/v1"),
+        local_llm_uds=None if "GEMMA_URL" in os.environ else SOCK,
         local_llm_api_key=key, llm_first_token_seconds=60,
     )
     down = []

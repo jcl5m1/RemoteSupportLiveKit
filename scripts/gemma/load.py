@@ -12,6 +12,7 @@ the plans that came too late, and the replies that were the outage message.
 import argparse
 import asyncio
 import logging
+import os
 import re
 import sys
 import time
@@ -72,7 +73,8 @@ async def main():
     key = (Path.home() / "rs-gemma/api-key.env").read_text().split("=", 1)[1].strip()
     settings = AgentSettings(
         _env_file=None, livekit_url="ws://x", livekit_api_key="x", livekit_api_secret="x",
-        service_api_key="x", llm_model="local:gemma", local_llm_url="http://127.0.0.1:8420/v1",
+        service_api_key="x", llm_model="local:gemma", local_llm_url="http://gemma/v1",
+        local_llm_uds=os.environ.get("GEMMA_SOCK", str(Path.home() / "rs-gemma/run/llm.sock")),
         local_llm_api_key=key,
     )
     log = logging.getLogger("support-agent.gemma")

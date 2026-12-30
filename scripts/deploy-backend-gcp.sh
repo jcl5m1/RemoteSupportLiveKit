@@ -81,6 +81,23 @@ gscp() {
   fi
 }
 
+# An agent with the Gemma code (#2634) refuses each outside AI model. With the old
+# settings on the VM, callers would only hear that the AI is not available.
+if [ "$COMPONENT" = agent ] && [ -f "$ROOT/agent/agent/gemma.py" ]; then
+  # shellcheck disable=SC2016  # the VM expands this
+  if ! gssh 'sudo grep -q "^LLM_MODEL=local:" "$(dirname "$(sudo find /home /root -maxdepth 3 -name docker-compose.prod.yml -path "*remote-support*" | head -1)")/agent.env"'; then
+    cat >&2 <<'MSG'
+REFUSED: nothing was changed.
+This code uses our own Gemma, but agent.env on the VM has no "LLM_MODEL=local:" line.
+After this deploy, callers would have no AI. Do one of these:
+  - Switch production to Gemma:  scripts/gemma/golive.sh on   (guide: docs/14-gemma.md)
+  - Production must stay on the old AI (after golive.sh rollback): do not deploy the
+    agent from this code. Ask the owner of work item #2634.
+MSG
+    exit 1
+  fi
+fi
+
 echo "==> Packaging $COMPONENT source"
 tar -C "$ROOT" -czf "$TARBALL" \
   --exclude="$COMPONENT/.venv" --exclude="$COMPONENT/.env" --exclude='__pycache__' \
@@ -108,7 +125,8 @@ DEPLOY_DIR=\$(dirname "\$(sudo find /home /root -maxdepth 3 -name docker-compose
 [ -n "\$DEPLOY_DIR" ] && [ "\$DEPLOY_DIR" != . ] || { echo "deploy dir not found" >&2; exit 1; }
 echo "deploy dir: \$DEPLOY_DIR"
 rm -rf /tmp/rs-src && mkdir -p /tmp/rs-src && tar -C /tmp/rs-src -xzf /tmp/rs-src.tgz
-# Keep the running image and env for rollback:
+# Keep the running image and env for rollback. NOT for the agent after
+# scripts/gemma/golive.sh on: there, only "golive.sh rollback" is valid (#2634).
 #   sudo docker tag ${IMAGE%:*}:rollback $IMAGE && cp $COMPONENT.env.rollback $COMPONENT.env
 #   sudo docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate $COMPONENT
 sudo docker tag $IMAGE ${IMAGE%:*}:rollback
@@ -127,6 +145,11 @@ cd "\$DEPLOY_DIR"
 # A failed backup stops the deploy; the running containers stay as they are.
 if [ "$COMPONENT" = backend ] && [ "${DB_BACKUP:-1}" = 1 ]; then
   sudo /usr/local/sbin/rs-db-backup backup pre-deploy
+fi
+if [ "${NO_CALL_BEFORE_RESTART:-}" = 1 ]; then
+  n=\$(echo "select count(*) from sessions s where state = 'active' and exists (select 1 from session_participants p where p.session_id = s.id and p.role <> 'agent' and p.left_at is null)" |
+    sudo docker compose -f docker-compose.prod.yml exec -T postgres psql -U rs -d remote_support -At)
+  [ "\$n" = 0 ] || { echo "a call started during the build (\$n active): the agent was not restarted" >&2; exit 1; }
 fi
 sudo docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate $COMPONENT
 if [ "$COMPONENT" = backend ]; then

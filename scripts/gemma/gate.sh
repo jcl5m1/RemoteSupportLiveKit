@@ -8,7 +8,7 @@
 #   PATH is a JSONL file, or a folder with cases.jsonl
 #   gate.sh --stub ...            test of this script: a stub in place of Gemma, no GPU
 #
-# 1. starts AI test mode (Gemma 26B on 127.0.0.1, no tunnel to production)
+# 1. starts AI test mode (Gemma 26B on its local socket, no tunnel to production)
 # 2. known cases (dev, held, danger), present prompt, and the prompt before it
 #    if ~/rs-gemma/v2-agent is there
 # 3. the new held set: the replies go to a file, nothing of them is printed
@@ -63,10 +63,11 @@ call_setup() {
     -e 's/^UDP_END=.*/UDP_END=50800/; s/^BACKEND_PORT=.*/BACKEND_PORT=8140/; s/^SPEECH_PORT=.*/SPEECH_PORT=8440/' \
     "$ROOT/scripts/sim-call/stack.sh" >"$WORK/stack.sh"
   ( umask 077
-    printf '%s\n' "SIM_LLM_BASE_URL=$GEMMA_URL" SIM_LLM_MODEL=gemma "SIM_LLM_API_KEY=$1" "SIM_LLM_VISION=${GATE_VISION:-false}" >"$WORK/llm.env" )
+    printf '%s\n' "SIM_LLM_BASE_URL=${GEMMA_URL:-http://127.0.0.1/v1}" SIM_LLM_MODEL=gemma "SIM_LLM_API_KEY=$1" "SIM_LLM_VISION=${GATE_VISION:-false}" >"$WORK/llm.env" )
   rm -f "$WORK"/stack/logs/*.log
   call_stack config >/dev/null
   echo "AGENT_STATUS_PORT=0" >>"$WORK/stack/agent.env"
+  [ -n "${GEMMA_URL:-}" ] || echo "LOCAL_LLM_UDS=${GEMMA_SOCK:-$HOME/rs-gemma/run/llm.sock}" >>"$WORK/stack/agent.env"
 }
 simulated_call() {
   local key=stub
@@ -104,7 +105,7 @@ if [ $STUB = 1 ]; then
   /usr/bin/python3 -I "$HERE/gate_stub.py" 8449 "$OUT/requests.jsonl" "${GATE_STUB_DELAY:-0}" & STUB_PID=$!
   sleep 1
 else
-  export GEMMA_URL=http://127.0.0.1:8420/v1
+  unset GEMMA_URL  # the Gemma socket
   GEMMA_TUNNEL=0 "$HERE/testmode.sh" start --idle 15 --max 90 || exit 1
 fi
 trap finish EXIT; trap 'exit 130' INT TERM
@@ -124,6 +125,6 @@ if [ $NO_HELD = 0 ]; then
   fi
 fi
 if [ $HELD_ONLY = 1 ]; then finish; exit; fi
-[ $CALL_ONLY = 1 ] || part "speed" "$PY" "$HERE/bench.py" --url "$GEMMA_URL" --n 12
+[ $CALL_ONLY = 1 ] || part "speed" "$PY" "$HERE/bench.py" ${GEMMA_URL:+--url "$GEMMA_URL"} --n 12
 part "simulated call with speech" simulated_call
 finish

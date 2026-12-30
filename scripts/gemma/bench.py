@@ -20,9 +20,8 @@ import sys
 import time
 from pathlib import Path
 
-import openai
-
 sys.path.insert(0, str(Path(__file__).parents[2] / "agent"))
+from agent.gemma import make_client
 from agent.prompts import compose_instructions
 from agent.state import AgentMode
 
@@ -74,12 +73,15 @@ def show(name, values):
 
 async def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--url", default="http://127.0.0.1:8420/v1")
+    ap.add_argument("--url", help="another server than the Gemma socket")
     ap.add_argument("--n", type=int, default=10)
     ap.add_argument("--image", help="a synthetic or public picture (JPEG)")
     ap.add_argument("--json", help="write the raw results to this file")
     args = ap.parse_args()
-    client = openai.AsyncOpenAI(base_url=args.url, api_key=key(), max_retries=0, timeout=60)
+    client = make_client(
+        base_url=args.url or "http://gemma/v1", api_key=key(), timeout=60,
+        uds=None if args.url else os.environ.get("GEMMA_SOCK", str(Path.home() / "rs-gemma/run/llm.sock")),
+    )
 
     system = {"role": "system", "content": compose_instructions(AgentMode.SOLO)}
     history = [{"role": r, "content": c} for r, c in HISTORY]
