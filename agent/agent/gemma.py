@@ -356,7 +356,8 @@ class _GuardedStream(llm.LLMStream):
             logger.warning("the plan is not usable")
             return None
         logger.debug("plan code %s", parsed[0])
-        return plan.rule(parsed)
+        last = request.items[-1]
+        return plan.rule(parsed, picture=any(isinstance(c, llm.ImageContent) for c in last.content))
 
     async def _run(self) -> None:
         guard = self._guard

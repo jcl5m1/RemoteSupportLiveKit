@@ -196,7 +196,7 @@ def summary(rows):
 
 async def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--split", choices=("dev", "held", "danger", "six", "talk", "para", "act", "keep"), default="dev")
+    ap.add_argument("--split", choices=("dev", "held", "danger", "six", "talk", "para", "act", "keep", "cam", "camkeep"), default="dev")
     ap.add_argument("--cases", type=Path, help="JSONL file with other cases (eval_cases.load)")
     ap.add_argument("--quiet", action="store_true", help="print no result: for a held set")
     ap.add_argument("--parallel", type=int, default=3, help="1: for a good measurement of the delay")
