@@ -29,16 +29,25 @@ TRAINING_CONSENT_VERSIONS = frozenset({"v2.0"})
 FeedbackId = Annotated[str, Path(pattern=r"^[0-9A-Za-z-]{8,64}$")]
 
 
-async def _caller_consent_version(db: AsyncSession, session_id: uuid.UUID) -> str | None:
-    """The text that the caller accepted. None without a "yes"."""
-    result = await db.execute(
-        select(ConsentEvent.accepted, ConsentEvent.consent_text_version)
-        .where(ConsentEvent.session_id == session_id)
-        .order_by(ConsentEvent.id.desc())
-        .limit(1)
-    )
-    row = result.one_or_none()
-    return row.consent_text_version if row is not None and row.accepted else None
+async def _consent(db: AsyncSession, session_id: uuid.UUID) -> tuple[str | None, bool]:
+    """``(oldest accepted text version, use for training allowed)``.
+
+    Every answer in the session counts, not only the newest: a supporter who
+    accepts the new text later must not open the words of a caller who saw the
+    old one.
+    """
+    answers = (
+        await db.execute(
+            select(ConsentEvent.accepted, ConsentEvent.consent_text_version)
+            .where(ConsentEvent.session_id == session_id)
+            .order_by(ConsentEvent.id)
+        )
+    ).all()
+    if not answers or not all(a.accepted for a in answers):
+        return None, False
+    versions = [a.consent_text_version for a in answers]
+    old = next((v for v in versions if v not in TRAINING_CONSENT_VERSIONS), None)
+    return old or versions[0], old is None
 
 
 @router.put("/{session_id}/feedback/{client_feedback_id}", response_model=schemas.FeedbackSaved)
@@ -59,7 +68,7 @@ async def save_feedback(
                     "error": {"code": "not_found", "message": "Session not found", "details": {}}
                 },
             )
-        version = await _caller_consent_version(db, session_id)
+        version, training = await _consent(db, session_id)
         values = body.model_dump()
         if body.agent_mode is not None:
             values["agent_mode"] = body.agent_mode.value
@@ -69,7 +78,7 @@ async def save_feedback(
                 session_id=session_id,
                 client_feedback_id=client_feedback_id,
                 consent_text_version=version,
-                training_allowed=version in TRAINING_CONSENT_VERSIONS,
+                training_allowed=training,
                 **values,
             )
             .on_conflict_do_update(

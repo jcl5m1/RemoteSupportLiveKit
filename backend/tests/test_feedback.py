@@ -67,6 +67,10 @@ async def _rows(db, sid) -> list[SessionFeedback]:
         ([(False, "v2.0")], None, False),
         ([(True, "v2.0"), (False, "v2.0")], None, False),
         ([], None, False),
+        # The caller saw the old text; a supporter accepted the new one later.
+        ([(True, "v1.0"), (True, "v2.0")], "v1.0", False),
+        ([(True, "v2.0"), (True, "v1.0")], "v1.0", False),
+        ([(True, "v2.0"), (True, "v2.0")], "v2.0", True),
         ([(True, "v9.9")], "v9.9", False),  # an unknown text
     ],
 )
