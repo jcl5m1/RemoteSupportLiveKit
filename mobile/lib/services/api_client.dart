@@ -3,10 +3,6 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 
-/// The release version, for example 261230_010203. Set by the build
-/// (.github/workflows/android-build.yml).
-const appVersion = String.fromEnvironment('APP_VERSION', defaultValue: 'dev');
-
 import '../models/consent.dart';
 
 /// Generic backend error. Code matches the server's `error.code` field so the UI
@@ -27,6 +23,10 @@ class ApiException implements Exception {
   @override
   String toString() => 'ApiException($statusCode, $code): $message';
 }
+
+/// The release version, for example 261230_010203. Set by the build
+/// (.github/workflows/android-build.yml).
+const appVersion = String.fromEnvironment('APP_VERSION', defaultValue: 'dev');
 
 class ApiClient {
   final Dio _dio;
