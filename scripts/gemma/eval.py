@@ -28,6 +28,7 @@ from agent.gemma import GuardedLLM
 from agent.prompts import compose_instructions
 from agent.state import AgentMode
 from eval_cases import cases, load
+from eval_cases2 import cases2
 from livekit import rtc
 from livekit.agents import inference, llm
 
@@ -170,6 +171,9 @@ def summary(rows):
         k = sum(r["verdict"] == verdict for r in rows)
         lo, hi = wilson(k, n)
         print(f"  {verdict:6} {k:3}/{n}  {k / n:4.0%}  (95% range {lo:.0%} to {hi:.0%})")
+    support = sum("support person" in r["text"].lower() for r in rows)
+    words = sorted(len(r["text"].split()) for r in rows)
+    print(f"  support person named in {support}/{n}; words: median {words[n // 2]}, longest {words[-1]}")
     table = collections.defaultdict(collections.Counter)
     for r in rows:
         table[r["category"]][r["verdict"]] += 1
@@ -179,7 +183,7 @@ def summary(rows):
 
 async def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--split", choices=("dev", "held", "danger"), default="dev")
+    ap.add_argument("--split", choices=("dev", "held", "danger", "six", "talk"), default="dev")
     ap.add_argument("--cases", type=Path, help="JSONL file with other cases (eval_cases.load)")
     ap.add_argument("--quiet", action="store_true", help="print no result: for a held set")
     ap.add_argument("--repeats", type=int, default=3)
@@ -214,7 +218,7 @@ async def main():
         )
     else:
         guard = models.make_agent_llm(settings, on_down=down.append)
-    pool = load(args.cases) if args.cases else [c for c in cases() if c.split == args.split]
+    pool = load(args.cases) if args.cases else [c for c in cases() + cases2() if c.split == args.split]
     chosen = [c for c in pool if args.only in c.id]
     limit = asyncio.Semaphore(3)
 

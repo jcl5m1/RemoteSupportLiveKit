@@ -58,29 +58,49 @@ _MOVE = re.compile(
     r"\b(closer|nearer)\b|\b(move|turn|point|hold|bring|tilt)\b[^.!?]*\b(camera|phone)\b", re.IGNORECASE
 )
 _SENTENCE_END = re.compile(r"[.!?][\"'\u201d]?(?=\s)")
-ASK_SUPPORT = "A support person can help when they join this call."
+# Gemma likes to end each answer with this sentence. It is said only when it is
+# news for the caller.
+_SUPPORT = re.compile(
+    r"^\W*(a|the|your) (human |support )?(support person|person|operator) "
+    r"(can|could|will be able to) [^.!?]*\b(join|joins|call)\b[^.!?]*[.!?]?\W*$",
+    re.IGNORECASE,
+)
+_ASKS_PERSON = re.compile(
+    r"\b(person|human|someone|somebody|operator|agent|support|connect|transfer|anyone)\b", re.IGNORECASE
+)
 
 
-class SafeMoves:
-    """Filter for a streamed reply. Text goes through without a delay until a
-    warning is said. After it, whole sentences are checked, and a sentence that
-    asks for a camera movement is replaced (one time) by ``ASK_SUPPORT``."""
+class ReplyFilter:
+    """Filter for a streamed reply. Two kinds of sentences are left out:
 
-    def __init__(self) -> None:
+    - after a warning, a request to move the camera or the phone (``_MOVE``)
+    - the routine sentence about a support person, if ``support_ok`` is False or
+      the reply said it before
+
+    Text goes on as soon as it can not be such a sentence: the first sentence
+    without a delay, later ones when they are complete.
+    """
+
+    def __init__(self, *, support_ok: bool = True) -> None:
+        self._support_ok = support_ok
         self._said = ""
         self._held = ""
-        self._warned = False
-        self._replaced = False
+        self._first_done = False
 
     def feed(self, text: str) -> str:
-        if not self._warned:
-            self._said += text
-            if not _WARNING.search(self._said):
-                return text
-            self._warned = True
-            return text
-        self._held += text
         out = ""
+        self._held += text
+        if not self._first_done:
+            match = _SENTENCE_END.search(self._held)
+            if match is None:
+                out, self._held = self._held, ""
+                self._said += out
+                # The end of the sentence can be at the end of this piece.
+                self._first_done = bool(re.search(r"[.!?][\"'\u201d]?\s*$", self._said))
+                return out
+            out, self._held = self._held[: match.end()], self._held[match.end():]
+            self._said += out
+            self._first_done = True
         while match := _SENTENCE_END.search(self._held):
             out += self._check(self._held[: match.end()])
             self._held = self._held[match.end():]
@@ -91,14 +111,30 @@ class SafeMoves:
         return self._check(held) if held.strip() else ""
 
     def _check(self, sentence: str) -> str:
-        if not _MOVE.search(sentence):
-            self._said += sentence
-            return sentence
-        logger.info("dropped a camera movement after a warning")
-        if self._replaced or "support person" in self._said:
+        if _WARNING.search(self._said) and _MOVE.search(sentence):
+            logger.info("left out a camera movement after a warning")
             return ""
-        self._replaced = True
-        return " " + ASK_SUPPORT
+        routine = _SUPPORT.search(sentence)
+        if routine and (not self._support_ok or "support person" in self._said):
+            return ""
+        self._said += sentence
+        return sentence
+
+
+def support_is_news(chat_ctx: llm.ChatContext) -> bool:
+    """True when a sentence about a support person helps the caller: they ask for
+    a person, or it was not said in this call yet and there is no picture."""
+    said_before = picture = False
+    question = ""
+    for item in chat_ctx.items:
+        if not isinstance(item, llm.ChatMessage):
+            continue
+        if item.role == "assistant":
+            said_before = said_before or "support person" in (item.text_content or "")
+        elif item.role == "user":
+            question = item.text_content or ""
+            picture = any(isinstance(c, llm.ImageContent) for c in item.content)
+    return bool(_ASKS_PERSON.search(question)) or not (said_before or picture)
 
 
 def make_client(
@@ -266,7 +302,7 @@ class _GuardedStream(llm.LLMStream):
             return
 
         sent = False
-        moves = SafeMoves()
+        words = ReplyFilter(support_ok=support_is_news(self._chat_ctx))
         try:
             stream = guard._inner.chat(
                 chat_ctx=newest_picture_only(self._chat_ctx),
@@ -285,10 +321,10 @@ class _GuardedStream(llm.LLMStream):
                     if chunk.delta and (chunk.delta.content or chunk.delta.tool_calls):
                         sent = True
                     if chunk.delta and chunk.delta.content:
-                        chunk.delta.content = moves.feed(chunk.delta.content)
+                        chunk.delta.content = words.feed(chunk.delta.content)
                     self._event_ch.send_nowait(chunk)
             if sent:
-                if rest := moves.flush():
+                if rest := words.flush():
                     self._say(rest)
                 return
             code = "empty_reply"

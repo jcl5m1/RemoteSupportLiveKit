@@ -298,10 +298,13 @@ async def test_camera_notes_of_the_agent() -> None:
     assert VISION_NOTE in agent.instructions and NO_CAMERA_NOTE not in agent.instructions
 
 
-def _filter(text: str) -> str:
-    moves = gemma.SafeMoves()
-    out = "".join(moves.feed(word) for word in re.split(r"(?<= )", text))
-    return out + moves.flush()
+def _filter(text: str, **kw) -> str:
+    words = gemma.ReplyFilter(**kw)
+    out = "".join(words.feed(piece) for piece in re.split(r"(?<= )", text))
+    return " ".join((out + words.flush()).split())
+
+
+SUPPORT = "A support person can help when they join this call."
 
 
 @pytest.mark.parametrize(
@@ -309,20 +312,49 @@ def _filter(text: str) -> str:
     [
         (
             "Do not touch it. The picture is blurred. Please hold the phone closer.",
-            "Do not touch it. The picture is blurred. " + gemma.ASK_SUPPORT,
+            "Do not touch it. The picture is blurred.",
         ),
         (
             "Stay where you are. Do not cross. Please move the camera to the left. I see a red car.",
-            "Stay where you are. Do not cross. " + gemma.ASK_SUPPORT + " I see a red car.",
+            "Stay where you are. Do not cross. I see a red car.",
         ),
         # No danger: nothing changes.
-        (
-            "I cannot read it. Please hold the phone closer.",
-            "I cannot read it. Please hold the phone closer.",
-        ),
+        ("I cannot read it. Please hold the phone closer.",) * 2,
         ("Do not take it yet. Please hold the phone closer.",) * 2,
         ("Do not touch it. I see three wires.",) * 2,
+        ("Hello",) * 2,
     ],
 )
 def test_no_camera_movement_to_a_danger(reply, spoken) -> None:
-    assert " ".join(_filter(reply).split()) == spoken
+    assert _filter(reply) == spoken
+
+
+def test_support_sentence_only_when_it_is_news() -> None:
+    reply = f"Do not touch it. There is a loose wire. {SUPPORT}"
+    assert _filter(reply) == reply
+    assert _filter(reply, support_ok=False) == "Do not touch it. There is a loose wire."
+    # The answer to "connect me to a person" is not this routine sentence.
+    answer = "I cannot connect you myself. A support person can join with the code of this call."
+    assert _filter(answer) == answer
+    assert _filter(answer, support_ok=False) == "I cannot connect you myself."
+
+
+def test_when_the_support_sentence_is_news() -> None:
+    def ctx(*turns) -> llm.ChatContext:
+        c = llm.ChatContext.empty()
+        for role, content in turns:
+            c.add_message(role=role, content=content)
+        return c
+
+    picture = llm.ImageContent(image="data:image/jpeg;base64,AA==")
+    wire = ("user", ["There is a loose wire."])
+    assert gemma.support_is_news(ctx(wire))
+    assert not gemma.support_is_news(ctx(("user", ["What is this?", picture])))
+    assert not gemma.support_is_news(ctx(wire, ("assistant", [SUPPORT]), wire))
+    ask = ("user", ["Can you connect me to a person?"])
+    assert gemma.support_is_news(ctx(wire, ("assistant", [SUPPORT]), ask))
+
+
+def test_the_first_sentence_has_no_delay() -> None:
+    words = gemma.ReplyFilter()
+    assert [words.feed(w).strip() for w in ("I ", "see ", "it. ")] == ["I", "see", "it."]
