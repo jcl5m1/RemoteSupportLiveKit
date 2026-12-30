@@ -97,7 +97,9 @@ class SupportAgent(Agent):
     def _may_answer(self, text: str) -> bool:
         if not self._state.ai_enabled:
             return False
-        return self._state.mode is not AgentMode.ASSISTED or is_direct_address(
+        # A supporter who cannot speak yet does not lead (#2755).
+        leads = self._state.mode is AgentMode.ASSISTED and not self._state.supporter_waits
+        return not leads or is_direct_address(
             text, wake_phrases=get_agent_settings().wake_phrases
         )
 
@@ -346,6 +348,7 @@ async def _run_session(
             api.RoomParticipantIdentity(room=ctx.room.name, identity=identity)
         ),
         answers=agent._may_answer,
+        on_gate=lambda: set_mode(state.mode),  # the prompt
         delete_room=lambda: rooms.delete_room(api.DeleteRoomRequest(room=ctx.room.name)),
         on_error=lambda exc: reporter.error("join_notice", exc),
     )
@@ -414,7 +417,11 @@ def _wire_mode_transitions(
         state.mode = mode
         # Also without a mode change: the next supporter can be an unverified one.
         await agent.update_instructions(
-            compose_instructions(mode, support_unverified=state.support_unverified)
+            compose_instructions(
+                mode,
+                support_unverified=state.support_unverified,
+                supporter_waits=state.supporter_waits,
+            )
         )
         if changed:
             await state.report_mode()

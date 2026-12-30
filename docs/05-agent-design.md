@@ -84,6 +84,14 @@ takes this right away first. If the clip or the permission fails, the agent remo
 supporter. There is one notice for each person: it stops when the person leaves, and
 it never closes the call.
 
+The words of the caller stop this text (#2755): the AI answers them, and then the
+complete text plays again. Only after a complete text can the supporter speak. An echo of
+the text and small words ("Okay", "What?") stop nothing. After 2 stops, or 30 s after the
+join, the text plays to its end, so that a television cannot keep the supporter out.
+`SessionState.supporter_waits` is true until then: no support person leads yet, so the AI
+answers without the wake phrase and with its own prompt (`UNVERIFIED_WAITS`). With the AI
+off, nothing stops the text, and no LLM request goes out.
+
 The caller can say "Hang up" or "End the call" at any time, also during the text. `end_request`
 uses fixed phrases for each sentence. "Do not hang up" does nothing. If the words are
 not clear, for example "Disconnect", the agent asks "Do you want to end the call? Say

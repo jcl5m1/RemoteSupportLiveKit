@@ -133,6 +133,10 @@ class ControlPlane:
             return
         self._state.mode = new_mode
         await self._agent.update_instructions(
-            compose_instructions(new_mode, support_unverified=self._state.support_unverified)
+            compose_instructions(
+                new_mode,
+                support_unverified=self._state.support_unverified,
+                supporter_waits=self._state.supporter_waits,
+            )
         )
         await self._state.report_mode()

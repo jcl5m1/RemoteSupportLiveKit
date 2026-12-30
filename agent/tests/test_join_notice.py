@@ -979,22 +979,6 @@ async def test_the_echo_of_our_text_after_a_yes_stops_nothing(echo):
         assert len(call.requests) == 1
 
 
-async def test_other_words_leave_a_notice_alone():
-    """Only the question stops: a notice that is cut off removes the supporter."""
-    async with _Call() as call:
-        call.speaker.hold = True
-        call.room.join(UNVERIFIED)
-        while not call.said:
-            await asyncio.sleep(0.01)
-        _final(call, "Disconnect.")
-        await asyncio.sleep(0.05)
-        _final(call, "There is a fire.")
-        await asyncio.sleep(0.05)
-        call.speaker.release()
-        await call.settle()
-        assert call.removed == [] and len(call.permitted) == 1 and call.requests == []
-
-
 @pytest.mark.parametrize("first", ["Yes.", "No.", "What?"])
 async def test_a_sentence_in_two_parts(first):
     """Speech-to-text can cut "Yes, there is a fire" after the first word."""
@@ -1407,3 +1391,300 @@ async def test_the_mode_when_the_caller_comes_back(supporter):
     # Without a camera, the agent adds its note to each mode text (#2634).
     mode_text = compose_instructions(state.mode, support_unverified=supporter)
     assert agent.instructions == mode_text + NO_CAMERA_NOTE
+
+
+# --- the caller speaks during the notice (#2755) -------------------------
+
+NOTICE = notice_text("Dana", verified=False)
+FIRE = "There is a fire in my kitchen."
+
+
+@pytest.fixture
+def quick(monkeypatch, agent_settings):
+    monkeypatch.setattr(join_notice, "QUIET_AFTER_ANSWER_SECONDS", 0.05)
+    monkeypatch.setattr(join_notice, "NO_ANSWER_SECONDS", 0.3)
+
+
+async def _notice_plays(call, count: int = 1) -> None:
+    """The notice plays for the ``count``-th time, and is not at its end."""
+
+    async def wait() -> None:
+        while call.said.count(NOTICE) < count or call.session.current_speech is None:
+            await asyncio.sleep(0.005)
+
+    await asyncio.wait_for(wait(), 10)
+
+
+async def _start(call, *, ai_enabled: bool = True) -> list:
+    replies = await _with_agent(call)
+    call.state.mode = AgentMode.ASSISTED  # as main.py does it at the join
+    call.speaker.hold = True
+    call.room.join(UNVERIFIED)
+    await _notice_plays(call)
+    return replies
+
+
+async def _say_turn(call, text: str) -> None:
+    _final(call, text)
+    call.speaker.hold = False
+    await _turn_through_the_sdk(call, text)
+
+
+def _roles(replies) -> list[str]:
+    return [i.role for i in replies]
+
+
+@pytest.mark.parametrize("words", [FIRE, "Help!", "911", "If you do not help me I will die.", "I cannot breathe", "¡Hay fuego!", "Who is Dana?"])
+async def test_the_words_of_the_caller_stop_the_notice(words, quick):
+    async with _Call() as call:
+        replies = await _start(call)
+        speech = call.session.current_speech
+        await _say_turn(call, words)
+        assert speech.interrupted and call.permitted == []
+        call.speaker.hold = False
+        await call.settle()
+        assert _roles(replies) == ["user", "assistant"]
+        # The complete notice comes after the answer, and only then the right.
+        assert call.said == [NOTICE] * 2
+        assert call.permitted == [("support-guest-1", call.speaker.total)]
+        assert call.removed == [] and call.errors == []
+
+
+async def test_the_answer_ends_before_the_notice_plays_again(quick):
+    async with _Call() as call:
+        await _start(call)
+        _final(call, FIRE)
+        await asyncio.sleep(0.02)
+        call.speaker.hold = True  # the answer of the AI plays for a while
+        await _turn_through_the_sdk(call, FIRE)
+        await asyncio.sleep(0.6)
+        assert call.said == [NOTICE] and call.permitted == []
+        call.speaker.release()
+        await call.settle()
+        assert call.said == [NOTICE] * 2 and len(call.permitted) == 1
+
+
+async def test_after_two_stops_the_notice_plays_to_its_end(quick):
+    """A television: the supporter does not wait without end."""
+    async with _Call() as call:
+        await _start(call)
+        for count in (1, 2):
+            await _notice_plays(call, count)
+            _final(call, "And now the weather.")
+            await asyncio.sleep(0.01)
+        await _notice_plays(call, 3)
+        last = call.session.current_speech
+        for _ in range(3):
+            _final(call, "It will rain in the north.")
+        assert not last.interrupted and call.permitted == []
+        call.speaker.release()
+        await call.settle()
+        assert call.said == [NOTICE] * 3 and len(call.permitted) == 1
+
+
+async def test_after_the_time_limit_the_notice_plays_to_its_end(quick, monkeypatch):
+    async with _Call() as call:
+        await _start(call)
+        monkeypatch.setattr(join_notice, "NOTICE_STOP_SECONDS", 0.0)
+        _final(call, FIRE)
+        assert not call.session.current_speech.interrupted
+        call.speaker.release()
+        await call.settle()
+        assert call.said == [NOTICE] and len(call.permitted) == 1
+
+
+async def test_an_endless_answer_does_not_block_the_supporter(quick, monkeypatch):
+    monkeypatch.setattr(join_notice, "MAX_ANSWER_SECONDS", 0.3)
+    async with _Call() as call:
+        await _start(call)
+        _final(call, FIRE)
+        await asyncio.sleep(0.02)
+        call.speaker.hold = True
+        await _turn_through_the_sdk(call, FIRE)
+        await _notice_plays(call, 2)
+        call.speaker.release()
+        await call.settle()
+        assert len(call.permitted) == 1
+
+
+@pytest.mark.parametrize(
+    "echo",
+    ["Not verified.", "The name they typed is day in a fox.", "a person without sign in joined the call as your supporter",
+     "The name they typed is Donna.", "This name is not very fine.", "This name is not verified.",
+     "If you do not know them say", "say hang up and I will end the call.",
+     "Okay.", "Yes.", "What?", "Hello?", "Uh", ""],
+)
+async def test_echo_and_small_words_do_not_stop_the_notice(echo, quick):
+    async with _Call() as call:
+        await _start(call)
+        _final(call, echo)
+        await asyncio.sleep(0.02)
+        assert not call.session.current_speech.interrupted
+        call.speaker.release()
+        await call.settle()
+        assert call.said[0] == NOTICE and call.said.count(NOTICE) == 1
+        assert len(call.permitted) == 1 and call.requests == []
+
+
+async def test_the_name_of_the_supporter_hides_no_words(quick):
+    """A person who typed "Help Fire" as the name: the caller's words still count."""
+    async with _Call() as call:
+        await _with_agent(call)
+        call.speaker.hold = True
+        call.room.join(_person("support-guest-1", "Help Fire", "false"))
+        while call.session.current_speech is None:
+            await asyncio.sleep(0.005)
+        speech = call.session.current_speech
+        _final(call, "Fire!")
+        assert speech.interrupted
+
+
+async def test_the_echo_before_the_words_is_no_turn(quick):
+    """The text of the echo can arrive after the notice stopped."""
+    async with _Call() as call:
+        await _start(call)
+        _final(call, "This name is not verified.")
+        assert call.notice.claims_turn()
+        _final(call, FIRE)
+        _final(call, "This name is not verified.")
+        assert not call.notice.claims_turn()  # the words of the caller count more
+        call.speaker.hold = False
+
+
+async def test_hang_up_during_the_notice(quick):
+    async with _Call() as call:
+        await _start(call)
+        speech = call.session.current_speech
+        _final(call, "Hang up.")
+        await asyncio.sleep(0.02)
+        assert speech.interrupted
+        call.speaker.hold = False
+        await call.settle()
+        assert len(call.requests) == 1 and call.permitted == []
+        assert call.said == [NOTICE, "Ending the call."]
+
+
+async def test_an_unclear_request_stops_the_notice_for_the_question(quick, monkeypatch):
+    monkeypatch.setattr(join_notice, "CONFIRM_SECONDS", 0.5)
+    async with _Call() as call:
+        await _start(call)
+        speech = call.session.current_speech
+        _final(call, "He scares me, hang up.")
+        assert speech.interrupted
+        call.speaker.hold = False
+        await call.settle()
+        assert call.said == [NOTICE, CONFIRM_TEXT, NOTICE]
+        assert len(call.permitted) == 1 and call.requests == []
+
+
+async def test_a_cancelled_end_gives_the_notice_again(quick):
+    """ "Yes ... no, wait": the notice was stopped for the end of the call."""
+    async with _Call() as call:
+        await _start(call)
+        _final(call, "Disconnect.")
+        call.speaker.hold = False
+        await asyncio.sleep(0.05)
+        call.speaker.hold = True
+        _final(call, "Yes.")
+        await _playing(call, "Ending the call.")
+        _final(call, "No, wait.")
+        call.speaker.hold = False
+        await call.settle()
+        assert call.requests == [] and call.said[-1] == NOTICE and len(call.permitted) == 1
+
+
+async def test_with_the_ai_off_the_notice_goes_on(quick):
+    """Nobody would answer, so nothing stops, and no request goes out."""
+    async with _Call(ai_enabled=False) as call:
+        replies = await _start(call)
+        _final(call, FIRE)
+        assert not call.session.current_speech.interrupted
+        call.speaker.release()
+        await _turn_through_the_sdk(call, FIRE)
+        await call.settle()
+        assert call.said == [NOTICE] and replies == [] and len(call.permitted) == 1
+
+
+async def test_the_supporter_leaves_during_the_notice_or_the_answer(quick):
+    for answered in (False, True):
+        async with _Call() as call:
+            replies = await _start(call)
+            if answered:
+                await _say_turn(call, FIRE)
+            call.room.leave(UNVERIFIED)
+            call.state.mode = AgentMode.SOLO  # as main.py does it
+            call.speaker.hold = False
+            await call.settle()
+            await asyncio.sleep(0.3)  # the answer goes on without the supporter
+            assert call.permitted == [] and call.removed == [] and not call.state.supporter_waits
+            assert call.said == [NOTICE] and _roles(replies) == ["user", "assistant"] * answered
+
+
+async def test_who_leads(quick):
+    """Before the right to speak the AI answers. After it, the support person leads."""
+    async with _Call() as call:
+        agent_replies = await _start(call)
+        agent = call.session.current_agent
+        assert call.state.supporter_waits and agent._may_answer(FIRE)
+        call.speaker.release()
+        await call.settle()
+        assert not call.state.supporter_waits and not agent._may_answer(FIRE)
+        assert agent._may_answer("Hey assistant, there is a fire.")
+        # A new notice, because the caller was away.
+        call.speaker.hold = True
+        await asyncio.sleep(0)
+        call.room.join(_person("caller-1", "Sam"))
+        assert call.state.supporter_waits
+        call.speaker.hold = False
+        await call.settle()
+        assert not call.state.supporter_waits and agent_replies == []
+
+
+@pytest.mark.parametrize("people", [(_person("support-abc", "Ann", "true"),),
+                                    (_person("support-abc", "Ann", "true"), UNVERIFIED)])
+async def test_a_signed_in_supporter_always_leads(people, quick):
+    async with _Call(*people) as call:
+        assert not call.state.supporter_waits
+        await call.settle()
+
+
+async def test_the_words_before_the_notice_get_a_complete_answer(quick):
+    async with _Call() as call:
+        replies = await _with_agent(call)
+        call.state.mode = AgentMode.ASSISTED
+        call.notice._delay = 0.1
+        call.room.join(UNVERIFIED)
+        await asyncio.sleep(0.02)
+        call.speaker.hold = True
+        _final(call, FIRE)
+        await _turn_through_the_sdk(call, FIRE)
+        await asyncio.sleep(0.4)
+        assert call.said == [] and not call.session.current_speech.interrupted
+        call.speaker.release()
+        call.speaker.hold = False
+        await call.settle()
+        assert _roles(replies) == ["user", "assistant"] and call.said == [NOTICE]
+
+
+def test_the_prompt_while_the_supporter_waits():
+    prompt = compose_instructions(AgentMode.ASSISTED, support_unverified=True, supporter_waits=True)
+    assert "silent listener" not in prompt and "cannot speak yet" in prompt
+    assert "NOT VERIFIED" in prompt  # the rules about the person stay
+    for mode in AgentMode:  # no effect in another mode or for a signed-in supporter
+        assert compose_instructions(mode, supporter_waits=True) == compose_instructions(mode)
+
+
+async def test_the_prompt_follows_the_gate(quick):
+    async with _Call() as call:
+        room = call.room
+        agent = SupportAgent(call.state, sink=_FakeSink())
+        set_mode = _wire_mode_transitions(SimpleNamespace(room=room), None, agent, call.state, None)
+        # main.py wires the mode first; the event order decides.
+        call.notice._on_gate = lambda: set_mode(call.state.mode)
+        call.speaker.hold = True
+        room.join(UNVERIFIED)
+        await asyncio.sleep(0.05)
+        assert call.state.mode is AgentMode.ASSISTED and "cannot speak yet" in agent.instructions
+        call.speaker.release()
+        await call.settle()
+        assert "silent listener" in agent.instructions
