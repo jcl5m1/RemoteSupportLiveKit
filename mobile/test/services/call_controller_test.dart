@@ -51,6 +51,7 @@ class FakeRoom implements Room {
   void permit(bool yes) {
     final old = local.permissions;
     local.allowed = yes;
+    // ignore: invalid_use_of_internal_member
     events.emit(ParticipantPermissionsUpdatedEvent(participant: local, permissions: local.permissions, oldPermissions: old));
   }
 }
