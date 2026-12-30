@@ -117,8 +117,9 @@ Requirement IDs are stable. Tests and acceptance criteria reference them.
 - **FR-7.2** Consent decisions are stored with timestamp, IP, and the exact
   consent-text version shown.
 - **FR-7.3** "Do not agree" ends the attempt. The answer is stored.
-- **FR-7.4** GCS lifecycle rules delete session media after `RETENTION_DAYS`
-  (default 30).
+- **FR-7.4** `scripts/retention.py` applies the retention periods to media, rows
+  and the local mirror: 5 years for calls under consent text v2.0. See
+  [08](08-security-compliance.md#retention--deletion).
 - **FR-7.5** `DELETE /v1/sessions/{id}/data` purges media objects, transcript
   rows, and transcript exports for one session, leaving a tombstone audit row.
 

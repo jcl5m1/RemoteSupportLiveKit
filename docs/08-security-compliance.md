@@ -169,17 +169,47 @@ only the `caddy` container.
 
 ## Retention & deletion
 
-- **Automatic:** a GCS lifecycle rule deletes objects under `sessions/` after
-  `RETENTION_DAYS` (default 30). See `infra/gcs-lifecycle.json`. The rule does not
-  cover open calls (`calls/`), the database rows, the database backups or the
-  local mirror (`scripts/sync-recordings.py`). They stay until someone deletes them.
+**Periods (decision of 2026-12-30, #2642):**
+
+| Call | Kept for |
+|---|---|
+| Every person accepted text v2.0 | 5 years (1,826 days) after the call |
+| A person accepted only text v1.0, or gave no stored answer | Not decided. The job lists the call after 30 days and does not delete it. Never use it for training |
+| Unknown consent version or age, files without a row | Never deleted by the job; the list names them |
+
+- **One job:** `scripts/retention.py` covers the bucket (`sessions/` and `calls/`),
+  the database rows and the mirror on gx10. The timer `rs-retention.timer` on gx10
+  runs it each day as a **dry run**: it writes a private list to
+  `~/.local/state/remote-support-retention/` and deletes nothing. The lists have
+  call codes, so do not share them. A failed run sends a worklog message.
+- **Settings** (`backend/.env` on gx10, see `backend/.env.example`): deletion needs
+  `RETENTION_DELETE_ENABLED=true` and the option `--delete`. Older calls also need
+  `RETENTION_OLDER_DELETE=true` and `RETENTION_V2_START`. A run with more due calls
+  than `RETENTION_MAX_DELETIONS` deletes nothing.
+- **Exception for one call:** `scripts/retention.py hold call CODE --reason "..."
+  --until 2027-06-30` (or `hold session ID`). `unhold` ends it.
+- **Bucket rule:** the bucket still deletes all files under `sessions/` after 30
+  days (`infra/gcs-lifecycle.json`). A rule cannot see the consent text. Replace it
+  at least 2 days before the first v2.0 session file is 30 days old, because a
+  change can take 24 hours. The job prints this date. An owner of the Google Cloud
+  project first saves the present rules, then sets the new ones:
+  ```bash
+  gcloud storage buckets describe gs://$GCS_BUCKET --format="json(lifecycle_config)"
+  gcloud storage buckets update gs://$GCS_BUCKET --lifecycle-file=infra/gcs-lifecycle-2642.json
+  ```
+  The new rule deletes only session files from before 2026-12-30. Then set
+  `RETENTION_BUCKET_RULE_DAYS=0`. To keep the older files too, use
+  `--clear-lifecycle` instead of the file.
 - **One call, everywhere:** `scripts/delete-call-data.py --session ID` or
-  `--call CODE` (#2628).
-- **Transcript rows** are not pruned. The planned job does not exist, so the
-  database outlives the media.
+  `--call CODE` (#2628), at any age: bucket, rows and mirror. To find a call of one
+  person, search `consent_events.display_name`. The deletion removes the call for
+  all its people.
 - **On request:** `DELETE /v1/sessions/{id}/data` purges GCS objects, transcript
   rows, and exports; writes a `data_purges` tombstone; sets `state='purged'`.
-  Requires an `admin` claim.
+  Requires an `admin` claim. It cannot reach the mirror on gx10: use
+  `scripts/delete-call-data.py` for a request of a person. The retention job lists
+  the mirror files that are left, and deletes them when deletion is on. The
+  names in `session_participants` and `consent_events` stay in the skeleton.
   Database backups keep the purged rows for at most 14 days; see
   `docs/runbooks/database-backup.md`.
 

@@ -77,8 +77,8 @@ class Settings(BaseSettings):
     # --- Consent & retention -------------------------------------------
     # The consent text and its version are in services/consent.py, on purpose
     # not in the environment.
+    # The retention periods are settings of scripts/retention.py.
     allow_caller_download: bool = False
-    retention_days: int = 30
 
     # --- App links -----------------------------------------------------
     app_link_host: str = "support.example.com"

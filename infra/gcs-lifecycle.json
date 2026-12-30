@@ -1,5 +1,5 @@
 {
-  "_comment": "Retention policy (FR-7.4). Apply with: gsutil lifecycle set infra/gcs-lifecycle.json gs://$GCS_BUCKET  — keep RETENTION_DAYS in the backend config in sync with age below, and make sure the transcript-row pruning job uses the same horizon so the database does not outlive the media it describes.",
+  "_comment": "The rule from before #2642. It also deletes calls under consent text v2.0 after 30 days: replace it with gcs-lifecycle-2642.json (docs/08-security-compliance.md).",
   "lifecycle": {
     "rule": [
       {

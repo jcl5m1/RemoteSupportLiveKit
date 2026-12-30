@@ -109,8 +109,9 @@ page shows the same errors as the app ("Support session not found", etc.).
 ### After the call
 
 After hanging up, admins can download recordings and exports from the session
-summary. Recordings and transcripts are retained according to the configured
-lifecycle policy (default 30 days) and can be purged early by an admin.
+summary. Calls under the present consent text (v2.0) are kept for 5 years. An
+admin can delete them earlier. See
+[08](08-security-compliance.md#retention--deletion).
 
 ## Open group calls
 
