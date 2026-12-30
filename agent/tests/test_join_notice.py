@@ -623,7 +623,11 @@ async def test_an_unclear_request_needs_an_answer(answer, ends):
      "Yes, of course", "Uh, yes", "Um, well, yeah.", "I said yes", "Yes, end it, I don't trust him",
      "Yes, not a friend", "Yep.", "Yes! Hang up!", "Absolutely.", "Please do.", "Of course.",
      # The phone hears the question too.
-     "Say yes. Yes.", "Do you want to end the call? Say yes. Yes, I don't know him."],
+     "Say yes. Yes.", "Do you want to end the call? Say yes. Yes, I don't know him.",
+     # A "no" before the word turns it around.
+     "Yes, I don't really know her.", "Yes, I don't think I know him.", "Yes, he's not my son.",
+     "Yes, don't wait.", "Yes, I don't want to keep talking.", "Yes, I never trust them.",
+     "Yes, hang up, I know him."],
 )
 async def test_each_answer_that_starts_with_yes_ends_the_call(answer):
     async with _Call(UNVERIFIED) as call:
@@ -636,7 +640,19 @@ async def test_each_answer_that_starts_with_yes_ends_the_call(answer):
 @pytest.mark.parametrize(
     "answer",
     ["What?", "Who is that?", "I don't know him.", "No idea who that is.", "Yes, don't hang up",
-     "Yes, I don't want to hang up", "Yes... no.", "Yes, no, wait.", "Yesterday he called me."],
+     "Yes, I don't want to hang up", "Yes... no.", "Yes, no, wait.", "Yesterday he called me.",
+     # A "yes" to the supporter, or to something else.
+     "Yes, I know him.", "Yes, I know them, it's fine.", "Yes, he is my friend.",
+     "Yes, I can hear you.", "Yes, the red light is on.", "Yes, Dana, I see it.",
+     "Yes, keep the call going.", "Yes, continue.", "Yes, stay on the line.", "Yes, stay.",
+     "Yes, but not now.", "Yes, but later.", "Yes, in a minute.", "Yes, after we finish.",
+     "Yes, when we are done.", "Yes, I trust him.", "Yes, that's my son.", "Yes, he can stay.",
+     "Yes, leave it on.", "Yes, wait a moment.", "Yes, I mean no.",
+     "Yes, I don't want to end the call.", "Yes, please don't end it.",
+     "Yes, I want to keep talking", "Yes, what did you say?", "Yes, let him talk.",
+     "Yes, but first help me", "Yes, go on.", "I know him", "Okay, I turned it off",
+     "Right, the left button", "Of course not", "Absolutely not", "Sure, he's fine",
+     "I do know him", "I don't know"],
 )
 async def test_an_unclear_answer_gets_the_question_again(answer):
     async with _Call(UNVERIFIED) as call:

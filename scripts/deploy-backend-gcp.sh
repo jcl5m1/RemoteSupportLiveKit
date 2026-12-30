@@ -15,6 +15,8 @@
 #   the VM's backend.env too (only when set).
 #   agent: same flow for the support agent worker (agent/ + infra/Dockerfile.agent),
 #          recreating only the `agent` container; no env changes.
+# Order: deploy the agent first, then the backend. Roll back the backend first, then
+#   the agent, never only the agent (docs/runbooks/agent-worker-down.md).
 # Requires: plain SSH access to the VM (no gcloud sign-in). The VM uses OS Login;
 #   the OS Login key ~/.ssh/google_compute_engine does not expire, and the user
 #   needs passwordless sudo on the VM. The IP is the reserved static address

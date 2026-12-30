@@ -152,6 +152,16 @@ _TAKES_BACK = re.compile(
     r"(?:(?:i mean|actually|sorry|or|but|yes|yeah|wait|not) )*(?:no|nope|wait|not yet|not now)"
     r"(?: (?:no|nope|wait|sorry|thanks|thank you|please|not yet|not now))*"
 )
+# "Yes, keep the call going", "Yes, I know him": a "yes" to something else. With a
+# negation before it ("I don't know him"), it is a "yes" to the question.
+_OTHER_YES = re.compile(
+    rf"(?P<negated>\b(?:{_NEGATION}|no|\w+n't)(?: \w+){{0,3}}? )?"
+    r"\b(?:keep\w*(?: talking| going)?|stay\w*|continue\w*|wait\w*|later|first|(?:go|goes|going|carry|leave it) on"
+    r"|moment|minutes?|seconds?|when|until|unless|after|what|hear|see|talk(?:ing)?|(?:is|are) on"
+    rf"|(?:know|trust|like|recogni[sz]e) (?:{_HUMAN}|who)|let {_HUMAN}(?: \w+)?|friend"
+    r"|my (?:\w+ )?(?:son|daughter|husband|wife|partner|mother|father|mom|dad|brother|sister"
+    r"|neighbou?r|helper|nurse|doctor|colleague|family))\b"
+)
 _NO = re.compile(r"(?:no|nope|nah)\b(?! idea)|.*\b(?:no|nope)(?: thanks| thank you)?$")
 
 
@@ -173,8 +183,10 @@ def answer_to_question(text: str, clear: EndRequest) -> EndRequest | None:
         return None
     if (yes := _YES.match(words)) is not None:
         rest = words[yes.end() :]
-        back = _NEGATED_END.search(rest) or _TAKES_BACK.fullmatch(rest)
-        return EndRequest.ASK if back else EndRequest.YES
+        if _NEGATED_END.search(rest) or _TAKES_BACK.fullmatch(rest):
+            return EndRequest.ASK
+        other = any(not m["negated"] for m in _OTHER_YES.finditer(rest))
+        return EndRequest.ASK if other and clear is not EndRequest.YES else EndRequest.YES
     if clear is EndRequest.YES or _core(words) in _YES_WORDS or words in _YES_WORDS:
         return EndRequest.YES
     if _NEGATED_END.search(words) or _NO.match(words) or _ONLY_NEGATED.fullmatch(_core(words)):

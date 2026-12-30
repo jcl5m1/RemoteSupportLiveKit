@@ -131,7 +131,7 @@ belong together: do not switch one off while the join without sign-in is on.**
   permissions, so a changed client can come back with the right to speak. The agent
   takes the right away at each new connection, and gives it back after the notice.
   A small message is possible before that: the test saw one after 0.06 s, but no sound.
-  Without an agent, the
+  Without a working agent (no heartbeat for 5 s), the
   backend takes the right away, and the next agent repeats the notice.
 - **Many joins:** the agent makes the audio of the notice once for each name. A
   supporter without sign-in who connects more than 5 times in one minute goes out at

@@ -36,6 +36,38 @@
 3. **Check mode reconciliation.** The heartbeat will sync `ai_enabled` and
    `agent_mode` from Postgres within 30 s.
 
+A supporter without sign-in can only listen while no agent works: the agent sends a
+heartbeat every second, and after 5 s without it the backend takes the right to speak
+away. The next agent gives it back after its notice. The backend log then says "no
+agent works: the supporter is silent".
+
+## Deploy and rollback order
+
+| Action | First | Then |
+|---|---|---|
+| Deploy | agent | backend |
+| Rollback | backend | agent |
+
+**Never roll back only the agent.** An agent from before #2716 sends no heartbeat, so
+the backend keeps each supporter without sign-in silent. A rollback of only the backend
+works, but the heartbeat rule is then off.
+
+Each deploy keeps the image before it as `:rollback`. On the VM, in the folder of
+`docker-compose.prod.yml`, with no active call:
+
+```bash
+R=us-central1-docker.pkg.dev/hermes-458420/remote-support
+for c in backend agent; do   # this order
+  sudo docker tag $R/$c:rollback $R/$c:latest
+  sudo docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate $c
+  sleep 30; sudo docker compose -f docker-compose.prod.yml ps $c
+done
+```
+
+The rollback image is the one before the last deploy of that component. A second deploy
+replaces it, so look at `docker image ls` first. If a deploy had a database migration,
+read [database-backup.md](database-backup.md) first.
+
 ## Post-incident
 
 - Capture the traceback and open an issue.
