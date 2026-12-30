@@ -26,6 +26,12 @@ How to use the RemoteSupportLiveKit system as a caller or support operator.
 5. Share the code or QR with your supporter. It works for one person. You can also tap the share button to send
    the universal link via Messages/email.
 
+### Asking for a person
+
+Say **"Ask for a person"**, or tap the button **Ask for a person** in the Waiting Room.
+The assistant tells you how many support persons got an alert, or that nobody is on
+duty. If nobody joins in 2 minutes, it tells you that too. You can then ask again.
+
 ### During the call
 
 - Your video is in a small picture-in-picture window; support's video fills the
@@ -87,6 +93,18 @@ moment and try again. Your code stays valid.
 
 If the code is expired, not found, or another support operator is already in the
 session, you see a clear error message.
+
+### Getting alerts for waiting callers
+
+1. Open `https://<host>/livekit/support-web/waiting/` in the browser of your phone or
+   computer, and sign in with Google.
+2. Switch **On duty** on, and permit notifications. It is off until you do this.
+3. Tap **Send a test alert to me**. If you see the alert, this device is ready.
+
+When a caller asks for a person, the open page rings. If the page is closed, you get a
+notification. Open it and choose **Join**. Switch **On duty** off when you stop. If you
+do not open the page for 14 days, you get no more alerts. On an iPhone, keep the page
+open.
 
 ### Joining from a browser with a session link
 

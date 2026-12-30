@@ -216,6 +216,35 @@ termination. Response `202`.
 
 ---
 
+## A caller asks for a person
+
+States and limits: [15](15-waiting-callers.md).
+
+### `POST /v1/sessions/{id}/support-request`
+
+Auth: caller session (the button) or service key (the agent, for a request by voice).
+No body. Puts the caller on the waiting list and alerts the supporters on duty.
+Response: `{"state", "people", "answer_seconds"}`. The room metadata gets the same
+values in `support_request`, with `source` (`button` or `voice`) and `at`.
+`409 caller_not_ready`: the caller is not in the room. `410 call_ended`. `429`: more
+than 10 requests in a minute.
+
+### `GET /v1/support/waiting`
+
+Auth: support user. `{"on_duty", "push_public_key", "waiting": [{"session_id",
+"caller_name", "requested_at", "alerted_at", "alerts"}]}`, oldest first. The request
+also tells the server that the page of this supporter is open.
+
+### `POST /v1/support/duty`
+
+Auth: support user. Body: `{"on_duty": true, "push_endpoint": "https://…"}`. The
+endpoint can be `null`. `400 push_not_supported`: not a known push service.
+
+### `POST /v1/support/push-test`
+
+Auth: support user. Sends an alert to the browsers of this supporter only.
+Response: `{"sent": 1}`. 5 in a minute.
+
 ## AI agent control
 
 ### `POST /v1/sessions/{id}/agent`

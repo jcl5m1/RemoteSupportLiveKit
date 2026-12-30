@@ -310,6 +310,7 @@ To list the rights, a project owner runs
 | `POST /v1/sessions/join`, signed in | 10/min/user, 100/hour/IP |
 | `POST /v1/sessions/join`, without sign-in | 10 wrong codes/hour/address, 100/hour/IP, and 50 wrong codes/hour over all addresses |
 | `POST /v1/sessions/{id}/consent` | 5/min/session |
+| `POST /v1/sessions/{id}/support-request` | 10/min/session. Alerts: 3 for a call, 6/hour/address, 30/hour in all ([15](15-waiting-callers.md)) |
 | `POST /v1/sessions/{id}/agent` | 30/min/session |
 | `POST /v1/sessions/{id}/utterances` | 600/min/session (service tier) |
 

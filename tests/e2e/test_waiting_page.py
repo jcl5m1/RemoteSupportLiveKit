@@ -1,0 +1,131 @@
+"""The page of waiting callers (#2666), with a fake sign-in and a fake API.
+
+It needs only the static files of the backend: no call and no quota.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+
+import pytest
+
+from playwright.sync_api import Browser, Page, expect
+
+BACKEND_URL = os.environ.get("BACKEND_URL", "http://127.0.0.1:8000").rstrip("/")
+AUTH = """
+const user = { email: 'dana@lgitech.net' }; const auth = { currentUser: null }; let changed;
+export const getAuth = () => auth; export class GoogleAuthProvider {}
+export const getIdToken = async () => 'token-of-dana';
+export const signInWithPopup = async () => { auth.currentUser = user; changed(user); };
+export const onAuthStateChanged = (a, f) => { changed = f; f(a.currentUser); };
+"""
+
+
+class _Api:
+    def __init__(self) -> None:
+        self.on_duty = False
+        self.waiting: list[dict] = []
+        self.duty_requests: list[dict] = []
+        self.tokens: set[str | None] = set()
+        self.status = 200
+
+    def attach(self, page: Page) -> None:
+        def script(body: str):
+            return lambda route: route.fulfill(
+                body=body, content_type="text/javascript",
+                headers={"Access-Control-Allow-Origin": "*"},
+            )
+
+        page.route("**/firebase-app.js", script("export const initializeApp = () => ({});"))
+        page.route("**/firebase-auth.js", script(AUTH))
+        page.route("**/v1/sessions/public-config", lambda r: r.fulfill(json={
+            "firebase_api_key": "k", "firebase_auth_domain": "d", "firebase_project_id": "p",
+        }))
+        page.route(re.compile(r"/v1/support/"), self._answer)
+
+    def _answer(self, route) -> None:
+        self.tokens.add(route.request.headers.get("authorization"))
+        if self.status != 200:
+            route.fulfill(status=self.status, json={})
+        elif route.request.url.endswith("/duty"):
+            body = json.loads(route.request.post_data)
+            self.duty_requests.append(body)
+            self.on_duty = body["on_duty"]
+            route.fulfill(json={"on_duty": self.on_duty})
+        else:
+            route.fulfill(json={
+                "on_duty": self.on_duty, "push_public_key": None, "waiting": self.waiting,
+            })
+
+
+def _caller(name: str = "Sam", alerts: int = 1) -> dict:
+    return {
+        "session_id": "11111111-2222-3333-4444-555555555555", "caller_name": name,
+        "requested_at": "2026-12-30T12:00:00Z", "alerted_at": None, "alerts": alerts,
+    }
+
+
+@pytest.fixture
+def opened(browser: Browser):
+    page = browser.new_context().new_page()
+    api = _Api()
+    api.attach(page)
+    page.goto(f"{BACKEND_URL}/support-web/waiting/")
+    yield page, api
+    page.context.close()
+
+
+def _sign_in(page: Page) -> None:
+    page.get_by_role("button", name="Sign in with Google").click()
+
+
+def test_nothing_without_sign_in(opened) -> None:
+    page, api = opened
+    expect(page.get_by_role("alert")).to_contain_text("Sign in with your lgitech.net account")
+    expect(page.get_by_role("switch")).to_be_hidden()
+    assert api.tokens == set()
+
+
+def test_duty_is_off_and_then_the_page_rings(opened) -> None:
+    page, api = opened
+    api.waiting = [_caller()]
+    _sign_in(page)
+    duty = page.get_by_role("switch", name="On duty")
+    expect(page.locator("#count")).to_have_text("1 caller waits for a person.")
+    expect(duty).to_have_attribute("aria-checked", "false")
+    assert page.evaluate("window.testState.rings") == 0
+    assert api.tokens == {"Bearer token-of-dana"}
+
+    duty.click()
+    expect(duty).to_have_attribute("aria-checked", "true")
+    expect(page.locator("#push")).to_contain_text("Keep this page open")
+    assert api.duty_requests == [{"on_duty": True, "push_endpoint": None}]
+    api.waiting = [_caller(alerts=2)]  # a new alert
+    page.wait_for_function("window.testState.rings > 0", timeout=15_000)
+
+    api.waiting = []
+    expect(page.locator("#count")).to_have_text("Nobody waits.", timeout=15_000)
+    duty.click()
+    expect(duty).to_have_attribute("aria-checked", "false")
+
+
+def test_the_name_is_text_and_join_uses_the_normal_page(opened) -> None:
+    page, api = opened
+    name = "<img src=x onerror=window.pwned=1>"
+    api.waiting = [_caller(name)]
+    _sign_in(page)
+    expect(page.locator("#callers li")).to_contain_text(name)
+    assert page.locator("#callers img").count() == 0
+    assert page.evaluate("window.pwned") is None
+    link = page.get_by_role("link", name="Join the call of")
+    assert link.get_attribute("href").endswith("/?session=" + _caller()["session_id"])
+
+
+def test_an_account_that_is_not_permitted(opened) -> None:
+    page, api = opened
+    api.status = 403
+    _sign_in(page)
+    expect(page.get_by_role("alert")).to_contain_text("This account cannot see callers")
+    expect(page.locator("#callers li")).to_have_count(0)

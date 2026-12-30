@@ -96,6 +96,12 @@ The name is untrusted. It is never in the prompt, the chat context or the
 transcript. The speech of a supporter without sign-in is in the transcript, but the AI
 does not get it, and the prompt has other fixed rules. They also cannot switch the AI off.
 
+## "Ask for a person" (#2666)
+
+`agent/agent/person_request.py` finds a request for a person with fixed rules and asks
+the backend. The answer is fixed text and goes to the transcript and the LLM. While a
+supporter is in the call, it does nothing. See [15](15-waiting-callers.md).
+
 ## Mode state machine
 
 ```

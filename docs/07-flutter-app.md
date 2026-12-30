@@ -80,6 +80,10 @@ share-sheet button. The AI agent is already connected and in `SOLO` mode, so the
 caller can start describing the problem before support arrives. Show an
 "Assistant is listening" indicator so this isn't surprising.
 
+The button "Ask for a person" alerts the supporters on duty and shows the result
+([15](15-waiting-callers.md)). The assistant says the result. The text is a live region
+only when the assistant is not in the call, or for an error.
+
 Auto-advances to `CallScreen` on `participantConnected` for a `support-` identity.
 
 ### `SupportJoin`

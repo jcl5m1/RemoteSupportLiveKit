@@ -74,3 +74,4 @@ audio streams separate rather than muxing them.
 | [08-security-compliance.md](08-security-compliance.md) | Auth, consent, retention, threat notes |
 | [09-implementation-plan.md](09-implementation-plan.md) | 7 phases, tasks, acceptance criteria |
 | [10-risks-references.md](10-risks-references.md) | Known upstream issues, version pins, links |
+| [15-waiting-callers.md](15-waiting-callers.md) | A caller asks for a person: alert, waiting list, on duty |
