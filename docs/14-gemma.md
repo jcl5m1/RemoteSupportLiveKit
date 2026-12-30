@@ -73,29 +73,35 @@ job of another agent: when the GPU is in use, `start` fails.
 ### Live mode: Gemma for real callers
 
 ```bash
-scripts/gemma/testmode.sh live on     # from the main checkout
-scripts/gemma/testmode.sh live off    # also removes the units
+scripts/gemma/testmode.sh live on              # from the main checkout
+scripts/gemma/testmode.sh live pause 60        # agreed window for a large job
+scripts/gemma/testmode.sh live resume          # earlier than planned
+scripts/gemma/testmode.sh live off             # also removes the units
+scripts/gemma/alarm-remote.sh install 28palomas-rtx3090
+scripts/gemma/alarm-remote.sh remove 28palomas-rtx3090
 ```
 
-Live mode has no idle end. systemd starts Gemma again after an error or a reboot
-of gx10. It waits until the GPU is free. When another agent asks for the GPU
-(`wl yield`), Gemma stops and comes back when the other job is done.
-`alarm.sh` asks for one token from the production server every 3 minutes and sends
-a worklog message when no answer comes. It runs on gx10, so there is no alarm when
-all of gx10 is off.
-
-Memory: Gemma needs 28 GiB. A job beside it can reserve about 60 GiB. A larger job
-needs an agreed time window; callers hear the message in that window.
+- **Priority:** the unit `rs-gemma-live.service` runs `heavy --prio prod`. heavy and
+  its pressure governor never pause it. The self-heal loop only sends messages.
+  When memory is critical, the health monitor stops other jobs first. A job with
+  prio prod is its last but one choice, and then systemd starts Gemma again.
+- **Slot:** Gemma has its own class (`rs-gemma`), not the `gpu` slot. A job of
+  60 GiB can run beside it. A larger job needs an agreed window (`live pause`).
+- **Restart:** after a crash, when Gemma does not answer 4 checks in a row, and at
+  boot (user unit with linger). Before the start it waits for 30 GiB of free
+  memory, because heavy does not count GPU memory on this machine.
+- **Alarm:** `alarm.sh` on gx10 asks for one token from the production server every
+  3 minutes. `alarm-remote.sh` on 28palomas looks every 5 minutes if gx10 and that
+  check are alive. Thus an alarm also comes when all of gx10 is off.
+- **Load:** 1 to 4 calls at the same time have the same delay. With 6 to 8, the
+  first sentence is up to 3 s later. With 12, the first replies fail.
 
 What the caller hears in special cases:
 
 - **gx10 restarts during a call:** the message, within about 4 s after the next
-  question. Test mode does not start again by itself after a restart. Run
-  `testmode.sh start`. Then callers hear that the AI is back.
-- **Another job has the GPU:** test mode can not start, so callers hear the
-  message for all of that time.
-- **Test mode ends during a call** (another agent asks for the GPU, or the maximum
-  time): the message. Human support continues.
+  question. In live mode Gemma starts by itself, and callers hear that the AI is back.
+- **An agreed window** (`live pause`): the message for all of that time. Human
+  support continues.
 
 ## The hidden plan before each answer
 
@@ -106,19 +112,23 @@ spoken and not stored.
 
 ## Go-live and rollback
 
-`golive.sh` changes only its own lines in `agent.env` and one mount in the compose
-file. Merge to main first and run `golive.sh on` immediately after it: an agent
-deploy from main between the two steps leaves callers without an AI.
+Take `wl lease rs-prod-deploy` first. `golive.sh` changes only its own lines in
+`agent.env` and one mount in the compose file. It stops when a call is active, or
+when this commit is not in main. Merge to main and run `golive.sh on` immediately
+after it: an agent deploy from main between the two steps leaves callers without
+an AI. After it, a normal agent deploy keeps the settings.
 
 ```bash
-scripts/gemma/testmode.sh start
-scripts/gemma/golive.sh check       # no change
+scripts/gemma/testmode.sh live on
+scripts/gemma/golive.sh check       # Gemma, tunnel, key, no active call; no change
 scripts/gemma/golive.sh on
-scripts/gemma/golive.sh rollback
+scripts/gemma/golive.sh answer      # one answer from the production container
+scripts/gemma/alarm-remote.sh install 28palomas-rtx3090
+scripts/gemma/golive.sh rollback    # Kimi again (--now: also with an active call)
 ```
 
-`rollback` restores the state before `on`. That state used Kimi, an outside LLM.
-Ask the project owner first. Without that approval, use `testmode.sh stop`.
+`rollback` uses the agent image from before `on`. That state used Kimi, an outside
+LLM. Without the approval for that, use `testmode.sh live off`.
 
 ## Camera and safety test
 
