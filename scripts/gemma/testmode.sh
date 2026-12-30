@@ -135,6 +135,7 @@ cmd_live() {
     on)
       if active; then echo "AI test mode is on; stop it first" >&2; exit 1; fi
       case $HERE in *-wt-*) [ -n "${GEMMA_LIVE_TEST:-}" ] || { echo "run this from the main checkout: the units point to it" >&2; exit 1; } ;; esac
+      command -v heavy >/dev/null || { echo "heavy is not on the PATH" >&2; exit 1; }
       mkdir -p "$units"
       cat >"$units/rs-gemma-live.service" <<EOF
 [Unit]
