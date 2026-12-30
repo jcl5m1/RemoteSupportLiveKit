@@ -7,8 +7,8 @@
 # The alarm is a worklog message. It repeats every 6 hours, and a message says
 # when Gemma answers again.
 #
-# It runs on gx10. When all of gx10 is off, no alarm comes from here. Then only
-# the failure log of the backend has entries, when callers call.
+# It runs on gx10 and writes the time of its last check to a file. When all of
+# gx10 is off, alarm-remote.sh on another machine gives the alarm.
 set -uo pipefail
 HOST=${DEPLOY_USER:-johnny_lgitech_net}@${DEPLOY_HOST:-35.253.224.64}
 KEY=${DEPLOY_KEY:-$HOME/.ssh/google_compute_engine}
@@ -16,6 +16,7 @@ SOCK=${GEMMA_REMOTE_DIR:-/home/${DEPLOY_USER:-johnny_lgitech_net}/remote-support
 KEY_FILE=${GEMMA_HOME:-$HOME/rs-gemma}/api-key.env
 STATE=${ALARM_STATE:-$HOME/.local/state/rs-gemma-alarm}
 MODE=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/rs-gemma-mode.state
+HEARTBEAT=${ALARM_HEARTBEAT:-$HOME/.local/state/rs-gemma-heartbeat}
 TO=${ALARM_TO:-ci-remotesupportlivekit@gx10-645d}
 
 # The key goes through stdin on both sides, so ps does not show it.
@@ -29,10 +30,14 @@ answers() {
 }
 send() { ${ALARM_CMD:-wl send --as rs-gemma-alarm@gx10-645d} "$TO" "$1"; }
 
+mkdir -p "$(dirname "$HEARTBEAT")"
+case $(cat "$MODE" 2>/dev/null) in
+  paused*) echo "paused $(date +%s)" >"$HEARTBEAT"; echo "agreed window, no check"; exit 0 ;;
+esac
 for try in 1 2 3; do
   if answers; then
     if [ -e "$STATE" ]; then send "Gemma answers the production server again (#2634)." && rm -f "$STATE"; fi
-    echo ok; exit 0
+    echo "ok $(date +%s)" >"$HEARTBEAT"; echo ok; exit 0
   fi
   [ "$try" = 3 ] || sleep "${RETRY_SECONDS:-20}"
 done
@@ -44,6 +49,7 @@ case $used in
   no) title="TEST, no action necessary" effect="Production does not use Gemma, so this has no effect on callers." ;;
   *) title="Alarm" effect="The check can not reach the production server, so the effect on callers is not known." ;;
 esac
+echo "fail $(date +%s)" >"$HEARTBEAT"
 reason="state on gx10: $(cat "$MODE" 2>/dev/null || echo unknown)"
 echo "ALARM: no answer ($reason)" >&2
 if [ -z "$(find "$STATE" -mmin -360 2>/dev/null)" ]; then
