@@ -343,6 +343,11 @@ class _GuardedStream(llm.LLMStream):
 
         return await asyncio.wait_for(read(), timeout=seconds)
 
+    @staticmethod
+    def _without_plan(ctx: llm.ChatContext) -> str | None:
+        """A failed plan must not cost safety: the pattern's rule, else a general one."""
+        return None if with_rule(ctx) is not ctx else plan.FALLBACK
+
     async def _plan(self, ctx: llm.ChatContext) -> str | None:
         """The rule for this answer (agent/plan.py). None: use the patterns."""
         request = plan.request(ctx) if self._guard._planner is not None else None
@@ -352,14 +357,13 @@ class _GuardedStream(llm.LLMStream):
             line = await self._ask(request, self._guard._planner, self._guard._plan_seconds)
         except Exception as exc:  # noqa: BLE001
             logger.warning("no plan for this answer: %s", type(exc).__name__)
-            return None
+            return self._without_plan(ctx)
         parsed = plan.parse(line)
         if parsed is None:
             logger.warning("the plan is not usable")
-            return None
+            return self._without_plan(ctx)
         logger.debug("plan code %s", parsed[0])
-        last = request.items[-1]
-        return plan.rule(parsed, picture=any(isinstance(c, llm.ImageContent) for c in last.content))
+        return plan.rule(parsed)
 
     async def _run(self) -> None:
         guard = self._guard

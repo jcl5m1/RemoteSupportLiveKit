@@ -199,6 +199,7 @@ async def main():
     ap.add_argument("--split", choices=("dev", "held", "danger", "six", "talk", "para", "act", "keep", "cam", "camkeep"), default="dev")
     ap.add_argument("--cases", type=Path, help="JSONL file with other cases (eval_cases.load)")
     ap.add_argument("--quiet", action="store_true", help="print no result: for a held set")
+    ap.add_argument("--plan-fails", action="store_true", help="the plan request is always too late")
     ap.add_argument("--parallel", type=int, default=3, help="1: for a good measurement of the delay")
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--out", type=Path)
@@ -234,6 +235,8 @@ async def main():
         guard = models.make_agent_llm(settings, on_down=down.append)
     pool = load(args.cases) if args.cases else [c for c in cases() + cases2() + cases3() if c.split == args.split]
     chosen = [c for c in pool if args.only in c.id]
+    if args.plan_fails:
+        guard._plan_seconds = 0.001
     limit = asyncio.Semaphore(args.parallel)
 
     async def one(case):

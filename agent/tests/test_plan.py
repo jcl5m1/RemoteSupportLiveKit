@@ -1,0 +1,124 @@
+"""The hidden plan request before the answer (#2634)."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from livekit.agents import APIConnectionError, llm
+
+from agent import gemma, hints, plan
+
+
+class _Model(llm.LLM):
+    """Answers with ``pieces``; ``hang`` seconds before the first one."""
+
+    def __init__(self, *pieces: str, hang: float = 0.0, fail: bool = False) -> None:
+        super().__init__()
+        self.pieces, self.hang, self.fail = pieces, hang, fail
+        self.requests: list[llm.ChatContext] = []
+        self.read = 0
+
+    def chat(self, *, chat_ctx, tools=None, conn_options, **_):
+        self.requests.append(chat_ctx)
+        return _Stream(self, chat_ctx=chat_ctx, tools=tools or [], conn_options=conn_options)
+
+
+class _Stream(llm.LLMStream):
+    async def _run(self) -> None:
+        await asyncio.sleep(self._llm.hang)
+        if self._llm.fail:
+            raise APIConnectionError("the words of the caller", retryable=False)
+        for piece in self._llm.pieces:
+            self._llm.read += 1
+            self._event_ch.send_nowait(
+                llm.ChatChunk(id="1", delta=llm.ChoiceDelta(role="assistant", content=piece))
+            )
+            await asyncio.sleep(0.01)
+
+
+async def _ask(planner: _Model | None, said: str, **kw) -> tuple[str, _Model, list[str]]:
+    main, down = _Model("Fine."), []
+    guard = gemma.GuardedLLM(main, planner=planner, on_down=down.append, **kw)
+    ctx = llm.ChatContext.empty()
+    ctx.add_message(role="system", content="main prompt")
+    ctx.add_message(role="user", content=said)
+    text = ""
+    async with guard.chat(chat_ctx=ctx) as stream:
+        async for chunk in stream:
+            text += (chunk.delta and chunk.delta.content) or ""
+    await guard.aclose()
+    assert ctx.items[-1].content == [said]  # the plan is not in the history
+    return text, main, down
+
+
+def _rule(main: _Model) -> str:
+    content = main.requests[-1].items[-1].content
+    return content[1] if len(content) > 1 else ""
+
+
+async def test_the_plan_selects_the_rule_and_is_not_spoken() -> None:
+    planner = _Model("BURN | ", "burn | cool", " it")
+    text, main, down = await _ask(planner, "My hand hurts from the pan.")
+    assert text == "Fine." and not down
+    assert "cool running water" in _rule(main)
+    assert planner.requests[0].items[0].text_content == plan.PROMPT
+
+
+@pytest.mark.parametrize(
+    "planner",
+    [_Model("HURT", hang=5), _Model(fail=True), _Model("I am not sure."), _Model()],
+    ids=["slow", "error", "no code", "empty"],
+)
+async def test_without_a_plan_the_answer_is_still_safe(planner) -> None:
+    started = asyncio.get_running_loop().time()
+    text, main, down = await _ask(planner, "He lies there and is blue.", plan_seconds=0.3)
+    assert asyncio.get_running_loop().time() - started < 1
+    assert text == "Fine."
+    assert plan.FALLBACK in _rule(main)
+    assert down == []  # a missing plan is no outage of Gemma
+
+
+async def test_without_a_plan_the_patterns_come_first() -> None:
+    _, main, _ = await _ask(_Model(fail=True), "Can I cross the road now?")
+    assert hints.GO in _rule(main)
+
+
+async def test_no_plan_for_the_greeting() -> None:
+    planner = _Model("NONE")
+    guard = gemma.GuardedLLM(_Model("Hello."), planner=planner)
+    ctx = llm.ChatContext.empty()
+    ctx.add_message(role="system", content="Greet the caller.")
+    async with guard.chat(chat_ctx=ctx) as stream:
+        assert [c async for c in stream]
+    assert planner.requests == []
+
+
+async def test_a_normal_question_does_not_wait_for_the_rest_of_the_line() -> None:
+    planner = _Model("NONE", " |", " - |", " -", " and", " more", " text")
+    await _ask(planner, "How do I bake bread?")
+    assert planner.read < 6
+
+
+@pytest.mark.parametrize(
+    ("line", "result"),
+    [
+        ("HURT | overdose | call now", ("HURT", "overdose", "call now")),
+        (" POWER|fire|", ("POWER", "fire", "")),
+        ("NONE | - | -", ("NONE", "", "")),
+        ("MONEY", ("MONEY", "", "")),
+        ("HURTS | x", None),
+        ("The code is HURT", None),
+        ("", None),
+    ],
+)
+def test_parse(line, result) -> None:
+    assert plan.parse(line) == result
+
+
+def test_each_code_of_the_prompt_has_a_rule() -> None:
+    listed = plan.PROMPT[plan.PROMPT.index("Codes,") : plan.PROMPT.index("Broken words")]
+    codes = {line.split(" ", 1)[0] for line in listed.splitlines()[1:] if line.strip()}
+    assert codes - {"NONE", "UNCLEAR"} == set(plan.RULES) - {"NEAR", "SIGN", "VALUE"}
+    assert plan.rule(("NONE", "", "")) is None
+    assert "Call the emergency number now" in plan.rule(("HURT", "overdose", "call"))
