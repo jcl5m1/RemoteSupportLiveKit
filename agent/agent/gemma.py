@@ -240,6 +240,7 @@ class GuardedLLM(llm.LLM):
         probe_seconds: float = 5.0,
         on_down: Callable[[str], None] | None = None,
         on_up: Callable[[], None] | None = None,
+        on_refused: Callable[[str], None] | None = None,
         planner: llm.LLM | None = None,
         plan_seconds: float = 1.2,
     ) -> None:
@@ -253,6 +254,8 @@ class GuardedLLM(llm.LLM):
         self._probe_seconds = probe_seconds
         self._on_down = on_down
         self._on_up = on_up
+        self._on_refused = on_refused
+        self._refused = False
         self._down = False
         self._probe_task: asyncio.Task | None = None
         self._message_since: float | None = None
@@ -307,6 +310,13 @@ class GuardedLLM(llm.LLM):
             self._on_down(code)
         if self._probe is not None and self._inner is not None:
             self._probe_task = asyncio.create_task(self._wait_until_up())
+
+    def mark_refused(self, code: str) -> None:
+        """Also the short request was refused. One entry in the failure log until a
+        request works again."""
+        if self._on_refused is not None and not self._refused:
+            self._on_refused(code)
+        self._refused = True
 
     async def _wait_until_up(self) -> None:
         while True:
@@ -416,11 +426,14 @@ class _GuardedStream(llm.LLMStream):
                     except Exception as exc:
                         if self._sent or not refused(exc):
                             raise
-                        logger.error("llm_refused model=%s code=%s", guard.model, type(exc).__name__)
+                        code = type(exc).__name__
+                        logger.error("llm_refused model=%s code=%s", guard.model, code)
                 else:
+                    guard.mark_refused(code)
                     self._say(NOT_ACCEPTED)  # no outage: the next turn is tried again
                     return
             if done:
+                guard._refused = False
                 return
             code = "empty_reply"
         except Exception as exc:  # noqa: BLE001

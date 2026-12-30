@@ -51,6 +51,11 @@ A wrong setting (an outside model ID, an outside address) also gives the message
   `tunnel-setup.sh test` proves the limits.
 - On the VM, the tunnel ends in `/var/lib/gemma-tunnel/live` (mode 700). The agent
   container mounts this folder. `/var/lib/gemma-tunnel/test` is for tests.
+- **After `tunnel-setup.sh remove` and `install`, make the agent container again.** The
+  folder is new, but the container still has the old one, so the agent finds no AI. A
+  `docker compose restart` is not sufficient. On the VM, with no active call:
+  `sudo docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate agent`,
+  then `golive.sh answer` on gx10. A normal restart of the tunnel does not need this.
 - The server works offline (`HF_HUB_OFFLINE`), sends no statistics and does not
   log requests.
 
@@ -58,9 +63,12 @@ A wrong setting (an outside model ID, an outside address) also gives the message
 
 Gemma has 16384 tokens for the prompt and the answer. `agent/agent/fit.py` keeps a
 long request within this limit: the system prompt, the caller's first words, older
-words about a danger, and the newest turns. A normal call is not changed. When
-Gemma refuses a request (HTTP 400), this is no outage: the agent tries one time with
-a short text, else it asks the caller to say it again.
+words about a danger, and the newest turns. A normal call is not changed. Over 10,000
+tokens, it cuts the request to about 6,000. The start of the request then stays the same
+for many turns, so Gemma can use its cache. When Gemma refuses a request (HTTP 400),
+this is no outage: the agent tries one time with a short text, else it asks the caller
+to say it again. The failure log then gets `agent_error`, component `llm`, code
+`refused:<error>`, one time until a request works again.
 
 ## Model
 
@@ -132,7 +140,7 @@ spoken and not stored.
 Take `wl lease rs-prod-deploy` first. `golive.sh` changes only its own lines in
 `agent.env` and one mount in the compose file. It stops when a call is active, or
 when this commit is not in main. Merge to main and run `golive.sh on` immediately
-after it: an deploy script refuses an agent deploy while production still has the old
+after it: the deploy script refuses an agent deploy while production still has the old
 settings. After it, a normal agent deploy keeps the settings. When `on` stops in the
 middle, repeat it or run `rollback`.
 
@@ -145,6 +153,10 @@ scripts/gemma/golive.sh answer      # one answer from the production container
 scripts/gemma/alarm-remote.sh install 28palomas-rtx3090
 scripts/gemma/golive.sh rollback    # Kimi again (--now: also with an active call)
 ```
+
+`rollback` stops when the backend is newer than the saved agent, and shows how to roll back
+the backend first (`--keep-backend`: go on). Each agent fix after `on` is lost.
+Test after a change of the script: `scripts/gemma/test_golive.sh`.
 
 **Only `golive.sh rollback` is a valid way back.** The rollback commands in
 `deploy-backend-gcp.sh` restore an old image with the new settings, and that agent

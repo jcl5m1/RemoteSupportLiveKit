@@ -123,7 +123,13 @@ class Call:
         self.up = asyncio.Event()
         self.texts: list[str] = []
         self.closed: list[object] = []
-        self.llm = models.make_agent_llm(settings, on_down=self.down.append, on_up=self.up.set)
+        self.refused: list[str] = []
+        self.llm = models.make_agent_llm(
+            settings,
+            on_down=self.down.append,
+            on_up=self.up.set,
+            on_refused=self.refused.append,
+        )
         self.session = AgentSession(llm=self.llm)
         self.session.on("close", self.closed.append)
         self.session.on(
@@ -246,8 +252,12 @@ async def test_a_refused_request_is_no_outage(server) -> None:
         for _ in range(4):
             assert await call.turn() == gemma.NOT_ACCEPTED
         assert call.down == [] and not call.up.is_set() and not call.closed
+        assert call.refused == ["APIStatusError"]  # one entry in the failure log
         server.mode = "ok"
         assert await call.turn() == "Press the red button."
+        server.mode = "too_long"
+        await call.turn()
+        assert len(call.refused) == 2
 
 
 async def test_a_slow_answer_has_a_total_limit(server, monkeypatch) -> None:

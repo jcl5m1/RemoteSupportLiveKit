@@ -52,12 +52,29 @@ agent works: the supporter is silent".
 the backend keeps each supporter without sign-in silent. A rollback of only the backend
 works, but the heartbeat rule is then off.
 
+### While Gemma is on (#2634)
+
+Look first, on the VM: `sudo grep ^LLM_MODEL= agent.env`. If it shows `local:gemma`:
+
+- **The only rollback of the agent is `scripts/gemma/golive.sh rollback`**, on gx10. The
+  image `agent:rollback` is not valid: an agent from before Gemma finds no AI with the
+  settings of Gemma, and callers get no answer. Do not use the commands for the agent below.
+- `golive.sh rollback` stops when the backend is newer than the saved agent. It shows the
+  commands for the backend. Do them first, then repeat it.
+- It goes back to the agent from before Gemma: each later fix of the agent is lost. To undo
+  only one bad agent change, revert the commit in main and deploy the agent.
+- It uses Kimi again, an outside LLM: get the approval of the project owner first.
+- Do not deploy the agent from a checkout from before Gemma. It has no guard, and the
+  effect is the same as with the image `agent:rollback`. Merge main first.
+
+### Without Gemma
+
 Each deploy keeps the image before it as `:rollback`. On the VM, in the folder of
 `docker-compose.prod.yml`, with no active call:
 
 ```bash
 R=us-central1-docker.pkg.dev/hermes-458420/remote-support
-for c in backend agent; do   # this order
+for c in backend agent; do   # this order. While Gemma is on: only "backend"
   sudo docker tag $R/$c:rollback $R/$c:latest
   sudo docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate $c
   sleep 30; sudo docker compose -f docker-compose.prod.yml ps $c

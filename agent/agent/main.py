@@ -247,6 +247,9 @@ async def _run_session(
         settings,
         on_down=lambda code: reporter.report("agent_error", component="llm", code=f"down:{code}"),
         on_up=lambda: _say_ai_is_back(session, state),
+        on_refused=lambda code: reporter.report(
+            "agent_error", component="llm", code=f"refused:{code}"
+        ),
     )
     ctx.add_shutdown_callback(llm_guard.aclose)
 

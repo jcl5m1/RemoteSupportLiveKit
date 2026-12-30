@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 from livekit.agents import llm
 
 from agent.fit import MAX_TOKENS, SMALL_TOKENS, fit, tokens
@@ -64,3 +66,31 @@ def test_other_scripts_count_more() -> None:
 def test_the_second_try_is_much_smaller() -> None:
     out = fit(_ctx(*_long(400)), SMALL_TOKENS)
     assert sum(tokens(i) for i in out.items[1:]) <= SMALL_TOKENS
+
+
+def test_the_start_of_a_long_call_stays_the_same_for_many_turns() -> None:
+    """The server caches the start of a request. A new start costs 1.5 s."""
+    turns = _long(300)
+    turns.insert(7, ("user", "The stove is still on."))
+    starts, sizes = [], []
+    for i in range(120):
+        turns.append(("user", f"New turn {i} about the weather and the garden. " * 2))
+        out = fit(_ctx(*turns))
+        starts.append(tuple(_texts(out)[:6]))
+        sizes.append(sum(tokens(x) for x in out.items[1:]))
+        assert _texts(out)[-1] == turns[-1][1]
+        assert "The stove is still on." in _texts(out)
+    changes = sum(a != b for a, b in itertools.pairwise(starts))
+    assert changes <= 1
+    assert max(sizes) <= MAX_TOKENS and min(sizes) >= MAX_TOKENS * 0.4
+
+
+def test_the_limit_itself_does_not_change_a_call() -> None:
+    turns = _long(400)
+    while sum(tokens(i) for i in _ctx(*turns).items[1:]) > MAX_TOKENS:
+        turns.pop()
+    ctx = _ctx(*turns)
+    assert fit(ctx) is ctx
+    ctx.add_message(role="user", content="word " * 200)
+    size = sum(tokens(i) for i in fit(ctx).items[1:])
+    assert 5_000 <= size <= 8_000  # about 6000, and what is kept

@@ -110,6 +110,7 @@ def make_agent_llm(
     *,
     on_down: Callable[[str], None] | None = None,
     on_up: Callable[[], None] | None = None,
+    on_refused: Callable[[str], None] | None = None,
 ) -> GuardedLLM:
     """LLM of the support agent, with a spoken message while Gemma is down.
     A wrong setting also gives the message: the call must not be silent."""
@@ -121,6 +122,7 @@ def make_agent_llm(
         "probe_seconds": settings.llm_probe_seconds,
         "on_down": on_down,
         "on_up": on_up,
+        "on_refused": on_refused,
     }
     spec = settings.llm_model
     try:
