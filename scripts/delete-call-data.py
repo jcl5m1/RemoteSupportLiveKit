@@ -88,8 +88,10 @@ def main() -> int:
         if rows in ("active", "pending"):
             raise SystemExit("the session is not over: end the call first")
         count = f"{'1' if rows else 'no'} session with its transcript, recordings and failures"
-        delete = (f"DELETE FROM data_purges WHERE session_id = '{key}';"
-                  f" DELETE FROM sessions WHERE id = '{key}';"
+        # The data_purges row says that the session was deleted; it has no content.
+        delete = (f"DELETE FROM sessions WHERE id = '{key}';"
+                  f" INSERT INTO data_purges (session_id, requested_by, objects_deleted,"
+                  f" utterances_deleted) VALUES ('{key}', 'delete-call-data.py', 0, 0);"
                   f" DELETE FROM media_access WHERE target = 'session/{key}';")
     else:
         count = psql(f"SELECT count(*) FROM call_events WHERE call_id = '{key}'") + " call events"

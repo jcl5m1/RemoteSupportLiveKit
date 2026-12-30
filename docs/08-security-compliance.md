@@ -141,8 +141,8 @@ before launch.
   local mirror (`scripts/sync-recordings.py`). They stay until someone deletes them.
 - **One call, everywhere:** `scripts/delete-call-data.py --session ID` or
   `--call CODE` (#2628).
-- **Transcript rows** are pruned by a scheduled job on the same horizon, so the
-  database doesn't outlive the media it describes.
+- **Transcript rows** are not pruned. The planned job does not exist, so the
+  database outlives the media.
 - **On request:** `DELETE /v1/sessions/{id}/data` purges GCS objects, transcript
   rows, and exports; writes a `data_purges` tombstone; sets `state='purged'`.
   Requires an `admin` claim.
