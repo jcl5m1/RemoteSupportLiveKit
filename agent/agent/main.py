@@ -159,9 +159,6 @@ class SupportAgent(Agent):
 
         # "End the call" and its confirmation: no reply, and no feedback text.
         if self.join_notice is not None and self.join_notice.claims_turn():
-            # "No, I want to talk to a person."
-            if self.person_request is not None and not self.join_notice.ending:
-                self.person_request.on_turn(new_message.text_content or "", answered=True)
             raise agents.StopResponse()
 
         # Before the gates below: feedback also works with the AI off and
@@ -346,6 +343,9 @@ async def _run_session(
         ),
         delete_room=lambda: rooms.delete_room(api.DeleteRoomRequest(room=ctx.room.name)),
         on_error=lambda exc: reporter.error("join_notice", exc),
+        wants_person=lambda text: (
+            agent.person_request is not None and agent.person_request.wants(text)
+        ),
     )
     agent.join_notice.attach()
     agent.join_notice.start_heartbeat()

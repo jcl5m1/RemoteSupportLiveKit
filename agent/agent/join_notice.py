@@ -380,6 +380,7 @@ class JoinNotice:
         remove_supporter: Callable[[str], Awaitable[object]],
         delete_room: Callable[[], Awaitable[object]],
         on_error: Callable[[BaseException], None],
+        wants_person: Callable[[str], bool] = lambda text: False,
         delay: float = NOTICE_DELAY_SECONDS,
     ) -> None:
         self._session = session
@@ -388,6 +389,7 @@ class JoinNotice:
         self._room = room
         self._speech = speech
         self._permit_speech = permit_speech
+        self._wants_person = wants_person
         self._remove_supporter = remove_supporter
         self._delete_room = delete_room
         self._on_error = on_error
@@ -441,7 +443,14 @@ class JoinNotice:
     def claims(self, text: str) -> bool:
         """These words can be for this class: do not send them to the LLM. Without
         a side effect, because the LLM request can start before the end of the turn."""
+        if self._other_request(text, end_request(text)):
+            return False
         return time.monotonic() < self._confirm_until or self._request(text) is not EndRequest.NO
+
+    def _other_request(self, text: str, clear: EndRequest) -> bool:
+        """The caller asks for a person (person_request.py), and does not clearly end
+        the call. The same words can hold an emergency, which the LLM must answer."""
+        return clear is not EndRequest.YES and self._wants_person(text)
 
     def _request(self, text: str) -> EndRequest:
         request = end_request(text)
@@ -460,10 +469,6 @@ class JoinNotice:
         self._claimed_until = 0.0
         return claimed
 
-    @property
-    def ending(self) -> bool:
-        return self._ending
-
     def _on_words(self, text: str) -> None:
         now = time.monotonic()
         before, at = self._last_words
@@ -472,6 +477,15 @@ class JoinNotice:
             return
         self._last_words = (words, now)
         clear = end_request(text)
+        if self._other_request(text, clear):
+            if now < self._confirm_until:
+                # The call goes on. The question must stop: while it plays, the SDK
+                # does not handle the turn of the caller at all.
+                self._session.interrupt(force=True)
+            self._confirm_until = self._claimed_until = 0.0
+            self._asking = None
+            self._questions = 0
+            return
         request = self._request(text)
         if now - at < 4 and _ENDS_NEGATED.search(before):
             # "Do not ... hang up", with a pause

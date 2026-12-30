@@ -45,6 +45,9 @@ sentence with two messages:
 | The request and other words | The alert goes out at once, without a word. The LLM answers the caller. Then comes the fixed text, when nobody speaks. After 60 s without such a moment, it does not come |
 | Possibly a request: "support for my phone" | The LLM answers. Then: "Do you want me to alert a support person?" |
 
+A clear request for a person also ends the question "Do you want to end the call?". Only
+a clear "Hang up" wins over it.
+
 There is no list of emergency words, because such a list always has gaps. The texts are
 short (at most 18 words), and the caller can interrupt them. A new text replaces an old
 one. When a supporter joins, the text stops and the spoken notice comes.
@@ -105,4 +108,7 @@ python3 -c "import secrets,base64; n=secrets.randbelow(2**255)+1; print(base64.u
 
 Put it in `WEB_PUSH_PRIVATE_KEY` of the backend. Without it, only the open page rings.
 Deploy the backend before the agent: an older backend does not know the request, and
-the caller then hears that the alert was not sent.
+the caller then hears "I do not know if the alert went out". This is the other order
+than for #2716, and it is safe because both parts of #2716 are live already. Roll back
+the agent first, then the backend. To a version before #2716, use the order of the
+[runbook](runbooks/agent-worker-down.md) for that step.

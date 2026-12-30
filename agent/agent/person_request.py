@@ -214,6 +214,10 @@ class PersonRequest:
             if left > -RESTART_SECONDS:
                 self._start_timer(max(left, 0))
 
+    def wants(self, text: str) -> bool:
+        """A clear request for a person, also with other words around it."""
+        return self._state.mode is not AgentMode.ASSISTED and find_wish(text)[0] is Wish.YES
+
     def claims(self, text: str) -> bool:
         """True if these words need no answer of the LLM. While a supporter is in the
         call, the caller speaks with that person. Without a side effect."""
@@ -236,9 +240,8 @@ class PersonRequest:
                 return Wish.YES, others
         return (wish, True) if wish is Wish.ASK else (None, True)
 
-    def on_turn(self, text: str, *, answered: bool = False) -> bool:
-        """The turn of the caller is complete. True: the LLM must not answer it.
-        ``answered``: another dialog has these words, so no LLM answer comes."""
+    def on_turn(self, text: str) -> bool:
+        """The turn of the caller is complete. True: the LLM must not answer it."""
         if self._state.mode is AgentMode.ASSISTED:
             return False
         wish, more = self._wish(text)
@@ -246,7 +249,7 @@ class PersonRequest:
         self._confirm_until = 0.0
         if wish is None:
             return False
-        llm_first = more and self._state.ai_enabled and not answered
+        llm_first = more and self._state.ai_enabled
         if wish is Wish.YES:
             if self._asking is None or self._asking.done():
                 self._asking = self._spawn(self._ask(after_answer=llm_first))

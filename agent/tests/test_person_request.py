@@ -283,6 +283,7 @@ class _Call:
             session=self.session, state=self.state, sink=self.sink, room=self.room, speech=None,
             permit_speech=None, remove_supporter=None, delete_room=None,
             on_error=self.errors.append, delay=0,
+            wants_person=lambda text: self.asked.wants(text),
         )
         self.asked = PersonRequest(
             state=self.state, session=self.session, room=self.room, say=notice.say_fixed,
@@ -486,15 +487,51 @@ async def test_the_question(monkeypatch):
         assert len(call.requests) == 1
 
 
-async def test_the_end_dialog_does_not_eat_the_request():
-    """Review 12."""
+@pytest.mark.parametrize(
+    ("text", "llm"),
+    [("No, I want to talk to a person", False), ("There is a fire. I need a human.", True)],
+)
+async def test_the_question_about_the_end_does_not_eat_the_request(text, llm, monkeypatch):
+    """Review 12, and the question of #2716, which comes again after unclear words. While
+    it plays, the SDK does not handle a turn: so it must stop."""
+    monkeypatch.setattr("agent.main.get_agent_settings", _settings)
     async with _Call(("alerted", 1)) as call:
-        await call.says("cut off the call")
-        await asyncio.sleep(0.2)
-        assert not await call.says("No, I want to talk to a person")
+        call.session.output.audio.hold = True
+        assert not await call.says("cut off the call")
         async with asyncio.timeout(5):
-            while answer("alerted", 1) not in call.spoken():
+            while (question := call.session.current_speech) is None:
                 await asyncio.sleep(0.01)
+        assert not question.allow_interruptions
+        assert call.agent.join_notice.claims("maybe") and not call.agent.join_notice.claims(text)
+        assert await call.says(text) is llm
+        async with asyncio.timeout(2):
+            await question.wait_for_playout()
+        assert question.interrupted
+        call.session.output.audio.hold = False
+        await asyncio.sleep(0.1)
+        assert len(call.requests) == 1
+        assert not call.agent.join_notice.claims("What is this?")  # the question is over
+        assert call.errors == []
+
+
+async def test_a_clear_end_wins_over_the_request():
+    async with _Call() as call:
+        ended = []
+
+        async def end_call():
+            ended.append(True)
+
+        call.state.end_call = end_call
+        await call.says("Hang up. I want to talk to a person.")
+        await asyncio.sleep(0.5)
+        assert ended == [True]
+
+
+async def test_with_a_supporter_the_question_about_the_end_stays():
+    async with _Call(mode=AgentMode.ASSISTED) as call:
+        await call.says("cut off the call")
+        await asyncio.sleep(0.1)
+        assert call.agent.join_notice.claims("I want to talk to a person")
 
 
 async def test_only_the_newest_text_of_the_button():
