@@ -199,6 +199,9 @@ me" with the page closed.
 | Undo it in the code | Revert its merge on main (`git revert -m 1`), but **keep the file** `backend/alembic/versions/20261230_0011_support_requests.py`. Deploy the agent, then the backend, with the deploy script. This also removes the changes of #2748 |
 | The AI before Gemma (Kimi) | **Only `scripts/gemma/golive.sh rollback --keep-backend`**, on gx10. It is an outside LLM: the project owner must approve it |
 
+These commands also undo each release after #2666. To undo only the release after it
+(#2742, #2756, #2760), use the [runbook](runbooks/agent-worker-down.md).
+
 On the VM. The commands stop when a call is active, and write the deploy record:
 
 ```bash

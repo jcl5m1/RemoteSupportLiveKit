@@ -293,6 +293,9 @@ async def test_a_request_for_a_person_is_no_comment() -> None:
         "There is a fire.",
         "I smell gas in the kitchen.",
         "Help, my husband fell and does not wake up.",
+        # The patterns of outage.py do not know these: the request is enough.
+        "I feel dizzy and my arm is numb, I need a human.",
+        "The outlet is hot and it smells strange, I need a person.",
     ],
 )
 async def test_a_danger_leaves_the_dialog(danger) -> None:
@@ -353,10 +356,23 @@ async def test_a_normal_comment_stays_a_comment(comment) -> None:
     assert call.store.saved[0]["comment"] == comment
 
 
-async def test_more_words_than_the_request_stay_a_comment() -> None:
+async def test_a_request_with_other_words_is_also_saved() -> None:
     call = _Call()
     await call.turn("Feedback")
-    assert await call.turn("I want to talk to a person when the camera is off.")
+    await call.turn("It is slow.")
+    assert not await call.turn("I want to talk to a person, the answers are bad.")
+    await call.until_idle()
+    (added,) = call.store.added
+    assert added["comment"] == "It is slow. I want to talk to a person, the answers are bad."
+    assert added["status"] == "partial"
+
+
+async def test_words_about_a_person_without_a_request_stay_a_comment() -> None:
+    call = _Call()
+    await call.turn("Feedback")
+    assert await call.turn("Nobody answered when I asked for a person.")
+    assert await call.turn("I want to talk to a person when the camera is off.")  # not clear
+    assert await call.turn("The person at the store was nice.")
     await call.until_idle()
     assert len(call.store.saved) == 1
 
@@ -365,6 +381,7 @@ async def test_with_a_supporter_a_request_stays_a_comment() -> None:
     call = _Call(mode=AgentMode.ASSISTED)
     await call.turn("Feedback")
     assert await call.turn("I want to talk to a person.")
+    assert await call.turn("The voice is slow, I need a human.")
 
 
 async def test_no_comment_asks_again_once() -> None:

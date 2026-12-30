@@ -439,7 +439,7 @@ class FeedbackFlow:
         """True if ``on_turn`` can take this turn. For an LLM request that starts
         before ``on_turn``: a comment must not go to the LLM (#2684)."""
         text = text.strip()
-        if self._left is None and _is_danger(text):
+        if self._left is None and self._needs_answer(text):
             return False
         if self.active or self._left is not None:
             return True
@@ -459,8 +459,8 @@ class FeedbackFlow:
             return True  # on_transcript has these words
         if not text:
             return self.active
-        if _is_danger(text):
-            self._leave_for_danger(text)
+        if self._needs_answer(text):
+            self._leave_with_words(text)
             return False
         if self._phase is Phase.IDLE:
             return self._on_idle_turn(text)
@@ -484,10 +484,18 @@ class FeedbackFlow:
         self._add_words(text, plain)
         return True
 
-    def _leave_for_danger(self, text: str) -> None:
-        """The AI must answer this now, and PersonRequest gets it too. The patterns also
-        find some words of a normal comment ("When there was a fire, you were slow"), so
-        the comment is saved with these words."""
+    def _needs_answer(self, text: str) -> bool:
+        """A danger, or a request for a person with other words around it. Those words can
+        be an emergency that the patterns do not know."""
+        if _is_danger(text):
+            return True
+        return self._state.mode is not AgentMode.ASSISTED and find_wish(text) == (Wish.YES, True)
+
+    def _leave_with_words(self, text: str) -> None:
+        """The AI must answer this now, and PersonRequest gets it too. It can also be a
+        normal comment ("When there was a fire, you were slow"), so the comment is saved
+        with these words."""
+        self._no_feedback = ""
         self._last_question = text[:MAX_CONTEXT_CHARS]
         item = self._item
         if self._phase is Phase.IDLE:

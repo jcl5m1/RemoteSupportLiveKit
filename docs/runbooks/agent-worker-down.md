@@ -74,6 +74,29 @@ Look first, on the VM: `sudo grep ^LLM_MODEL= agent.env`. If it shows `local:gem
   Then run `scripts/gemma/golive.sh answer` on gx10. `agent:b7e7006` is a fixed tag.
   `agent:before-2755` is the fixed image from before the release `6f393a6` (2026-12-30). It has
   Gemma and the heartbeat, and works with the backend `9bdc59f`.
+- **To undo the release of #2742, #2756 and #2760 (2026-12-30):** the fixed images
+  `before-2742` are the agent `6f393a6` and the backend `9bdc59f`. Both keep Gemma, and the
+  release has no migration. Each works with the new version of the other, so for one of
+  them, take only its name from the list. The line `exec uvicorn` in the compose file on
+  the VM can stay. On the VM, in the folder of `docker-compose.prod.yml`:
+
+  ```bash
+  ( R=us-central1-docker.pkg.dev/hermes-458420/remote-support
+    C="sudo docker compose -f docker-compose.prod.yml"
+    for p in agent:6f393a6 backend:9bdc59f; do
+      c=${p%%:*}
+      n=$(echo "select count(*) from sessions s where state = 'active' and exists (select 1 from session_participants p where p.session_id = s.id and p.role <> 'agent' and p.left_at is null)" |
+        $C exec -T postgres psql -U rs -d remote_support -At)
+      [ "$n" = 0 ] || { echo "STOPPED before $c. Active calls: ${n:-the check failed}" >&2; exit 1; }
+      sudo docker tag $R/$c:before-2742 $R/$c:latest || exit 1
+      $C up -d --no-deps --force-recreate $c || exit 1
+      echo "rollback before-2742 ${p#*:} $(date -u +%Y-%m-%dT%H:%M:%SZ)" | sudo tee deployed-$c.txt
+      sleep 30; $C ps $c
+    done )
+  ```
+
+  Then run `scripts/gemma/golive.sh answer` on gx10. In the code: `git revert -m 1` of the
+  merge, and deploy both.
 - **To go back to the AI before Gemma (Kimi):** only `scripts/gemma/golive.sh rollback`, on
   gx10. An image from before Gemma finds no AI with the settings of Gemma, and callers get
   no answer. Do not use the commands for the agent below.
