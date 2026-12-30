@@ -121,14 +121,23 @@ The merge to main changes `mobile/`, so GitHub builds the app at once, as a prer
 This is before the backend deploy. Phones do not get it by themselves, but do the deploy
 soon after the merge.
 
-Give the live images fixed names, because the next deploy moves `:rollback`. On the VM:
+Give the live images fixed names, because the next deploy moves `:rollback`. Do this **one
+time only**. A deploy that stops because of a call has already moved `:latest`, so a
+second try would give the name to the new image. The commands stop if the name is there,
+and they use the image that runs. On the VM:
 
 ```bash
 R=us-central1-docker.pkg.dev/hermes-458420/remote-support
 cat deployed-backend.txt deployed-agent.txt   # expected: a8543cb and 59504b2
-sudo docker tag $R/backend:latest $R/backend:before-2666
-sudo docker tag $R/agent:latest $R/agent:before-2666
+for c in backend agent; do
+  if sudo docker image inspect $R/$c:before-2666 >/dev/null 2>&1; then echo "$c: done before"; continue; fi
+  id=$(sudo docker inspect -f '{{.Image}}' $(sudo docker compose -f docker-compose.prod.yml ps -q $c))
+  [ -n "$id" ] && sudo docker tag $id $R/$c:before-2666 && echo "$c:before-2666 = $id"
+done
 ```
+
+Done on 2026-12-30 for the release `9bdc59f`: `backend:before-2666` is `b3b2bd031723`
+(`a8543cb`), `agent:before-2666` is `0c8031104e4e` (`59504b2`).
 
 **1. The key for web push**, one time, on the VM, before the deploy. It goes into
 `backend.env`, and nobody sees it. If a key is there already, the command changes nothing.
@@ -190,15 +199,21 @@ me" with the page closed.
 | Undo it in the code | Revert its merge on main (`git revert -m 1`), but **keep the file** `backend/alembic/versions/20261230_0011_support_requests.py`. Deploy the agent, then the backend, with the deploy script. This also removes the changes of #2748 |
 | The AI before Gemma (Kimi) | **Only `scripts/gemma/golive.sh rollback --keep-backend`**, on gx10. It is an outside LLM: the project owner must approve it |
 
-On the VM, with no active call:
+On the VM. The commands stop when a call is active, and write the deploy record:
 
 ```bash
-R=us-central1-docker.pkg.dev/hermes-458420/remote-support
-for c in agent backend; do
-  sudo docker tag $R/$c:before-2666 $R/$c:latest
-  sudo docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate $c
-  sleep 30; sudo docker compose -f docker-compose.prod.yml ps $c
-done
+( R=us-central1-docker.pkg.dev/hermes-458420/remote-support
+  C="sudo docker compose -f docker-compose.prod.yml"
+  for p in agent:59504b2 backend:a8543cb; do
+    c=${p%%:*}
+    n=$(echo "select count(*) from sessions s where state = 'active' and exists (select 1 from session_participants p where p.session_id = s.id and p.role <> 'agent' and p.left_at is null)" |
+      $C exec -T postgres psql -U rs -d remote_support -At)
+    [ "$n" = 0 ] || { echo "STOPPED before $c. Active calls: ${n:-the check failed}" >&2; exit 1; }
+    sudo docker tag $R/$c:before-2666 $R/$c:latest || exit 1
+    $C up -d --no-deps --force-recreate $c || exit 1
+    echo "rollback before-2666 ${p#*:} $(date -u +%Y-%m-%dT%H:%M:%SZ)" | sudo tee deployed-$c.txt
+    sleep 30; $C ps $c
+  done )
 ```
 
 Then run `scripts/gemma/golive.sh answer` on gx10. The agent `59504b2` has Gemma and the
