@@ -709,6 +709,222 @@
         }
       }
     },
+    "/v1/sessions/{session_id}/failures": {
+      "post": {
+        "tags": [
+          "failures"
+        ],
+        "summary": "Report Failures",
+        "description": "Failures that the agent worker saw. Auth: service. Idempotent.",
+        "operationId": "report_failures_v1_sessions__session_id__failures_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "x-service-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Service-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentFailureRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentFailureResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/failures": {
+      "get": {
+        "tags": [
+          "failures"
+        ],
+        "summary": "List Failed Sessions",
+        "description": "Sessions with failures, newest first. ``before`` is ``next_before`` of\nthe previous page.",
+        "operationId": "list_failed_sessions_v1_admin_failures_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 365,
+              "minimum": 1,
+              "default": 30,
+              "title": "Days"
+            }
+          },
+          {
+            "name": "failure_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_.:-]{1,80}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Failure Type"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailedSessionPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/failures/{session_id}": {
+      "get": {
+        "tags": [
+          "failures"
+        ],
+        "summary": "Failed Session",
+        "description": "One session: failures, recordings with signed URLs, and the transcript.",
+        "operationId": "failed_session_v1_admin_failures__session_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailedSessionDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/webhooks/livekit": {
       "post": {
         "tags": [
@@ -1569,6 +1785,69 @@
   },
   "components": {
     "schemas": {
+      "AgentFailureIn": {
+        "properties": {
+          "client_failure_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,80}$",
+            "title": "Client Failure Id"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "agent_error",
+              "agent_no_answer",
+              "agent_slow_answer"
+            ],
+            "title": "Type"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Occurred At"
+          },
+          "detail": {
+            "$ref": "#/components/schemas/FailureDetail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "client_failure_id",
+          "type",
+          "occurred_at"
+        ],
+        "title": "AgentFailureIn"
+      },
+      "AgentFailureRequest": {
+        "properties": {
+          "failures": {
+            "items": {
+              "$ref": "#/components/schemas/AgentFailureIn"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Failures"
+          }
+        },
+        "type": "object",
+        "required": [
+          "failures"
+        ],
+        "title": "AgentFailureRequest"
+      },
+      "AgentFailureResponse": {
+        "properties": {
+          "accepted": {
+            "type": "integer",
+            "title": "Accepted"
+          }
+        },
+        "type": "object",
+        "required": [
+          "accepted"
+        ],
+        "title": "AgentFailureResponse"
+      },
       "AgentMode": {
         "type": "string",
         "enum": [
@@ -2035,6 +2314,393 @@
           "consent_text"
         ],
         "title": "CreateSessionResponse"
+      },
+      "FailedSession": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Session Id"
+          },
+          "session_type": {
+            "type": "string",
+            "enum": [
+              "human",
+              "ai_only",
+              "not_joined"
+            ],
+            "title": "Session Type"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "failure_count": {
+            "type": "integer",
+            "title": "Failure Count"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Counts"
+          },
+          "last_failure_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last Failure At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "session_type",
+          "created_at",
+          "failure_count",
+          "counts",
+          "last_failure_at"
+        ],
+        "title": "FailedSession"
+      },
+      "FailedSessionDetail": {
+        "properties": {
+          "session": {
+            "$ref": "#/components/schemas/FailedSession"
+          },
+          "failures": {
+            "items": {
+              "$ref": "#/components/schemas/FailureOut"
+            },
+            "type": "array",
+            "title": "Failures"
+          },
+          "recordings": {
+            "items": {
+              "$ref": "#/components/schemas/FailureRecording"
+            },
+            "type": "array",
+            "title": "Recordings"
+          },
+          "transcript": {
+            "items": {
+              "$ref": "#/components/schemas/FailureUtterance"
+            },
+            "type": "array",
+            "title": "Transcript"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session",
+          "failures",
+          "recordings",
+          "transcript"
+        ],
+        "title": "FailedSessionDetail"
+      },
+      "FailedSessionPage": {
+        "properties": {
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/FailedSession"
+            },
+            "type": "array",
+            "title": "Sessions"
+          },
+          "next_before": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Before"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sessions"
+        ],
+        "title": "FailedSessionPage"
+      },
+      "FailureDetail": {
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.:-]{1,80}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "component": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.:-]{1,80}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Component"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.:-]{1,80}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ParticipantRole"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 86400000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elapsed Ms"
+          },
+          "limit_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 86400000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "FailureDetail",
+        "description": "Codes and numbers only. A free-text field could carry private speech,\nso there is none, and unknown fields are refused."
+      },
+      "FailureOut": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "title": "Type"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Occurred At"
+          },
+          "detail": {
+            "$ref": "#/components/schemas/FailureDetail"
+          },
+          "session_offset_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Offset Ms"
+          },
+          "recording_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recording Id"
+          },
+          "recording_offset_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recording Offset Ms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "type",
+          "source",
+          "occurred_at",
+          "detail"
+        ],
+        "title": "FailureOut"
+      },
+      "FailureRecording": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RecordingKind"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ParticipantRole"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/RecordingState"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "mime_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mime Type"
+          },
+          "download_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "state"
+        ],
+        "title": "FailureRecording"
+      },
+      "FailureUtterance": {
+        "properties": {
+          "start_ms": {
+            "type": "integer",
+            "title": "Start Ms"
+          },
+          "role": {
+            "$ref": "#/components/schemas/ParticipantRole"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "start_ms",
+          "role",
+          "text"
+        ],
+        "title": "FailureUtterance"
       },
       "HTTPValidationError": {
         "properties": {

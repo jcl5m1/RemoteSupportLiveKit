@@ -34,7 +34,8 @@ from ..models import (
     SessionParticipant,
     SessionState,
 )
-from ..services import dispatch, egress, transcripts
+from ..services import dispatch, egress, failures, transcripts
+from ..services.livekit_tokens import is_agent_identity
 
 router = APIRouter(prefix="/v1/webhooks", tags=["webhooks"])
 settings = get_settings()
@@ -87,6 +88,7 @@ async def _dispatch(request: Request, event) -> None:
         "track_published": _handle_track_published,
         "track_unpublished": _handle_track_unpublished,
         "participant_left": _handle_participant_left,
+        "participant_connection_aborted": _handle_connection_aborted,
         "egress_started": _handle_egress,
         "egress_updated": _handle_egress,
         "egress_ended": _handle_egress,
@@ -109,9 +111,21 @@ def _role_for_identity(session: Session, identity: str) -> ParticipantRole | Non
         return ParticipantRole.CALLER
     if identity == session.support_identity:
         return ParticipantRole.SUPPORT
-    if identity == "agent":
+    if is_agent_identity(identity):
         return ParticipantRole.AGENT
     return None
+
+
+def _joined_at(participant) -> datetime:
+    """When LiveKit saw the join. Not the time of this request: LiveKit sends a
+    webhook again when the answer is slow, and queues the ones behind it."""
+    ms = getattr(participant, "joined_at_ms", 0) or getattr(participant, "joined_at", 0) * 1000
+    return datetime.fromtimestamp(ms / 1000, UTC) if ms else datetime.now(UTC)
+
+
+def _event_time(event) -> datetime:
+    created = getattr(event, "created_at", 0)
+    return datetime.fromtimestamp(created, UTC) if created else datetime.now(UTC)
 
 
 async def _ensure_participant_egress(
@@ -138,6 +152,7 @@ async def _ensure_participant_egress(
             )
         else:
             logger.exception("start_participant_egress failed for %s", role.value)
+            await failures.recording_refused(session.id, RecordingKind.PARTICIPANT, role, exc)
 
 
 async def _handle_room_started(request: Request, event) -> None:
@@ -180,7 +195,7 @@ async def _handle_participant_joined(request: Request, event) -> None:
             )
         )
         participant = result.scalar_one_or_none()
-        now = datetime.now(UTC)
+        now = _joined_at(event.participant)
         if participant is None:
             participant = SessionParticipant(
                 session_id=session.id,
@@ -190,13 +205,15 @@ async def _handle_participant_joined(request: Request, event) -> None:
                 joined_at=now,
             )
             db.add(participant)
-        else:
+        elif participant.joined_at != now:  # a rejoin, not a repeated webhook
+            participant.identity = identity
             participant.joined_at = now
             participant.left_at = None
             if display_name:
                 participant.display_name = display_name
 
-        if session.started_at is None:
+        # The transcript zero point is the first human, not the agent.
+        if session.started_at is None and role in egress.HUMAN_ROLES:
             session.started_at = now
 
         changed_mode = False
@@ -300,6 +317,9 @@ async def _handle_track_published(request: Request, event) -> None:
                     )
                 else:
                     logger.exception("start_room_composite_egress failed")
+                    await failures.recording_refused(
+                        session.id, RecordingKind.ROOM_COMPOSITE, None, exc
+                    )
 
 
 async def _handle_track_unpublished(request: Request, event) -> None:
@@ -330,8 +350,17 @@ async def _handle_participant_left(request: Request, event) -> None:
             )
         )
         participant = result.scalar_one_or_none()
-        if participant is not None:
-            participant.left_at = datetime.now(UTC)
+        if participant is None:
+            # LiveKit drops a join webhook that waited too long.
+            participant = SessionParticipant(
+                session_id=session.id,
+                role=role,
+                identity=identity,
+                display_name=event.participant.name or None,
+                joined_at=_joined_at(event.participant),
+            )
+            db.add(participant)
+        participant.left_at = _event_time(event)
 
         is_human = role in (ParticipantRole.CALLER, ParticipantRole.SUPPORT)
         if is_human and session.agent_mode != AgentMode.WRAP_UP:
@@ -354,6 +383,18 @@ async def _handle_participant_left(request: Request, event) -> None:
         else:
             await db.commit()
 
+    await failures.participant_left(session.id, role, event.participant)
+
+
+async def _handle_connection_aborted(request: Request, event) -> None:
+    """A participant could not finish the connection to the room."""
+    session = await _session_by_room(event.room.name)
+    if session is None:
+        return
+    role = _role_for_identity(session, event.participant.identity)
+    if role is not None:
+        await failures.connection_aborted(session.id, role, event.participant)
+
 
 async def _handle_egress(request: Request, event) -> None:
     info = event.egress_info
@@ -368,8 +409,10 @@ async def _handle_egress(request: Request, event) -> None:
         session = session_result.scalar_one_or_none()
         if session is None:
             return
-        await egress.apply_egress_info(db, session.id, info)
+        recording = await egress.apply_egress_info(db, session.id, info)
         await db.commit()
+    if recording is not None:
+        await failures.recording_failed(recording)
 
 
 async def _handle_room_finished(request: Request, event) -> None:
@@ -391,3 +434,5 @@ async def _handle_room_finished(request: Request, event) -> None:
             await transcripts.export_transcript(db, request.app.state.gcs_client, session)
         except Exception:  # noqa: BLE001
             logger.exception("Transcript export failed for session %s", session.id)
+
+    await failures.check_finished_session(session.id)

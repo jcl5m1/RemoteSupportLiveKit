@@ -283,6 +283,32 @@ Response `200` with counts.
 
 ---
 
+## Failure log
+
+See [06](06-recording-transcripts.md#failure-log) for the failure types.
+
+### `POST /v1/sessions/{id}/failures`
+
+Auth: service key (agent worker). Body: `{"failures": [{"client_failure_id",
+"type", "occurred_at", "detail"}]}`. `type` is `agent_error`, `agent_no_answer`
+or `agent_slow_answer`. `detail` accepts only `code`, `component`, `kind`,
+`role`, `elapsed_ms` and `limit_ms`; other fields and free text give `422`.
+Idempotent on `client_failure_id`. Response: `{"accepted": n}` (new rows).
+
+### `GET /v1/admin/failures`
+
+Auth: support user with `admin` claim. Sessions with failures, newest first.
+Query: `days` (1-365, default 30), `failure_type`, `limit` (max 200), `before`
+(the `next_before` of the previous page).
+
+### `GET /v1/admin/failures/{session_id}`
+
+Auth: support user with `admin` claim. The failures with their position in the
+session and in the best recording, the recordings with signed URLs, and the
+transcript. `404` if the session has no failures.
+
+---
+
 ## Open calls
 
 Plain multi-party A/V rooms joined by link only (no sign-in, consent, or agent). Disabled unless `OPEN_CALLS_ENABLED=true`; all endpoints return `404`
@@ -418,14 +444,18 @@ handler idempotent, because LiveKit retries.
 | Event | Handler action |
 |---|---|
 | `room_started` | mark session `active` |
-| `participant_joined` | upsert `session_participants`; set `started_at` if null; if support → notify agent of mode change; if caller or support and `recording_enabled` → **start Participant Egress** for that person (idempotent: one live egress per role; 429 → background retry) |
+| `participant_joined` | upsert `session_participants`; set `started_at` if null (caller or support only); if support → notify agent of mode change; if caller or support and `recording_enabled` → **start Participant Egress** for that person (idempotent: one live egress per role; 429 → background retry) |
 | `track_published` | same idempotent Participant Egress start as a fallback (skip agent, skip if `recording_enabled=false`); when both humans have a recording row or this event supplies the second role, start Room Composite Egress |
 | `track_unpublished` | no-op (egress ends on its own) |
-| `participant_left` | set `left_at`; if a human left → mode `WRAP_UP` |
+| `participant_left` | set `left_at`; if a human left → mode `WRAP_UP`; log a dropped connection |
+| `participant_connection_aborted` | log a dropped connection |
 | `egress_started` | `recordings.state = active` |
 | `egress_updated` | mirror state |
 | `egress_ended` | set `state`, `gcs_uri`, `duration_ms`, `size_bytes`, or `error` |
-| `room_finished` | set `ended_at`, state `completed`, trigger transcript export |
+| `room_finished` | set `ended_at`, state `completed`, trigger transcript export, check the session for missing parts (failure log) |
+
+The agent joins with the identity `agent-<job id>`, which the LiveKit SDK sets.
+Join and leave times come from the event, because LiveKit repeats webhooks.
 
 A support session uses at most three concurrent egresses (two Participant, one
 Room Composite). The LiveKit Cloud Build plan refuses concurrent egresses past

@@ -7,7 +7,7 @@ import base64
 import json
 import logging
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 import structlog
@@ -16,19 +16,17 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from google.cloud import storage as gcs
 from livekit import api
-from sqlalchemy import select
 from starlette._utils import get_route_path
 from starlette.requests import Request
 
 from . import local_storage
 from .base_path import BasePathMiddleware, url_for_path
 from .config import get_settings
-from .db import AsyncSessionLocal, engine
+from .db import engine
 from .degraded_clients import DegradedGCSClient, DegradedLiveKitAPI
 from .local_storage import LocalStorageClient
-from .models import Session, SessionState
-from .routers import agent, calls, recordings, sessions, transcripts, webhooks
-from .services import egress
+from .routers import agent, calls, failures, recordings, sessions, transcripts, webhooks
+from .services import egress, idle_sweeper
 
 logger = logging.getLogger("remote-support-backend")
 
@@ -58,36 +56,16 @@ def _configure_logging(log_level: str) -> None:
 
 
 async def _sweep_idle_sessions(app: FastAPI, interval_seconds: int) -> None:
-    """End sessions that have been active without updates for too long."""
+    """End abandoned sessions and catch up recordings (services/idle_sweeper.py)."""
     while True:
         await asyncio.sleep(interval_seconds)
         settings = get_settings()
-        cutoff = datetime.now(UTC) - timedelta(seconds=settings.idle_session_timeout_seconds)
         try:
-            async with AsyncSessionLocal() as db:
-                result = await db.execute(
-                    select(Session).where(
-                        Session.state == SessionState.ACTIVE,
-                        Session.updated_at < cutoff,
-                    )
-                )
-                stale_sessions = result.scalars().all()
-                for session in stale_sessions:
-                    session.state = SessionState.COMPLETED
-                    session.ended_at = datetime.now(UTC)
-                    try:
-                        await app.state.lkapi.room.delete_room(
-                            api.DeleteRoomRequest(room=session.room_name)
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        logger.warning(
-                            "sweeper failed to delete room %s: %s", session.room_name, exc
-                        )
-                await db.commit()
-                if stale_sessions:
-                    logger.info(
-                        "idle session sweeper closed %d session(s)", len(stale_sessions)
-                    )
+            closed = await idle_sweeper.close_abandoned_sessions(
+                app.state.lkapi, timedelta(seconds=settings.idle_session_timeout_seconds)
+            )
+            if closed:
+                logger.info("idle session sweeper closed %d session(s)", closed)
         except Exception:  # noqa: BLE001
             logger.exception("idle session sweeper failed")
         try:
@@ -190,6 +168,8 @@ def create_app() -> FastAPI:
     app.include_router(agent.router)
     app.include_router(transcripts.router)
     app.include_router(recordings.router)
+    app.include_router(failures.router)
+    app.include_router(failures.admin_router)
     app.include_router(webhooks.router)
     app.include_router(calls.router)
 

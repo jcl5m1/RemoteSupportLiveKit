@@ -147,6 +147,55 @@ strictly better than dropping a support call because a recorder hiccuped.
 Egresses stop automatically when the room ends. Explicit `stop_egress` is only
 needed for the "stop recording mid-call" feature, which is not in scope.
 
+## Failure log
+
+Each failure in a support session is one `session_failures` row (#2616). An
+admin sees the failed sessions at `/support-web/failures/`: the list, then for
+one session the failures, the recording at the time of the failure, and the
+transcript.
+
+| Type | Written by | Condition |
+|---|---|---|
+| `recording_refused` | backend | LiveKit refused the egress start, also after the retries. A later successful start removes the row. |
+| `recording_failed` | backend | an egress started, then failed or was aborted |
+| `recording_missing` | backend | at the end of the session, an expected egress has no `recordings` row and no refusal |
+| `dropped_connection` | backend | a person left with a LiveKit reason that is not a hang-up (for example `CONNECTION_TIMEOUT`), or could not finish the connection |
+| `unclean_end` | backend | the idle sweeper closed the session (`room_gone`, `abandoned_room`), or the caller never joined |
+| `agent_missing` | backend | the agent never joined the call |
+| `agent_error` | agent, backend | an STT, LLM or TTS error that the SDK does not retry, a crash of the job, or a lost agent connection |
+| `agent_no_answer` | agent | no agent voice `NO_ANSWER_SECONDS` (20) after the caller stopped, or the caller left after a long wait |
+| `agent_slow_answer` | agent | the agent voice started later than `SLOW_ANSWER_SECONDS` (6) after the caller stopped |
+
+Rules:
+
+- A row holds codes and numbers. It never holds speech or an error message,
+  because a provider can put the caller's words in a message.
+- Writes are idempotent (`dedupe_key`). A session has at most
+  `FAILURE_MAX_PER_SESSION` (100) rows.
+- An error in the log never breaks a call. The backend and the agent only write
+  it to their container log.
+- `recording_missing` and `agent_missing` need a call of at least
+  `FAILURE_MIN_CALL_SECONDS` (10). Test sessions without metered features
+  (`X-Test-Skip-Metered`) have no such rows.
+- Open calls are not in this log.
+
+Code: `backend/app/services/failures.py`, `backend/app/routers/failures.py`,
+`agent/agent/failures.py`, `backend/app/static/support-web/failures/`. The
+spoken feedback of the caller (#2617) gets its own section on the same page.
+
+The page uses Google sign-in in the browser. This needs `FIREBASE_WEB_API_KEY`
+on the server, and the host name in the Firebase console under Authentication >
+Settings > Authorized domains.
+
+### Idle sweeper
+
+The sweeper closes a session only when nobody is in its room. The `sessions`
+row changes only on control events, not when people speak. After
+`IDLE_SESSION_TIMEOUT_SECONDS` without a control event, the sweeper asks LiveKit
+who is in the room. A caller or a supporter in the room keeps the session open.
+If LiveKit gives no answer, the session stays open until the next sweep
+(`backend/app/services/idle_sweeper.py`).
+
 ## Transcript pipeline
 
 ```

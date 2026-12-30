@@ -53,8 +53,14 @@ def make_support_identity(user_id: str) -> str:
     return f"{SUPPORT_PREFIX}{user_id}"
 
 
+def is_agent_identity(identity: str) -> bool:
+    """The LiveKit SDK names a dispatched agent ``agent-<job id>``
+    (``JobRequest.accept``), not the bare ``agent`` of the transcript rows."""
+    return identity == AGENT_IDENTITY or identity.startswith(f"{AGENT_IDENTITY}-")
+
+
 def role_from_identity(identity: str) -> ParticipantRole | None:
-    if identity == AGENT_IDENTITY:
+    if is_agent_identity(identity):
         return ParticipantRole.AGENT
     if identity.startswith(CALLER_PREFIX):
         return ParticipantRole.CALLER

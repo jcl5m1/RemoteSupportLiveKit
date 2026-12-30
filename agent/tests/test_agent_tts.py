@@ -109,10 +109,14 @@ async def test_call_goes_on_when_speech_fails(monkeypatch, caplog) -> None:
     speaker = _Speaker()
     texts: list[str] = []
     closed: list[object] = []
+    reported: list[bool] = []
 
     with caplog.at_level(logging.INFO, logger="support-agent"):
         session = AgentSession(
-            llm=_ReplyLLM(), tts=models.make_agent_tts(_settings(), session_id="s1")
+            llm=_ReplyLLM(),
+            tts=models.make_agent_tts(
+                _settings(), session_id="s1", on_failed=lambda: reported.append(True)
+            ),
         )
         session.output.audio = speaker
         session.on("close", closed.append)
@@ -131,3 +135,4 @@ async def test_call_goes_on_when_speech_fails(monkeypatch, caplog) -> None:
     assert broken.calls > 1  # it tries the real voice again
     failed = [r for r in caplog.records if r.getMessage().startswith("tts_failed session=s1")]
     assert len(failed) == 1
+    assert reported == [True]

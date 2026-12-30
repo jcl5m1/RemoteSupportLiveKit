@@ -71,6 +71,11 @@ class AgentSettings(BaseSettings):
     agent_wake_phrases: str = "hey assistant,hey agent,hey ai"
     heartbeat_seconds: int = 30
 
+    # --- Failure log (#2616, agent/failures.py) -----------------------------
+    # From the end of the caller's speech to the start of the agent's voice.
+    slow_answer_seconds: float = 6.0
+    no_answer_seconds: float = 20.0
+
     # --- Translation bridge (agent_name="translation-agent") ----------------
     # Multilingual STT with provider-side language detection. Default is
     # AssemblyAI universal streaming multilingual: deepgram nova-3:multi is

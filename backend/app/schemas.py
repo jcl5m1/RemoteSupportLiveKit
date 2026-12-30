@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .models import AgentMode, ParticipantRole, RecordingKind, RecordingState, UtteranceSource
+
+FAILURE_CODE_PATTERN = r"^[A-Za-z0-9_.:-]{1,80}$"
 
 # --- shared ------------------------------------------------------------
 
@@ -262,3 +265,88 @@ class TranscriptExportUrls(BaseModel):
 class RecordingsResponse(BaseModel):
     recordings: list[RecordingInfo]
     transcript: TranscriptExportUrls | None = None
+
+
+# --- failure log (#2616) ------------------------------------------------
+
+
+class FailureDetail(BaseModel):
+    """Codes and numbers only. A free-text field could carry private speech,
+    so there is none, and unknown fields are refused."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    code: str | None = Field(default=None, pattern=FAILURE_CODE_PATTERN)
+    component: str | None = Field(default=None, pattern=FAILURE_CODE_PATTERN)
+    kind: str | None = Field(default=None, pattern=FAILURE_CODE_PATTERN)
+    role: ParticipantRole | None = None
+    elapsed_ms: int | None = Field(default=None, ge=0, le=86_400_000)
+    limit_ms: int | None = Field(default=None, ge=0, le=86_400_000)
+
+
+class AgentFailureIn(BaseModel):
+    client_failure_id: str = Field(pattern=FAILURE_CODE_PATTERN)
+    type: Literal["agent_error", "agent_no_answer", "agent_slow_answer"]
+    occurred_at: datetime
+    detail: FailureDetail = Field(default_factory=FailureDetail)
+
+
+class AgentFailureRequest(BaseModel):
+    failures: list[AgentFailureIn] = Field(max_length=50)
+
+
+class AgentFailureResponse(BaseModel):
+    accepted: int
+
+
+class FailureOut(BaseModel):
+    type: str
+    source: str
+    occurred_at: datetime
+    detail: FailureDetail
+    # Position in the session, from sessions.started_at (the transcript clock).
+    session_offset_ms: int | None = None
+    # Position in the recording that contains the failure, if there is one.
+    recording_id: int | None = None
+    recording_offset_ms: int | None = None
+
+
+class FailedSession(BaseModel):
+    session_id: uuid.UUID
+    session_type: Literal["human", "ai_only", "not_joined"]
+    created_at: datetime
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+    duration_ms: int | None = None
+    failure_count: int
+    counts: dict[str, int]
+    last_failure_at: datetime
+
+
+class FailedSessionPage(BaseModel):
+    sessions: list[FailedSession]
+    next_before: datetime | None = None
+
+
+class FailureRecording(BaseModel):
+    id: int
+    kind: RecordingKind
+    role: ParticipantRole | None = None
+    state: RecordingState
+    started_at: datetime | None = None
+    duration_ms: int | None = None
+    mime_type: str | None = None
+    download_url: str | None = None
+
+
+class FailureUtterance(BaseModel):
+    start_ms: int
+    role: ParticipantRole
+    text: str
+
+
+class FailedSessionDetail(BaseModel):
+    session: FailedSession
+    failures: list[FailureOut]
+    recordings: list[FailureRecording]
+    transcript: list[FailureUtterance]

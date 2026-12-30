@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Failed sessions — Remote Support</title>
+  <style>
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    :root { color-scheme: dark; --line: #3c4043; --muted: #9aa0a6; --panel: #292a2d; --accent: #8ab4f8; }
+    body { margin: 0; font: 15px/1.45 Roboto, system-ui, sans-serif; background: #202124; color: #e8eaed; }
+    header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+    h1 { font-size: 18px; margin: 0; }
+    h2 { font-size: 16px; margin: 20px 0 8px; }
+    main { padding: 16px; max-width: 1100px; margin: 0 auto; }
+    button, select { font: inherit; color: inherit; background: var(--panel); border: 1px solid #5f6368; border-radius: 6px; padding: 7px 12px; }
+    button { cursor: pointer; }
+    button:focus-visible, select:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #202124; }
+    #who { margin-left: auto; color: var(--muted); font-size: 13px; }
+    #message { min-height: 1.45em; color: #f6aea9; }
+    .filters { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+    .scroll { overflow-x: auto; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--muted); font-weight: 500; font-size: 13px; }
+    .tag { display: inline-block; margin: 0 4px 4px 0; padding: 1px 8px; border-radius: 10px; background: #5c2b29; }
+    .muted { color: var(--muted); }
+    video { width: 100%; max-height: 55vh; background: #000; border-radius: 6px; }
+    #transcript { max-height: 45vh; overflow-y: auto; background: var(--panel); border-radius: 6px; padding: 8px 12px; }
+    #transcript p { margin: 4px 0; }
+    #transcript p.near { background: #41331c; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Failed sessions</h1>
+    <span id="who"></span>
+    <button id="signIn" class="primary" hidden>Sign in with Google</button>
+  </header>
+  <main>
+    <div id="message" role="status"></div>
+
+    <section id="listView" hidden>
+      <div class="filters">
+        <label>Failure <select id="typeFilter"><option value="">All</option></select></label>
+        <label>Period
+          <select id="daysFilter">
+            <option value="1">1 day</option><option value="7">7 days</option>
+            <option value="30" selected>30 days</option><option value="365">1 year</option>
+          </select>
+        </label>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Last failure</th><th>Session</th><th>Length</th><th>Failures</th><th></th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <p id="empty" class="muted" hidden>No failed sessions in this period.</p>
+      <button id="more" hidden>Show more</button>
+    </section>
+
+    <section id="detailView" hidden>
+      <button id="back">Back to the list</button>
+      <p id="summary"></p>
+      <h2>Failures</h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Time in call</th><th>Failure</th><th>Detail</th><th></th></tr></thead>
+          <tbody id="failures"></tbody>
+        </table>
+      </div>
+      <!-- #2617: the caller's spoken feedback goes here, as its own section with
+           the same "Play" control. Fill it from the detail response in
+           failures.js showDetail(). -->
+      <h2>Recording</h2>
+      <div class="filters"><label>File <select id="recordingSelect"></select></label></div>
+      <p id="noRecording" class="muted" hidden>This session has no file to play.</p>
+      <video id="player" controls preload="metadata"></video>
+      <h2>Transcript</h2>
+      <div id="transcript"></div>
+    </section>
+  </main>
+  <script type="module" src="failures.js"></script>
+</body>
+</html>

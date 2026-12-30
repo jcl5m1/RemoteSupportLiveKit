@@ -15,6 +15,7 @@ models against a self-hosted LiveKit server.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from livekit.agents import DEFAULT_API_CONNECT_OPTIONS, inference, llm, stt, tts
@@ -95,7 +96,9 @@ def make_tts(spec: str, settings: AgentSettings) -> tts.TTS:
     )
 
 
-def make_agent_tts(settings: AgentSettings, *, session_id: str) -> tts.TTS:
+def make_agent_tts(
+    settings: AgentSettings, *, session_id: str, on_failed: Callable[[], None] | None = None
+) -> tts.TTS:
     """TTS for the support agent: real speech, with tones while it fails.
 
     Without the fallback, a TTS failure (provider error, used-up inference
@@ -123,5 +126,7 @@ def make_agent_tts(settings: AgentSettings, *, session_id: str) -> tts.TTS:
                 session_id,
                 settings.tts_model,
             )
+            if on_failed is not None:
+                on_failed()
 
     return adapter

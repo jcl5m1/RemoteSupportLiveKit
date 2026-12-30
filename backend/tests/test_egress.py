@@ -28,8 +28,9 @@ ENDED_NS = 1793375728550359000
 def test_ts_to_datetime_accepts_seconds_ms_and_ns() -> None:
     expected = datetime(2026, 10, 30, 15, 55, 17, tzinfo=UTC)
     assert egress.ts_to_datetime(1793375717) == expected
-    assert egress.ts_to_datetime(1793375717320) == expected
-    assert egress.ts_to_datetime(STARTED_NS) == expected
+    # The fraction stays: the failures page seeks in the file with it (#2616).
+    assert egress.ts_to_datetime(1793375717320) == expected.replace(microsecond=320000)
+    assert egress.ts_to_datetime(STARTED_NS) == expected.replace(microsecond=320593)
 
 
 def _track_info(egress_id: str, session_id: uuid.UUID, status, *, done: bool) -> api.EgressInfo:
@@ -107,7 +108,7 @@ async def test_egress_webhooks_with_ns_timestamps_complete_the_recording(app) ->
     assert rec.mime_type == "audio/ogg"
     # FileInfo.duration is nanoseconds: 11_000_000_000 ns -> 11_000 ms.
     assert rec.duration_ms == 11_000
-    assert rec.started_at == datetime(2026, 10, 30, 15, 55, 17, tzinfo=UTC)
+    assert rec.started_at == datetime(2026, 10, 30, 15, 55, 17, 320593, tzinfo=UTC)
     assert rec.ended_at is not None and rec.ended_at > rec.started_at
 
 

@@ -176,7 +176,7 @@ parsing the body. Handlers must be idempotent — LiveKit retries, and a duplica
   abandoned sessions cost nothing.
 - A session with a caller but no support and no activity should auto-terminate.
   Set `empty_timeout` and `departure_timeout` on the room, and add a sweeper that
-  ends `active` sessions with no media for `IDLE_SESSION_TIMEOUT_SECONDS`
+  ends `active` sessions with nobody in the room for `IDLE_SESSION_TIMEOUT_SECONDS`
   (default 900).
 - Agent cost per session is bounded by the room's `max_duration`. Set it
   (default 2 hours) so a forgotten call cannot run indefinitely.

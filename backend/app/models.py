@@ -275,6 +275,35 @@ class AgentEvent(Base):
     )
 
 
+class SessionFailure(Base):
+    """One failure in a support session (#2616). See services/failures.py.
+
+    ``detail`` holds only codes and numbers, never speech or error text.
+    ``dedupe_key`` makes every write idempotent within the session.
+    """
+
+    __tablename__ = "session_failures"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    # Text, not a Postgres enum: a new failure type needs no migration.
+    failure_type: Mapped[str] = mapped_column(Text, nullable=False)
+    source: Mapped[str] = mapped_column(Text, nullable=False)  # backend | agent
+    dedupe_key: Mapped[str] = mapped_column(Text, nullable=False)
+    detail: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        Index("ux_session_failures_key", "session_id", "dedupe_key", unique=True),
+        Index("ix_session_failures_time", "occurred_at"),
+    )
+
+
 class ConsentEvent(Base):
     __tablename__ = "consent_events"
 

@@ -131,12 +131,15 @@ def app():
     # Point all DB-using modules at the test session factory.
     import app.db as db_module
     import app.routers.agent as agent_module
+    import app.routers.failures as failures_router_module
     import app.routers.recordings as recordings_module
     import app.routers.sessions as sessions_module
     import app.routers.transcripts as transcripts_module
     import app.routers.webhooks as webhooks_module
     import app.services.call_events as call_events_module
     import app.services.egress as egress_module
+    import app.services.failures as failures_module
+    import app.services.idle_sweeper as idle_sweeper_module
     import app.services.rate_limit as rate_limit_module
 
     for module in (
@@ -149,6 +152,9 @@ def app():
         egress_module,
         rate_limit_module,
         call_events_module,
+        failures_module,
+        failures_router_module,
+        idle_sweeper_module,
     ):
         module.AsyncSessionLocal = _TestSessionLocal
     return app

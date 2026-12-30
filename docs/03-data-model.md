@@ -170,6 +170,22 @@ Event types: `agent_dispatched`, `agent_joined`, `mode_changed`,
 `ai_enabled_changed`, `agent_interrupted`, `tool_called`, `agent_error`,
 `agent_left`, `support_directive`.
 
+### `session_failures`
+
+One row for each failure in a support session (#2616). The backend and the agent
+worker write it. Types and conditions: [06](06-recording-transcripts.md#failure-log).
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `bigserial` PK | |
+| `session_id` | `uuid` FK NOT NULL | `ON DELETE CASCADE` |
+| `failure_type` | `text` NOT NULL | for example `recording_failed` |
+| `source` | `text` NOT NULL | `backend` or `agent` |
+| `dedupe_key` | `text` NOT NULL | unique with `session_id`, so a repeated write has no effect |
+| `detail` | `jsonb` NOT NULL default `'{}'` | codes and numbers only; never speech or error text |
+| `occurred_at` | `timestamptz` NOT NULL | |
+| `created_at` | `timestamptz` NOT NULL | |
+
 ### `consent_events`
 
 | Column | Type | Notes |

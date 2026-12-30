@@ -55,6 +55,13 @@ class Settings(BaseSettings):
     room_max_duration_seconds: int = 7200
     idle_session_timeout_seconds: int = 900
 
+    # --- Failure log (#2616) --------------------------------------------
+    # A person must be in the call this long before a missing recording or a
+    # missing agent counts as a failure.
+    failure_min_call_seconds: float = 10.0
+    # The log stops at this number of failures for one session.
+    failure_max_per_session: int = 100
+
     # --- Consent & retention -------------------------------------------
     consent_text_version: str = "v1.0"
     allow_unrecorded_fallback: bool = False

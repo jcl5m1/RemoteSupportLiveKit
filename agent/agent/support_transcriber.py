@@ -9,15 +9,29 @@ requirement -- add it to the caller pipeline instead.
 from __future__ import annotations
 
 import asyncio
+import logging
+from collections.abc import Callable
 
 from livekit import rtc
 from livekit.agents import llm, stt
 
 from .models import make_stt
 
+logger = logging.getLogger("support-agent.support-stt")
+
 
 class SupportTranscriber:
-    def __init__(self, *, session, agent, state, sink, settings) -> None:
+    def __init__(
+        self,
+        *,
+        session,
+        agent,
+        state,
+        sink,
+        settings,
+        on_error: Callable[[BaseException], None] | None = None,
+    ) -> None:
+        self._on_error = on_error
         self._session = session
         self._agent = agent
         self._state = state
@@ -40,6 +54,7 @@ class SupportTranscriber:
             if track.kind != rtc.TrackKind.KIND_AUDIO:
                 return
             self._task = asyncio.create_task(self.attach(track, participant.identity))
+            self._task.add_done_callback(self._task_done)
 
         @room.on("track_unsubscribed")
         def _on_track_unsubscribed(
@@ -50,6 +65,14 @@ class SupportTranscriber:
                 return
             if self._task is not None and not self._task.done():
                 self._task.cancel()
+
+    def _task_done(self, task: asyncio.Task) -> None:
+        """The task has no awaiter: without this, an STT failure is silent."""
+        if task.cancelled() or (exc := task.exception()) is None:
+            return
+        logger.error("support transcription stopped", exc_info=exc)
+        if self._on_error is not None:
+            self._on_error(exc)
 
     async def attach(self, track: rtc.AudioTrack, identity: str) -> None:
         """Pump frames into STT, drain finals. Interims are discarded (FR-6.3)."""

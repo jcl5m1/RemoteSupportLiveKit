@@ -32,6 +32,7 @@ from livekit.agents import Agent, AgentSession, llm, room_io
 from . import models
 from .config import get_agent_settings
 from .control import ControlPlane
+from .failures import AnswerWatch, FailureReporter, wire_failure_sources
 from .prompts import compose_instructions, is_direct_address
 from .state import AgentMode, SessionState
 from .support_transcriber import SupportTranscriber
@@ -49,8 +50,13 @@ server = agents.AgentServer(
 
 class SupportAgent(Agent):
     def __init__(
-        self, state: SessionState, sink: TranscriptSink, camera: CallerCamera | None = None
+        self,
+        state: SessionState,
+        sink: TranscriptSink,
+        camera: CallerCamera | None = None,
+        watch: AnswerWatch | None = None,
     ) -> None:
+        self._watch = watch
         self._state = state
         self._sink = sink
         self._camera = camera
@@ -90,13 +96,27 @@ class SupportAgent(Agent):
             raise agents.StopResponse()
         if self._camera is not None and not self._camera.add_to(new_message):
             logger.info("vision on, but no caller camera frame for this turn")
+        if self._watch is not None:
+            self._watch.expect_answer()
 
 
 @server.rtc_session(agent_name="support-agent")
 async def entrypoint(ctx: agents.JobContext) -> None:
     settings = get_agent_settings()
     meta = json.loads(ctx.job.metadata or "{}")
+    reporter = FailureReporter(meta["session_id"], settings)
+    ctx.add_shutdown_callback(reporter.aclose)
+    try:
+        await _run_session(ctx, meta, settings, reporter)
+    except Exception as exc:
+        # The caller hears nothing in this case, so it must be in the log.
+        reporter.error("start", exc)
+        raise
 
+
+async def _run_session(
+    ctx: agents.JobContext, meta: dict, settings, reporter: FailureReporter
+) -> None:
     # Reconcile durable state from the backend. The worker is stateless per job
     # (NFR-5); Postgres is the source of truth for ai_enabled and mode.
     state = await SessionState.load(meta["session_id"], settings)
@@ -104,7 +124,12 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     sink = TranscriptSink(state=state, settings=settings)
     ctx.add_shutdown_callback(sink.flush_and_close)
 
-    tts = models.make_agent_tts(settings, session_id=state.session_id)
+    tts = models.make_agent_tts(
+        settings,
+        session_id=state.session_id,
+        # The call continues with tones, so no session error reports this.
+        on_failed=lambda: reporter.report("agent_error", component="tts", code="speech_failed"),
+    )
 
     # LiveKit Inference IDs, or ``local:`` self-hosted models (agent/models.py).
     # Local STT is utterance-at-a-time, so the session needs a VAD to cut speech.
@@ -127,7 +152,14 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     )
 
     camera = CallerCamera(meta["caller_identity"]) if settings.agent_vision else None
-    agent = SupportAgent(state, sink=sink, camera=camera)
+    watch = AnswerWatch(
+        reporter,
+        slow_seconds=settings.slow_answer_seconds,
+        no_answer_seconds=settings.no_answer_seconds,
+        may_speak=lambda: state.ai_enabled and state.mode is not AgentMode.WRAP_UP,
+    )
+    wire_failure_sources(session, ctx.room, state.caller_identity, reporter, watch)
+    agent = SupportAgent(state, sink=sink, camera=camera, watch=watch)
     if state.chat_context.messages:
         await agent.update_chat_ctx(state.chat_context)
 
@@ -158,7 +190,12 @@ async def entrypoint(ctx: agents.JobContext) -> None:
 
     # Support audio: STT only, no path to generate_reply.
     support_stt = SupportTranscriber(
-        session=session, agent=agent, state=state, sink=sink, settings=settings
+        session=session,
+        agent=agent,
+        state=state,
+        sink=sink,
+        settings=settings,
+        on_error=lambda exc: reporter.error("support_stt", exc),
     )
     await support_stt.watch(ctx.room)
 
@@ -173,13 +210,15 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     # pipeline is waiting on caller speech, prompt a proactive greeting now.
     if state.mode is AgentMode.SOLO:
         logger.info("generating proactive greeting")
+        watch.expect_answer()
         try:
             handle = await session.generate_reply(
                 instructions="Greet the caller briefly and ask how you can help today."
             )
             logger.info("proactive greeting handle: %s", handle)
-        except Exception:
+        except Exception as exc:
             logger.exception("proactive greeting failed")
+            reporter.error("greeting", exc)
 
 
 def _wire_mode_transitions(

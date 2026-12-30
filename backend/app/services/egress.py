@@ -31,6 +31,7 @@ from .. import metrics
 from ..config import get_settings
 from ..db import AsyncSessionLocal
 from ..models import ParticipantRole, Recording, RecordingKind, RecordingState, Session
+from . import failures
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -115,7 +116,7 @@ async def start_participant_egress(
         )
 
         # Commits, which also releases the advisory lock.
-        return await _upsert_recording(
+        recording = await _upsert_recording(
             db,
             session_id=session.id,
             egress_id=info.egress_id,
@@ -123,6 +124,9 @@ async def start_participant_egress(
             role=role,
             track_sid=None,
         )
+    # A later start succeeded, so an earlier refusal is not a failure.
+    await failures.clear(session.id, failures.refused_key(RecordingKind.PARTICIPANT, role))
+    return recording
 
 
 async def start_room_composite_egress(
@@ -159,7 +163,7 @@ async def start_room_composite_egress(
             )
         )
 
-        return await _upsert_recording(
+        recording = await _upsert_recording(
             db,
             session_id=session.id,
             egress_id=info.egress_id,
@@ -167,6 +171,8 @@ async def start_room_composite_egress(
             role=None,
             track_sid=None,
         )
+    await failures.clear(session.id, failures.refused_key(RecordingKind.ROOM_COMPOSITE, None))
+    return recording
 
 
 async def _upsert_recording(
@@ -236,7 +242,12 @@ def is_concurrency_limit(exc: BaseException) -> bool:
     )
 
 
-async def _retry_on_egress_limit(label: str, start: Callable[[], Awaitable[None]]) -> None:
+async def _retry_on_egress_limit(
+    label: str,
+    start: Callable[[], Awaitable[None]],
+    refused: Callable[[BaseException], Awaitable[None]],
+) -> None:
+    last: BaseException | None = None
     for attempt, delay in enumerate(START_RETRY_DELAYS, start=1):
         await asyncio.sleep(delay)
         try:
@@ -246,7 +257,10 @@ async def _retry_on_egress_limit(label: str, start: Callable[[], Awaitable[None]
         except Exception as exc:  # noqa: BLE001
             if not is_concurrency_limit(exc):
                 logger.exception("%s retry gave up", label)
+                # The limit is the cause when the room ended during the retry.
+                await refused(last or exc)
                 return
+            last = exc
             logger.warning(
                 "%s still over the concurrency limit (attempt %d/%d)",
                 label,
@@ -254,6 +268,8 @@ async def _retry_on_egress_limit(label: str, start: Callable[[], Awaitable[None]
                 len(START_RETRY_DELAYS),
             )
     logger.error("%s retries exhausted; recording lost", label)
+    if last is not None:
+        await refused(last)
 
 
 async def start_participant_egress_with_retry(
@@ -271,7 +287,12 @@ async def start_participant_egress_with_retry(
                 return
             await start_participant_egress(lkapi, session, role, identity)
 
-    await _retry_on_egress_limit(f"participant egress {role.value}/{session_id}", start)
+    async def refused(exc: BaseException) -> None:
+        await failures.recording_refused(session_id, RecordingKind.PARTICIPANT, role, exc)
+
+    await _retry_on_egress_limit(
+        f"participant egress {role.value}/{session_id}", start, refused
+    )
 
 
 async def start_room_composite_egress_with_retry(
@@ -286,15 +307,23 @@ async def start_room_composite_egress_with_retry(
                 return
             await start_room_composite_egress(lkapi, session)
 
-    await _retry_on_egress_limit(f"room composite for session {session_id}", start)
+    async def refused(exc: BaseException) -> None:
+        await failures.recording_refused(session_id, RecordingKind.ROOM_COMPOSITE, None, exc)
+
+    await _retry_on_egress_limit(f"room composite for session {session_id}", start, refused)
 
 
 def ts_to_datetime(value: int) -> datetime:
     """LiveKit timestamp -> datetime. Rooms and participants use Unix seconds,
     ``EgressInfo`` uses nanoseconds; milliseconds and microseconds are tolerated."""
-    while value > 100_000_000_000:  # too large for seconds: scale down a unit
-        value //= 1000
-    return datetime.fromtimestamp(value, tz=UTC)
+    unit = 1
+    while value // unit > 100_000_000_000:  # too large for seconds: scale down a unit
+        unit *= 1000
+    # Integer arithmetic: a float cannot hold nanoseconds since 1970.
+    seconds, rest = divmod(value, unit)
+    return datetime.fromtimestamp(seconds, tz=UTC) + timedelta(
+        microseconds=rest * 1_000_000 // unit
+    )
 
 
 def _mime_type_for_filename(filename: str) -> str | None:
@@ -395,6 +424,10 @@ async def apply_egress_info(
 
     if state not in IN_PROGRESS_STATES and info.file_results:
         file_result = info.file_results[0]
+        if file_result.started_at:
+            # The file starts a moment (about 0.2-0.4 s) after the egress. The
+            # failures page seeks in the file, so the file time is the right one.
+            recording.started_at = ts_to_datetime(file_result.started_at)
         recording.gcs_uri = f"gs://{settings.gcs_bucket}/{file_result.filename}"
         recording.size_bytes = file_result.size if file_result.size else None
         # FileInfo durations are nanoseconds, like the other EgressInfo fields.
@@ -420,6 +453,7 @@ async def reconcile_recordings(lkapi: api.LiveKitAPI, session_id: uuid.UUID | No
     state changed.
     """
     changed = 0
+    failed: list[Recording] = []
     async with AsyncSessionLocal() as db:
         query = select(Recording).where(Recording.state.in_(IN_PROGRESS_STATES))
         if session_id is not None:
@@ -438,6 +472,7 @@ async def reconcile_recordings(lkapi: api.LiveKitAPI, session_id: uuid.UUID | No
                     rec.state = RecordingState.FAILED
                     rec.error = "egress no longer known to LiveKit"
                     changed += 1
+                    failed.append(rec)
                 else:
                     logger.warning("list_egress failed for %s: %s", rec.egress_id, exc)
                 continue
@@ -449,7 +484,11 @@ async def reconcile_recordings(lkapi: api.LiveKitAPI, session_id: uuid.UUID | No
                     before = rec.state
                     await apply_egress_info(db, rec.session_id, info)
                     changed += rec.state != before
+                    if rec.state in failures.FAILED_RECORDING_STATES:
+                        failed.append(rec)
         await db.commit()
+    for rec in failed:
+        await failures.recording_failed(rec)
     if changed:
         logger.info("reconciled %d recording(s) from LiveKit egress status", changed)
     return changed
