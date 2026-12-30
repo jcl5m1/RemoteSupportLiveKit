@@ -2,8 +2,10 @@
 // ignore_for_file: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
 
 import 'dart:convert';
+import 'dart:ui' show LocaleStringAttribute;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:livekit_client/livekit_client.dart' show RemoteParticipant;
@@ -143,6 +145,54 @@ void main() {
     await t.pump();
     await t.pump();
     expect(t.takeException(), isNull);
+  });
+
+  group('the note about the language (#2772)', () {
+    const es = 'El asistente de IA solo entiende inglés. Para pedir una persona, pulse '
+        '«Ask for a person». Es posible que esa persona solo hable inglés.';
+    const en = 'The AI assistant understands only English. To ask for a person, press '
+        '“Ask for a person”. That person may speak only English.';
+
+    testWidgets('names the button that is on the screen', (t) async {
+      await open(t);
+      expect(find.text(es), findsOneWidget);
+      expect(find.text(en), findsOneWidget);
+      expect(find.descendant(of: button, matching: find.text('Ask for a person')), findsOneWidget);
+    });
+
+    testWidgets('the screen reader gets each part with its language', (t) async {
+      final semantics = t.ensureSemantics();
+      await open(t);
+      // The language and the words of each part.
+      List<(String, String)> parts(String key) {
+        final label = t.getSemantics(find.byKey(Key(key))).attributedLabel;
+        return [
+          for (final a in label.attributes.whereType<LocaleStringAttribute>())
+            (a.locale.languageCode, a.range.textInside(label.string)),
+        ];
+      }
+
+      final spanish = parts('languageNoteEs');
+      expect(spanish.map((p) => p.$1), ['es', 'en', 'es']);
+      expect(spanish[1].$2, 'Ask for a person');
+      expect(spanish.map((p) => p.$2).join(), es);
+      expect(parts('languageNoteEn'), [('en', en)]);
+      semantics.dispose();
+    });
+
+    testWidgets('is complete on a small screen with large text', (t) async {
+      await open(t, textScale: 2, size: const Size(320, 480));
+      for (final key in ['languageNoteEs', 'languageNoteEn']) {
+        final note = find.byKey(Key(key));
+        await t.ensureVisible(note);
+        final text = t.renderObject<RenderParagraph>(
+          find.descendant(of: note, matching: find.byType(RichText)),
+        );
+        expect(text.didExceedMaxLines, isFalse);
+        expect(t.getSize(note).width, lessThanOrEqualTo(320 - 32));
+      }
+      expect(t.takeException(), isNull);
+    });
   });
 
   test('a state from a newer server makes no promise', () {
