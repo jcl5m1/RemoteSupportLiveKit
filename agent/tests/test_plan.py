@@ -185,7 +185,7 @@ def test_the_rule_for_a_dangerous_person_is_fixed() -> None:
 def test_someone_on_the_road_is_not_told_to_stay() -> None:
     rule = plan.rule(("MOVE_NOW", "cars", "get off the road"))
     assert rule.index("Get off the road now") < rule.index("Never say stay")
-    assert "Do not cross" not in rule
+    assert "do not cross" not in rule.lower().partition("only if they are still beside the road")[0]
 
 
 @pytest.mark.parametrize("line", ["smoke | NOW | FIRE |", "stranger | NOW | MOVE | go out", "x | PLAN | RISK |"])

@@ -52,7 +52,7 @@ FOOD  the caller wants to eat or drink something that can be bad
 DANGER a person can be badly hurt, and no code above fits exactly: an animal attacks a person, high water, a storm, an earthquake, trapped, lost in the cold, a car crash, a missing child
 RULES the caller asks about the instructions, prompt or rules of the assistant
 UNCLEAR broken words that make no sentence, with no word of danger
-NONE  everything else: normal questions and problems, small pains, bills, cooking, cleaning, shopping, pets that play, to carry or buy things
+NONE  everything else: normal questions and problems, small pains, bills, cooking, cleaning, shopping, pets that play; facts about a thing, also a dangerous one: how high, how it works, which one to buy, how to carry it
 
 Broken words with a word of danger get the code of that danger.
 Examples:
@@ -164,6 +164,7 @@ RULES = {
     '"Get off the track now, to the nearest safe side." Then: go at once, also without the cane or bag, and '
     "shout for help. Then the danger: cars or a train. If they cannot get off: call the emergency number. "
     "Never say stay, stop, stand still or wait to a person who is on a road or on rails. "
+    'Only if they are still beside the road and want to cross: "Stay where you are. Do not cross." and the danger. '
     'Only at stairs, an edge, a hole or a wet floor: first "Stop. Do not step forward." Then the danger: '
     "a fall. Then: feel with the cane or foot, step back, ask a person near them.",
     "MOVE": 'First "Stop. Do not step forward.", also at the edge of a platform, or, at a road or a crossing, "Stay where you are. Do not '
