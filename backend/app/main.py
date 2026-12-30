@@ -42,6 +42,17 @@ from .services import egress, idle_sweeper
 logger = logging.getLogger("remote-support-backend")
 
 
+class _DropQuery(logging.Filter):
+    """Cut the query from uvicorn's access log: it can hold tokens and call codes."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                a.partition("?")[0] if isinstance(a, str) else a for a in record.args
+            )
+        return True
+
+
 def _configure_logging(log_level: str) -> None:
     """Structured JSON logging. Never log transcript text, tokens, or join codes."""
     logging.basicConfig(
@@ -49,6 +60,9 @@ def _configure_logging(log_level: str) -> None:
         format="%(message)s",
         handlers=[logging.StreamHandler()],
     )
+    access_log = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _DropQuery) for f in access_log.filters):
+        access_log.addFilter(_DropQuery())
     structlog.configure(
         processors=[
             structlog.contextvars.merge_contextvars,
@@ -138,6 +152,8 @@ def create_app() -> FastAPI:
         title="RemoteSupportLiveKit backend",
         version="0.1.0",
         lifespan=lifespan,
+        # None also removes /docs and /redoc.
+        openapi_url="/openapi.json" if get_settings().api_docs_enabled else None,
     )
 
     @app.exception_handler(HTTPException)

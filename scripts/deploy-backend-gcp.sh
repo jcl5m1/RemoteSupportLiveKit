@@ -6,8 +6,9 @@
 # then only the backend container is recreated. Postgres, Caddy, and the agent
 # workers are left running.
 #
-# Also ensures backend.env on the VM has the open-call settings:
-#   OPEN_CALLS_ENABLED=true, OPEN_CALL_RECORDING_ENABLED=true, PUBLIC_BASE_PATH=/livekit
+# Also ensures backend.env on the VM has these settings:
+#   OPEN_CALLS_ENABLED=true, OPEN_CALL_RECORDING_ENABLED=true, PUBLIC_BASE_PATH=/livekit,
+#   ENVIRONMENT=production (no SQL statements in the log)
 #
 # Usage: scripts/deploy-backend-gcp.sh [backend|agent]   (default: backend)
 #   GOOGLE_MAPS_API_KEY / GOOGLE_MAPS_MAP_ID in the environment are written to
@@ -113,7 +114,7 @@ rm -rf /tmp/rs-src && mkdir -p /tmp/rs-src && tar -C /tmp/rs-src -xzf /tmp/rs-sr
 sudo docker tag $IMAGE ${IMAGE%:*}:rollback
 sudo cp "\$DEPLOY_DIR/$COMPONENT.env" "\$DEPLOY_DIR/$COMPONENT.env.rollback"
 sudo docker build -q -t $IMAGE -f /tmp/rs-src/infra/Dockerfile.$COMPONENT /tmp/rs-src/$COMPONENT
-[ "$COMPONENT" = backend ] && for kv in OPEN_CALLS_ENABLED=true OPEN_CALL_RECORDING_ENABLED=true PUBLIC_BASE_PATH=/livekit $EXTRA_ENV; do
+[ "$COMPONENT" = backend ] && for kv in OPEN_CALLS_ENABLED=true OPEN_CALL_RECORDING_ENABLED=true PUBLIC_BASE_PATH=/livekit ENVIRONMENT=production $EXTRA_ENV; do
   key=\${kv%%=*}
   if sudo grep -q "^\$key=" "\$DEPLOY_DIR/backend.env"; then
     sudo sed -i "s|^\$key=.*|\$kv|" "\$DEPLOY_DIR/backend.env"

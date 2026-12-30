@@ -137,7 +137,11 @@ class Settings(BaseSettings):
 
     # --- Misc ----------------------------------------------------------
     log_level: str = "INFO"
+    # "development" writes each SQL statement with its values to the log.
     environment: str = "development"
+    # Serve /docs, /redoc and /openapi.json. Keep off in production; the schema
+    # is in docs/openapi.json.
+    api_docs_enabled: bool = False
 
     @staticmethod
     def _csv_set(raw: str) -> frozenset[str]:
