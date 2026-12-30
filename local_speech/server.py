@@ -111,6 +111,7 @@ LOADERS: dict[str, Callable[[], Callable]] = {
     "qwen3-asr-1.7b": lambda: _qwen("Qwen/Qwen3-ASR-1.7B"),
     "qwen3-asr-0.6b": lambda: _qwen("Qwen/Qwen3-ASR-0.6B"),
     "whisper-large-v3-turbo": lambda: _whisper("mobiuslabsgmbh/faster-whisper-large-v3-turbo"),
+    "whisper-small": lambda: _whisper("Systran/faster-whisper-small"),
     "whisper-large-v3": lambda: _whisper("Systran/faster-whisper-large-v3"),
 }
 

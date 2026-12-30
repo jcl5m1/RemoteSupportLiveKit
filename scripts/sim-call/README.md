@@ -230,6 +230,7 @@ dialog. It needs the local stack without a GPU: the dialog uses no LLM, and
 $PY scripts/sim-call/feedback_call.py --stub-llm 18499 &
 printf 'SIM_LLM_BASE_URL=http://127.0.0.1:18499/v1\nSIM_LLM_MODEL=stub\nSIM_LLM_VISION=false\n' > ~/stub-llm.env
 chmod 600 ~/stub-llm.env
+export SIM_STT_MODEL=whisper-small      # faster on the CPU; then run "stack.sh config"
 SIM_LLM_ENV=~/stub-llm.env scripts/sim-call/stack.sh up
 $PY scripts/sim-call/feedback_call.py                  # all cases; --case NAME for one
 ```

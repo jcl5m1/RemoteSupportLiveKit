@@ -81,6 +81,31 @@ _ABOUT_RE = re.compile(
 _AUDIO_RE = re.compile(
     r"\b(?:noise|loop|microphone|mic|speakers?|loudspeaker|echo|squeal\w*|whistl\w*|hum)\b", re.IGNORECASE
 )
+# "feedback form", "feedback this week was good".
+_NOUN_RE = re.compile(
+    r"^\s*(?:forms?|buttons?|surveys?|box|boxes|emails?|pages?|links?|scores?|sessions?|requests?"
+    r"|(?:this|last|next)\s+(?:week|month|year|time|morning))\b",
+    re.IGNORECASE,
+)
+# "feedback I got from the shop was bad": the words describe the feedback.
+_RELATIVE_RE = re.compile(
+    r"^\s*(?:i|we|you|he|she|they|people|(?:the|my|our|your|their|his|her|a|an)\s+\w+(?:\s+\w+)?)"
+    r"\s+(?:(?:have|had|has|just|always|never)\s+)?"
+    r"(?:got|gets?|gave|gives?|given|received?|sent|wrote|left|heard)"
+    r"(?:\s+(?:me|us|him|her|them|you))?"
+    r"(?:\s+(?:from|by|on|about|for|in|at|after)(?:\s+\w+){1,4}?"
+    r"|\s+(?:yesterday|today|earlier|last\s+\w+))*"
+    r"(?:[\s.!?]*$|\s+(?:is|was|are|were|has|had|will|would|made|makes|helped|helps|came|seems?"
+    r"|seemed|looks?|looked|sounds?|sounded)\b)",
+    re.IGNORECASE,
+)
+# "feedback the answer was too slow": speech-to-text often writes no comma. A new
+# sentence starts after the word. Not "that": "feedback that helps is good".
+_STATEMENT_RE = re.compile(
+    r"^\s+(?:(?:the|this|these|those|your|my|our|it|it['’]s|you|you['’]re|i|i['’]m|we|they|there"
+    r"|there['’]s|a|an)(?:\s+\S+){2,}|(?:too|very|really|please)\s+\S.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
 # "I have feedback" about a third party, not about this call.
 _TO_OTHERS_RE = re.compile(r"^\s*(?:to|for|with)\s+(?!you\b|this\b|the (?:app|assistant)\b)", re.IGNORECASE)
 
@@ -88,9 +113,9 @@ _TO_OTHERS_RE = re.compile(r"^\s*(?:to|for|with)\s+(?!you\b|this\b|the (?:app|as
 def match_feedback(text: str) -> tuple[Match, str]:
     """``(match, words after "feedback")`` for one final caller turn.
 
-    YES only if the whole turn asks for it, or a pause follows the word. MAYBE
-    if the turn starts like a request but goes on without a pause. A sentence
-    that only contains the word is NO.
+    YES if the whole turn asks for it, or a comment follows the word: after a
+    pause, or as a new sentence. MAYBE if the turn starts like a request and goes
+    on in another way. A sentence that only contains the word is NO.
     """
     text = text.strip()
     if _ASK_HOW_RE.search(text) or _WANT_RE.match(text):
@@ -108,6 +133,10 @@ def match_feedback(text: str) -> tuple[Match, str]:
         words = comment["comment"].strip()
         # "Feedback, is that possible?" is not a comment to store unasked.
         return (Match.MAYBE if words.endswith("?") else Match.YES), words
+    if _NOUN_RE.match(rest) or _RELATIVE_RE.match(rest):
+        return Match.NO, ""
+    if _STATEMENT_RE.match(rest) and not rest.rstrip().endswith("?"):
+        return Match.YES, rest.strip()
     if _ABOUT_RE.match(rest) or _AUDIO_RE.search(rest) or _TO_OTHERS_RE.match(rest):
         return Match.NO, ""
     return Match.MAYBE, rest.strip() if bare else ""
@@ -179,6 +208,9 @@ class FeedbackItem:
 
 MAX_COMMENT_CHARS = 8000
 MAX_CONTEXT_CHARS = 4000
+# For the transcript of the last words after the caller left.
+LAST_WORDS_SECONDS = 15.0
+CLOSE_SECONDS = 5.0
 
 
 class FeedbackStore:
@@ -192,6 +224,7 @@ class FeedbackStore:
         self._state = state
         self._unsaved: dict[str, FeedbackItem] = {}
         self._retry: asyncio.Task | None = None
+        self._lock = asyncio.Lock()  # a delete must not pass a save
 
     async def _request(self, method: str, client_feedback_id: str, **kw: Any) -> bool:
         if self._state._http is None:
@@ -206,20 +239,31 @@ class FeedbackStore:
             return False
         return True
 
-    async def _put(self, item: FeedbackItem) -> bool:
-        return await self._request("PUT", item.client_feedback_id, json=item.payload())
-
     def add(self, item: FeedbackItem) -> None:
         """Save it in the next flush."""
         self._unsaved[item.client_feedback_id] = item
+
+    async def _put_unsaved(self, item: FeedbackItem) -> bool:
+        async with self._lock:
+            return await self._put_locked(item)
+
+    async def _put_locked(self, item: FeedbackItem) -> bool:
+        if item.client_feedback_id not in self._unsaved:
+            return True  # saved by another task, or deleted
+        sent = item.payload()
+        if not await self._request("PUT", item.client_feedback_id, json=sent):
+            return False
+        # Words that came during the request need one more PUT.
+        if item.payload() == sent:
+            self._unsaved.pop(item.client_feedback_id, None)
+        return True
 
     async def save(self, item: FeedbackItem) -> bool:
         """True when the backend has it. If not, retries go on in the background."""
         self.add(item)
         for wait in (0.0, *self.QUICK_WAITS):
             await asyncio.sleep(wait)
-            if await self._put(item):
-                self._unsaved.pop(item.client_feedback_id, None)
+            if await self._put_unsaved(item):
                 return True
         logger.error("feedback not saved yet: session=%s", self._state.session_id)
         if self._retry is None or self._retry.done():
@@ -230,14 +274,14 @@ class FeedbackStore:
         self._unsaved.pop(item.client_feedback_id, None)
         for wait in (0.0, *self.QUICK_WAITS):
             await asyncio.sleep(wait)
-            if await self._request("DELETE", item.client_feedback_id):
-                return True
+            async with self._lock:
+                if await self._request("DELETE", item.client_feedback_id):
+                    return True
         return False
 
     async def _flush(self) -> None:
-        for key, item in list(self._unsaved.items()):
-            if await self._put(item):
-                self._unsaved.pop(key, None)
+        for item in list(self._unsaved.values()):
+            if await self._put_unsaved(item):
                 logger.info("feedback saved after a retry: session=%s", self._state.session_id)
 
     async def _retry_loop(self) -> None:
@@ -281,6 +325,15 @@ class Phase(enum.Enum):
     SAVING = "saving"
 
 
+@dataclass
+class _Left:
+    """The dialog at the moment when the caller left."""
+
+    phase: Phase
+    item: FeedbackItem | None
+    parts: list[str]
+
+
 class FeedbackFlow:
     """The dialog. ``on_turn`` gets every final caller turn before the LLM does."""
 
@@ -303,6 +356,12 @@ class FeedbackFlow:
         self._step = 0  # increases on each change, so an old prompt sets no timer
         self._timer: asyncio.TimerHandle | None = None
         self._tasks: set[asyncio.Task] = set()
+        # Words that speech-to-text wrote and that are not in a turn yet.
+        self._finals: list[str] = []
+        self._interim = ""
+        self._words_due = False  # the caller spoke, and no final transcript came
+        self._left: _Left | None = None
+        self._last_words: asyncio.Task | None = None
         self._last_question: str | None = None
         self._last_answer: str | None = None
 
@@ -317,12 +376,18 @@ class FeedbackFlow:
         def _on_user_state(ev: Any) -> None:
             self.on_user_state(ev.new_state)
 
+        @self._session.on("user_input_transcribed")
+        def _on_transcript(ev: Any) -> None:
+            self.on_transcript(ev.transcript or "", ev.is_final)
+
     def note_answer(self, text: str) -> None:
         """The newest reply of the AI, stored with the feedback."""
         self._last_answer = text[:MAX_CONTEXT_CHARS]
 
     def on_user_state(self, new_state: str) -> None:
         was_speaking, self._speaking = self._speaking, new_state == "speaking"
+        if self._speaking and not was_speaking:
+            self._words_due = True
         if not self.active or self._speaking == was_speaking:
             return
         if self._speaking:
@@ -331,6 +396,18 @@ class FeedbackFlow:
         else:
             self._start_timer()
 
+    def on_transcript(self, text: str, is_final: bool) -> None:
+        text = text.strip()
+        if is_final:
+            self._words_due = False
+            self._interim = ""
+            if text:
+                self._finals.append(text)
+        else:
+            self._interim = text
+        if self._left is not None:
+            self._save_last_words()
+
     def on_turn(self, message: Any) -> bool:
         """True if the turn belongs to the dialog: the AI must not answer it.
 
@@ -338,6 +415,11 @@ class FeedbackFlow:
         """
         text = (message.text_content or "").strip()
         self._turn_due = False
+        in_turn = [i for i, final in enumerate(self._finals) if final in text]
+        if in_turn:
+            del self._finals[: in_turn[-1] + 1]
+        if self._left is not None:
+            return True  # on_transcript has these words
         if not text:
             return self.active
         if self._phase is Phase.IDLE:
@@ -361,14 +443,40 @@ class FeedbackFlow:
 
     def on_caller_left(self) -> None:
         """The caller hung up or dropped, maybe in the middle of a comment."""
-        if (item := self._take_partial()) is not None:
-            self._spawn(self._store_only(item))
+        if self._left is not None:
+            return
+        item = self._item
+        self._left = _Left(self._phase, item, list(item.parts) if item else [])
+        if self._phase is Phase.LISTEN and item is not None and item.parts:
+            item.partial = True
+            self._save_quietly(item)
+        self._reset()
+        self._save_last_words()
+        if self._words_due:
+            self._last_words = asyncio.create_task(self._wait_for_last_words())
+
+    def on_caller_back(self) -> None:
+        """A dropped caller connected again: the feedback of before is closed."""
+        self._left = None
+        self._finals.clear()
+        self._interim = ""
+
+    async def before_close(self) -> None:
+        """Call this while speech-to-text still runs (Agent.on_exit): the end of
+        the session cancels a transcript that is not ready."""
+        self.on_caller_left()
+        if self._last_words is not None:
+            await self._last_words
 
     async def aclose(self) -> None:
-        if (item := self._take_partial()) is not None:
-            self._store.add(item)
+        self.on_caller_left()
+        if self._last_words is not None:
+            self._last_words.cancel()
+        self._stop_timer()
+        if self._tasks:
+            await asyncio.wait(self._tasks, timeout=CLOSE_SECONDS)
         for task in list(self._tasks):
-            task.cancel()
+            task.cancel()  # the store still has an unsaved comment
         await self._store.aclose()
 
     # Turns -----------------------------------------------------------------
@@ -385,14 +493,7 @@ class FeedbackFlow:
         logger.info("feedback dialog: session=%s match=%s", self._state.session_id, match.value)
         self._step += 1
         self._asked_again = False
-        self._item = FeedbackItem(
-            start_ms=self._state.now_offset_ms(),
-            occurred_at=datetime.now(UTC),
-            last_question=self._last_question,
-            last_answer=self._last_answer,
-            agent_mode=self._state.mode.value,
-            ai_enabled=self._state.ai_enabled,
-        )
+        self._item = self._new_item()
         if words:
             self._item.parts.append(words)
         if match is Match.MAYBE:
@@ -459,6 +560,16 @@ class FeedbackFlow:
             self._start_timer()
 
     # Steps -----------------------------------------------------------------
+
+    def _new_item(self) -> FeedbackItem:
+        return FeedbackItem(
+            start_ms=self._state.now_offset_ms(),
+            occurred_at=datetime.now(UTC),
+            last_question=self._last_question,
+            last_answer=self._last_answer,
+            agent_mode=self._state.mode.value,
+            ai_enabled=self._state.ai_enabled,
+        )
 
     def _listen(self, prompt: str | None = ASK) -> None:
         self._phase = Phase.LISTEN
@@ -535,18 +646,69 @@ class FeedbackFlow:
         assert item is not None
         await self._say(DELETED if await self._store.delete(item) else NOT_DELETED)
 
-    async def _store_only(self, item: FeedbackItem) -> None:
+    async def _wait_for_last_words(self) -> None:
+        """The caller left during or just after speech. Give speech-to-text
+        silence, so that it ends the utterance, and wait for the transcript."""
+        try:
+            # commit_user_turn adds the silence only while the input is off. It
+            # reads this in the call, so the input is on again for a caller who
+            # comes back.
+            self._session.input.set_audio_enabled(False)
+            try:
+                done = self._session.commit_user_turn(
+                    transcript_timeout=LAST_WORDS_SECONDS, skip_reply=True
+                )
+            finally:
+                self._session.input.set_audio_enabled(True)
+            await done
+        except RuntimeError:
+            logger.warning("last words not transcribed: the session is closed")
+
+    def _save_last_words(self) -> None:
+        """Handle the words that came after the last turn of a caller who left."""
+        left = self._left
+        text = " ".join([*self._finals, self._interim]).strip()
+        if left is None or not text:
+            return
+        item, plain = left.item, _plain(text)
+        if left.phase is Phase.IDLE:
+            # "Feedback, too slow." and a hang-up before the turn ended.
+            match, words = match_feedback(text)
+            if not self._settings.feedback_enabled or match is not Match.YES or not words:
+                return
+            item = left.item = item or self._new_item()
+            item.parts = [words]
+        elif item is None:
+            return
+        elif left.phase is Phase.CONFIRM:
+            yes = _YES_RE.match(text)
+            if yes is None or not left.parts:
+                return  # the caller did not agree
+        elif left.phase is Phase.MORE and _WITHDRAW_RE.match(plain):
+            self._spawn(self._delete_and_ignore(item))
+            return
+        elif left.phase is Phase.MORE and (_NO_RE.match(plain) or _CANCEL_RE.match(plain)):
+            return
+        elif left.phase is Phase.LISTEN and _CANCEL_RE.match(plain):
+            self._spawn(self._delete_and_ignore(item))
+            return
+        elif _DONE_RE.match(plain):
+            return
+        else:
+            item.parts = [*left.parts, _DONE_TAIL_RE.sub("", text)]
+        item.partial = left.phase is not Phase.CONFIRM
+        item.end_ms = self._state.now_offset_ms()
+        self._save_quietly(item)
+
+    def _save_quietly(self, item: FeedbackItem) -> None:
+        self._store.add(item)  # now: the job can end before the task runs
+        self._spawn(self._save_and_ignore(item))
+
+    async def _save_and_ignore(self, item: FeedbackItem) -> None:
         await self._store.save(item)
 
-    def _take_partial(self) -> FeedbackItem | None:
-        """End the dialog without the caller. Returns the words to save."""
-        item, phase = self._item, self._phase
-        self._reset()
-        # MORE: the words are saved already. CONFIRM: the caller did not agree.
-        if item is None or not item.parts or phase not in (Phase.LISTEN, Phase.SAVING):
-            return None
-        item.partial = phase is Phase.LISTEN
-        return item
+    async def _delete_and_ignore(self, item: FeedbackItem) -> None:
+        await self._store.delete(item)
 
     def _reset(self) -> None:
         self._stop_timer()

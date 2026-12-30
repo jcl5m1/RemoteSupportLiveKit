@@ -72,6 +72,11 @@ class SupportAgent(Agent):
         # Mode changes (main.py, control.py) recompose the prompt; keep the note.
         await super().update_instructions(self._with_vision(instructions))
 
+    async def on_exit(self) -> None:
+        # The session closes after this. Speech-to-text still runs here.
+        if self.feedback is not None:
+            await self.feedback.before_close()
+
     async def on_user_turn_completed(self, turn_ctx, new_message) -> None:
         """The direct-address gate (FR-3.5, docs/05 § direct address).
 
@@ -257,6 +262,8 @@ def _wire_mode_transitions(
 
     @ctx.room.on("participant_connected")
     def _on_connect(p: rtc.RemoteParticipant):
+        if p.identity == state.caller_identity and agent.feedback is not None:
+            agent.feedback.on_caller_back()
         if p.identity.startswith("support-") and state.mode is not AgentMode.ASSISTED:
             state.support_identity = p.identity
             asyncio.create_task(_set_mode(AgentMode.ASSISTED))

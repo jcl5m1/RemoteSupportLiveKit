@@ -247,8 +247,8 @@ The caller says "feedback" in a support session and leaves a comment (#2617,
   decides, and all prompts are fixed texts. Support speech never reaches it.
 - Certain ("Feedback.", "I want to leave feedback"): the agent asks for the
   comment. The comment ends after `FEEDBACK_SILENCE_SECONDS` (4) of silence.
-- Certain with a comment ("Feedback, the answer was too slow"): the agent saves
-  it and asks "Anything else?" one time.
+- Certain with a comment ("Feedback, the answer was too slow", also without the
+  comma): the agent saves it and asks "Anything else?" one time.
 - Not certain ("How do I give feedback?"): the agent asks "Do you want to leave
   feedback?". After a "no", the AI answers the first question. With a supporter
   in the call or with the AI off, the agent does not ask.
@@ -256,7 +256,9 @@ The caller says "feedback" in a support session and leaves a comment (#2617,
 - "Cancel" stops it. After a save, "cancel" deletes the row.
 - The agent says "saved" only after the backend confirmed it. If the save fails,
   the agent says so and tries again until the job ends.
-- If the caller leaves in the comment, the words are saved as `partial`.
+- If the caller leaves in the comment, the words are saved as `partial`. The
+  close of the session waits up to 15 s for the last transcript
+  (`SupportAgent.on_exit`), because livekit-agents cancels it.
 - With the AI off, the agent turns its audio on only for the fixed prompts.
 - `StopResponse` keeps the turns of the dialog away from the LLM context.
   livekit-agents can still start an early LLM call for such a turn and drop it.

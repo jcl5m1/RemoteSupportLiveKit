@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agent"))
 
 import httpx
+import local_run
 from sim_call import (
     Backend,
     Microphone,
@@ -40,6 +41,7 @@ from sim_call import (
     is_loopback_url,
     join_session,
     read_stack_secrets,
+    stack_dir,
     write_wav,
 )
 
@@ -82,6 +84,7 @@ class Case:
     status: str = "complete"
     answers: int = 0  # turns that the AI must answer
     tail: float = 12.0  # the dialog can speak again by itself (silence, save)
+    answers_every_turn: bool = True  # not with the AI off
     leave_after: float | None = None  # hang up so many seconds after the last turn
     before: Callable[[Call], Awaitable[None]] | None = None
     after: Callable[[Call], Awaitable[None]] | None = None
@@ -93,6 +96,7 @@ class Call:
         self.creds: dict[str, str] = {}
         self.result: dict = {"case": name}
         self.others: list = []
+        self.early: list[str] = []
 
     def sql(self, query: str) -> str:
         out = subprocess.run(
@@ -117,14 +121,15 @@ class Call:
         finally:
             path.unlink()
 
-    async def quiet(self, since: float, *, start: float, silence: float = 1.5) -> None:
-        """Wait until the agent spoke after ``since`` and stopped."""
+    async def quiet(self, since: float, *, start: float, silence: float = 1.5) -> bool:
+        """Wait until the agent spoke after ``since`` and stopped. False: it was silent."""
         end = time.monotonic() + start
         while time.monotonic() < end:
             last = self.rec.last_voice_t
             if last is not None and last > since and self.now() - last > silence:
-                return
+                return True
             await asyncio.sleep(0.1)
+        return False
 
     def now(self) -> float:
         return time.monotonic() - self.t0
@@ -157,7 +162,11 @@ class Call:
                     break
                 # A comment ends after 4 s of silence, so the next words of the
                 # agent come later than after a normal turn.
-                await self.quiet(end, start=self.args.answer_wait)
+                spoke = await self.quiet(end, start=self.args.answer_wait)
+                # The next words must not come before the agent asked for them.
+                if not spoke and i < len(clips) - 1 and self.case.answers_every_turn:
+                    self.early.append(f"no voice {self.args.answer_wait:.0f} s after turn {i + 1}")
+                    break
             else:
                 await asyncio.sleep(self.case.tail)
             if self.case.after:
@@ -184,9 +193,9 @@ class Call:
         fixed = {v for k, v in vars(fb).items() if k.isupper() and isinstance(v, str) and " " in v}
         said = [x["text"] for x in lines if x["role"] == "agent"]
         prompts = [t for t in said if t in fixed]
-        answers = said.count(STUB_ANSWER)
+        answers = len(said) - len(prompts)
         want = [*self.case.prompts]
-        errors = []
+        errors = list(self.early)
         if prompts != want:
             errors.append(f"prompts: {prompts}")
         # The greeting is one more answer.
@@ -261,15 +270,21 @@ CASES: dict[str, Case] = {
         [fb.SAVED_MORE, fb.SAVED], ["too slow", "too quiet"]),
     "uncertain-no": Case(
         ["How do I give feedback?", "No."], [fb.CONFIRM], answers=1),
+    "uncertain-yes": Case(
+        ["How do I give feedback?", "Yes, please.", "The answers are too slow."],
+        [fb.CONFIRM, fb.ASK, fb.SAVED], ["too slow"]),
     "cancel": Case(["Feedback.", "Cancel."], [fb.ASK, fb.CANCELLED]),
     "silence": Case(["Feedback."], [fb.ASK, fb.ASK_AGAIN, fb.NOTHING_SAVED], tail=35),
     "normal-sentence": Case(["I got no feedback from the shop."], [], answers=1),
     "hang-up": Case(
         ["Feedback.", "The voice of the assistant is too quiet."],
         [fb.ASK], ["too quiet"], status="partial", leave_after=2.5),
+    "hang-up-early": Case(  # before speech-to-text can be ready
+        ["Feedback.", "The voice of the assistant is too quiet."],
+        [fb.ASK], ["too quiet"], status="partial", leave_after=0.2),
     "ai-off": Case(
         ["What is this button?", "Feedback.", "The answers are too slow."],
-        [fb.ASK, fb.SAVED], ["too slow"], before=ai_off),
+        [fb.ASK, fb.SAVED], ["too slow"], before=ai_off, answers_every_turn=False),
     "supporter": Case(
         ["Feedback.", "The answers are too slow."],
         [fb.ASK_SHORT, fb.SAVED], ["too slow"], before=supporter_joins),
@@ -314,6 +329,7 @@ def main() -> int:
         return 0
     if not is_loopback_url(args.base_url):
         raise SimError("local stack only: the base URL must be on 127.0.0.1")
+    local_run.check_local_stack(stack_dir(), agent=True)
     return asyncio.run(main_async(args))
 
 

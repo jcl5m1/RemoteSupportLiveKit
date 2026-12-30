@@ -39,8 +39,19 @@ YES, MAYBE, NO = Match.YES, Match.MAYBE, Match.NO
         ("Feedback: the voice is too quiet.", YES, "the voice is too quiet."),
         ("Feedback. The answer was too slow.", YES, "The answer was too slow."),
         ("I have feedback. The voice is too fast.", YES, "The voice is too fast."),
+        # Speech-to-text wrote no comma.
+        ("Feedback the answer was too slow.", YES, "the answer was too slow."),
+        ("Feedback your voice is too quiet", YES, "your voice is too quiet"),
+        ("Feedback I like this app", YES, "I like this app"),
+        ("Feedback I got disconnected twice", YES, "I got disconnected twice"),
+        ("Feedback you gave me a wrong answer", YES, "you gave me a wrong answer"),
+        ("Feedback the microphone is too quiet", YES, "the microphone is too quiet"),
+        ("Feedback too slow", YES, "too slow"),
+        ("I have feedback the voice is too fast", YES, "the voice is too fast"),
         # Not certain: ask.
-        ("Feedback the answer was too slow", MAYBE, "the answer was too slow"),
+        ("Feedback about the voice", MAYBE, "about the voice"),
+        ("Feedback that helps is good", MAYBE, "that helps is good"),
+        ("Feedback the app is what?", MAYBE, "the app is what?"),
         ("Feedback, is that possible?", MAYBE, "is that possible?"),
         ("I want to give feedback about the last answer", MAYBE, ""),
         ("How do I give feedback?", MAYBE, ""),
@@ -53,6 +64,16 @@ YES, MAYBE, NO = Match.YES, Match.MAYBE, Match.NO
         ("I have feedback from my doctor.", NO, ""),
         ("I want to give feedback to the shop", NO, ""),
         ("Feedback is important.", NO, ""),
+        ("Feedback I got from the shop was bad.", NO, ""),
+        ("Feedback the shop gave me was useful", NO, ""),
+        ("Feedback my doctor sent me last week was good", NO, ""),
+        ("Feedback we received yesterday looks good", NO, ""),
+        ("I have feedback the doctor gave me", NO, ""),
+        ("Feedback this week was good", NO, ""),
+        ("Feedback form is on the table", NO, ""),
+        ("The feedback the shop gave me was bad", NO, ""),
+        ("My feedback was not nice", NO, ""),
+        ("She gave feedback the answer was wrong", NO, ""),
         ("The microphone gives feedback.", NO, ""),
         ("I have feedback noise in my speaker", NO, ""),
         ("Do you want feedback?", NO, ""),
@@ -86,6 +107,10 @@ class _Session:
         self.hold: asyncio.Event | None = None
         self.last: _Handle | None = None
         self.output = SimpleNamespace(set_audio_enabled=self._set_audio)
+        self.input_on = True
+        self.input = SimpleNamespace(set_audio_enabled=lambda on: setattr(self, "input_on", on))
+        self.commits: list[bool] = []  # the input state at each commit
+        self.final_ready: asyncio.Event = asyncio.Event()
 
     def _set_audio(self, on: bool) -> None:
         self.audio = on
@@ -95,6 +120,11 @@ class _Session:
         self.said.append((text, self.audio))
         self.last = _Handle(self.hold)
         return self.last
+
+    def commit_user_turn(self, *, transcript_timeout: float, skip_reply: bool):
+        assert skip_reply
+        self.commits.append(self.input_on)
+        return asyncio.ensure_future(asyncio.wait_for(self.final_ready.wait(), transcript_timeout))
 
     def generate_reply(self, *, user_input: str) -> None:
         self.replies.append(user_input)
@@ -249,12 +279,12 @@ async def test_no_comment_asks_again_once() -> None:
 
 async def test_uncertain_yes_uses_the_words() -> None:
     call = _Call()
-    assert await call.turn("Feedback the answer was too slow")
+    assert await call.turn("Feedback about the voice")
     assert call.said == [fb.CONFIRM]
     assert call.store.saved == []
     assert await call.turn("Yes please.")
     assert call.said == [fb.CONFIRM, fb.SAVED_MORE]
-    assert call.store.saved[0]["comment"] == "the answer was too slow"
+    assert call.store.saved[0]["comment"] == "about the voice"
 
 
 async def test_uncertain_yes_without_words_listens() -> None:
@@ -387,15 +417,106 @@ async def test_job_ends_in_the_comment() -> None:
     await call.turn("Feedback")
     await call.turn("The answers are")
     await call.flow.aclose()
-    assert [a["status"] for a in call.store.added] == ["partial"]
+    assert [s["status"] for s in call.store.saved] == ["partial"]
+
+
+def _speak(call: _Call) -> None:
+    """The caller speaks, and the transcript is not ready."""
+    call.flow.on_user_state("speaking")
+    call.flow.on_user_state("listening")
+
+
+async def test_hang_up_before_the_final_transcript() -> None:
+    """The close waits for speech-to-text, and gives it silence to end on."""
+    call = _Call()
+    await call.turn("Feedback")
+    _speak(call)
+    closing = asyncio.create_task(call.flow.before_close())
+    await asyncio.sleep(0.01)
+    assert not closing.done()
+    assert call.session.commits == [False] and call.session.input_on
+    call.flow.on_transcript("The voice is too quiet.", True)
+    call.session.final_ready.set()
+    await closing
+    await call.flow.aclose()
+    assert [(s["comment"], s["status"]) for s in call.store.saved] == [
+        ("The voice is too quiet.", "partial")
+    ]
+
+
+async def test_hang_up_saves_the_interim_words_at_once() -> None:
+    call = _Call()
+    await call.turn("Feedback")
+    await call.turn("The answers are good.")
+    call.flow.on_user_state("speaking")
+    call.flow.on_transcript("but they are", False)
+    call.flow.on_caller_left()
+    await asyncio.sleep(0.01)
+    assert call.store.saved[-1]["comment"] == "The answers are good. but they are"
+    call.flow.on_transcript("But they are too slow.", True)
+    await asyncio.sleep(0.01)
+    assert call.store.saved[-1]["comment"] == "The answers are good. But they are too slow."
+    assert len({s["id"] for s in call.store.saved}) == 1
+    call.session.final_ready.set()
+
+
+async def test_hang_up_before_the_first_turn_ends() -> None:
+    call = _Call()
+    _speak(call)
+    call.flow.on_transcript("Feedback the answer was too slow.", True)
+    await call.flow.before_close()
+    await call.flow.aclose()
+    assert [s["comment"] for s in call.store.saved] == ["the answer was too slow."]
+
+
+@pytest.mark.parametrize("word", ["Cancel.", "Never mind."])
+async def test_cancel_and_hang_up(word) -> None:
+    call = _Call()
+    await call.turn("Feedback")
+    await call.turn("The answers are")
+    _speak(call)
+    call.flow.on_transcript(word, True)
+    await call.flow.before_close()
+    await call.flow.aclose()
+    assert call.store.deleted == [call.store.saved[0]["id"]]
+
+
+@pytest.mark.parametrize("words", ["What is this button?", "I got no feedback from the shop.", ""])
+async def test_normal_words_at_the_end_are_not_feedback(words) -> None:
+    call = _Call()
+    await call.turn("Hello.")
+    _speak(call)
+    call.flow.on_transcript(words, True)
+    await call.flow.before_close()
+    await call.flow.aclose()
+    assert call.store.saved == []
+
+
+async def test_a_quiet_end_does_not_wait() -> None:
+    call = _Call()
+    await call.turn("What is this button?")
+    call.flow.on_transcript("What is this button?", True)
+    await asyncio.wait_for(call.flow.before_close(), 0.5)
+    assert call.session.commits == []
+
+
+async def test_caller_comes_back() -> None:
+    call = _Call()
+    await call.turn("Feedback")
+    await call.turn("The answers are")
+    call.flow.on_caller_left()
+    call.flow.on_caller_back()
+    await call.turn("Feedback, too slow.")
+    assert [s["status"] for s in call.store.saved] == ["partial", "complete"]
+    assert len({s["id"] for s in call.store.saved}) == 2
 
 
 async def test_not_agreed_is_not_saved() -> None:
     call = _Call()
-    await call.turn("Feedback the answer was too slow")
+    await call.turn("Feedback about the voice")
     call.flow.on_caller_left()
     await call.flow.aclose()
-    assert call.store.saved == call.store.added == []
+    assert call.store.saved == []
 
 
 async def test_switch_off() -> None:
@@ -467,6 +588,23 @@ async def test_store_goes_on_in_the_background(caplog) -> None:
     await asyncio.wait_for(store._retry, 2)
     assert store._unsaved == {}
     assert "too slow" not in caplog.text  # no caller words in the log
+
+
+async def test_no_save_after_a_delete() -> None:
+    methods: list[str] = []
+
+    async def handler(request):
+        await asyncio.sleep(0.01)
+        methods.append(request.method)
+        return httpx.Response(503 if request.method == "PUT" else 204)
+
+    store, item = _store(handler), _item()
+    saving = asyncio.create_task(store.save(item))
+    await asyncio.sleep(0)
+    assert await store.delete(item)
+    await saving
+    await store.aclose()
+    assert "PUT" not in methods[methods.index("DELETE") :]
 
 
 async def test_store_last_try_at_the_end() -> None:
