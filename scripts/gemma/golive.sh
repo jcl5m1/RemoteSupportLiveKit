@@ -3,7 +3,10 @@
 #
 #   golive.sh check      test Gemma, the tunnel and the key from the VM; no change
 #   golive.sh on         check, save the present state, deploy the agent with Gemma
-#   golive.sh rollback   restore the saved image, agent.env and compose file
+#   golive.sh rollback   the saved agent image and LLM settings again
+#
+# It changes only its own lines in agent.env (LLM_MODEL, LOCAL_LLM_*) and one
+# mount in the compose file, because other work also changes these files.
 #
 # After "on", no outside LLM can be used. "rollback" restores the state before
 # "on". That state used an outside LLM (Kimi): get the approval of the project
@@ -14,7 +17,9 @@ set -euo pipefail
 HOST=${DEPLOY_HOST:-35.253.224.64}
 USER_=${DEPLOY_USER:-johnny_lgitech_net}
 KEY=${DEPLOY_KEY:-$HOME/.ssh/google_compute_engine}
-DIR=/home/$USER_/remote-support
+DIR=${GOLIVE_DIR:-/home/$USER_/remote-support}
+DEPLOY=${GOLIVE_DEPLOY:-$(cd "$(dirname "$0")/.." && pwd)/deploy-backend-gcp.sh}
+COMPOSE=docker-compose.prod.yml
 IMAGE=us-central1-docker.pkg.dev/hermes-458420/remote-support/agent
 KEY_FILE=${GEMMA_HOME:-$HOME/rs-gemma}/api-key.env
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -30,23 +35,30 @@ check() {
 
 on() {
   [ -z "$(git -C "$ROOT" status --porcelain -- agent infra)" ] || { echo "agent/ or infra/ has local changes" >&2; exit 1; }
+  # Main can not have code that is newer: a later deploy from main would remove Gemma.
+  git -C "$ROOT" fetch -q origin main
+  git -C "$ROOT" merge-base --is-ancestor HEAD origin/main || { echo "merge this commit to main first" >&2; exit 1; }
   check
-  grep -q gemma-tunnel "$ROOT/infra/docker-compose.prod.yml"
-  # The VM compose file must differ from the new one only by the Gemma mount.
-  vm "cat $DIR/docker-compose.prod.yml" | diff - "$ROOT/infra/docker-compose.prod.yml" || true
-  vm "set -e; cd $DIR; [ ! -e agent.env.before-gemma ] || { echo 'a saved state exists: gemma is on, or run rollback' >&2; exit 1; }
-      sudo cp -p agent.env agent.env.before-gemma
-      sudo cp -p docker-compose.prod.yml docker-compose.prod.yml.before-gemma
-      sudo docker tag $IMAGE:latest $IMAGE:before-gemma
-      sudo tee docker-compose.prod.yml >/dev/null" <"$ROOT/infra/docker-compose.prod.yml"
+  vm "set -e; cd $DIR; [ ! -e gemma.saved-env ] || { echo 'a saved state exists: gemma is on, or run rollback' >&2; exit 1; }
+      sudo cp -p agent.env agent.env.new; sudo cp -p $COMPOSE $COMPOSE.new
+      sudo sed -i '\\#gemma-tunnel:/run/gemma#d' $COMPOSE.new
+      sudo sed -i 's|^\\( *\\)- agent_voice:/data/agent-voice\$|&\\n\\1- ./gemma-tunnel:/run/gemma:ro|' $COMPOSE.new
+      [ \$(grep -c gemma-tunnel $COMPOSE.new) = 1 ] || { echo 'the mount does not fit in the compose file; nothing changed' >&2; sudo rm -f *.new; exit 1; }
+      sudo docker compose -f $COMPOSE.new config -q
+      sudo docker tag $IMAGE:latest $IMAGE:before-gemma"
   ( source "$KEY_FILE"
     printf '%s\n' LLM_MODEL=local:gemma LOCAL_LLM_URL=http://gemma/v1 \
       LOCAL_LLM_UDS=/run/gemma/llm.sock "LOCAL_LLM_API_KEY=$VLLM_API_KEY" ) |
-    vm "set -e; cd $DIR; sudo sed -i -E '/^(LLM_MODEL|LOCAL_LLM_[A-Z_]+)=/d' agent.env
-        sudo tee -a agent.env >/dev/null; sudo chmod 600 agent.env"
-  "$ROOT/scripts/deploy-backend-gcp.sh" agent
+    vm "set -e; cd $DIR
+        sudo grep -E '^(LLM_MODEL|LOCAL_LLM_[A-Z_]+)=' agent.env | sudo tee gemma.saved-env >/dev/null || true
+        sudo touch gemma.saved-env; sudo chmod 600 gemma.saved-env agent.env.new
+        sudo sed -i -E '/^(LLM_MODEL|LOCAL_LLM_[A-Z_]+)=/d' agent.env.new
+        [ -z \"\$(sudo tail -c1 agent.env.new)\" ] || echo | sudo tee -a agent.env.new >/dev/null
+        sudo tee -a agent.env.new >/dev/null
+        sudo mv agent.env.new agent.env; sudo mv $COMPOSE.new $COMPOSE"
+  "$DEPLOY" agent
   # Same check from inside the agent container, with the real settings.
-  vm "sudo docker exec -i $(vm "sudo docker compose -f $DIR/docker-compose.prod.yml ps -q agent") python -" <<'PY'
+  vm "sudo docker exec -i $(vm "sudo docker compose -f $DIR/$COMPOSE ps -q agent") python -" <<'PY'
 import asyncio
 from agent import models
 from agent.config import AgentSettings
@@ -62,12 +74,15 @@ PY
 }
 
 rollback() {
-  vm "set -e; cd $DIR; [ -e agent.env.before-gemma ] || { echo 'no saved state' >&2; exit 1; }
-      sudo mv agent.env.before-gemma agent.env
-      sudo mv docker-compose.prod.yml.before-gemma docker-compose.prod.yml
+  vm "set -e; cd $DIR; [ -e gemma.saved-env ] || { echo 'no saved state' >&2; exit 1; }
+      sudo docker image inspect $IMAGE:before-gemma >/dev/null
+      sudo sed -i -E '/^(LLM_MODEL|LOCAL_LLM_[A-Z_]+)=/d' agent.env
+      sudo cat gemma.saved-env | sudo tee -a agent.env >/dev/null
+      sudo sed -i '\\#gemma-tunnel:/run/gemma#d' $COMPOSE
       sudo docker tag $IMAGE:before-gemma $IMAGE:latest
-      sudo docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate agent
-      sudo docker compose -f docker-compose.prod.yml ps agent
+      sudo docker compose -f $COMPOSE up -d --no-deps --force-recreate agent
+      sudo rm gemma.saved-env
+      sudo docker compose -f $COMPOSE ps agent
       echo \"rollback before-gemma \$(date -u +%Y-%m-%dT%H:%M:%SZ)\" | sudo tee deployed-agent.txt"
 }
 
@@ -75,5 +90,5 @@ case "${1:-}" in
   check) check ;;
   on) on ;;
   rollback) rollback ;;
-  *) sed -n '2,13p' "$0"; exit 2 ;;
+  *) sed -n '2,16p' "$0"; exit 2 ;;
 esac

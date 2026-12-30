@@ -4,6 +4,8 @@
 #   testmode.sh start [--idle MIN] [--max MIN]   default: 30 min idle, 170 min in total
 #   testmode.sh stop                             stop, free the GPU and the lease
 #   testmode.sh status
+#   testmode.sh live on | off                    Gemma for real callers: no idle end, starts
+#                                                again after a reboot or an error, with an alarm
 #
 # start takes the GPU lease and the heavy gpu slot, loads Gemma, checks one
 # answer, and opens the tunnel to the VM. The agent worker on the VM then finds
@@ -26,6 +28,7 @@ STATE=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/rs-gemma-mode.state
 
 say() { echo "$(date +%H:%M:%S) $*"; }
 active() { systemctl --user is-active --quiet rs-gemma-mode.service; }
+live() { systemctl --user is-active --quiet rs-gemma-live.service; }
 
 # Finished and running answers. The number changes only when someone uses Gemma.
 used() {
@@ -34,10 +37,10 @@ used() {
 }
 
 cmd_run() {  # the systemd unit: server, tunnel and watch; systemd ends all of it
-  local idle=$1 max=$2 server start last seen now u rc
+  local idle=$1 max=$2 server start last seen leased now u rc
   echo loading >"$STATE"
-  heavy --class gpu --disk none --mem "$MEM" --max-wait 30 --name "AI test mode: Gemma for RemoteSupport (#2634)" -- \
-    "$HERE/gemma.sh" run &
+  "${GEMMA_HEAVY:-heavy}" --class "${GEMMA_CLASS:-gpu}" --disk none --mem "$MEM" --max-wait 30 --name "AI test mode: Gemma for RemoteSupport (#2634)" -- \
+    "${GEMMA_SERVER:-$HERE/gemma.sh}" run &
   server=$!
   start=$(date +%s)
   until "$HERE/gemma.sh" health 2>/dev/null; do
@@ -49,14 +52,17 @@ cmd_run() {  # the systemd unit: server, tunnel and watch; systemd ends all of i
     (while true; do "$HERE/tunnel.sh" || true; sleep 5; done) &
   fi
   echo ready >"$STATE"; say "ready after $(($(date +%s) - start)) s"
-  seen=$(date +%s); last=$(used)
+  seen=$(date +%s); leased=$seen; last=$(used)
   while sleep "$POLL"; do
     now=$(date +%s)
     kill -0 $server 2>/dev/null || { echo "failed: the server ended" >"$STATE"; return 1; }
     u=$(used) || u=$last
     if [ "$u" != "$last" ] || [ "${u##* }" != 0 ]; then seen=$now; last=$u; fi
-    if [ $((now - seen)) -ge $((idle * 60)) ]; then say "end: not used for $idle min"; break; fi
-    if [ $((now - start)) -ge $((max * 60)) ]; then say "end: maximum time of $max min"; break; fi
+    # Live mode (idle 0): no end by time, and the lease is made longer.
+    if [ "$idle" = 0 ]; then
+      if [ $((now - leased)) -ge 1200 ]; then wl lease "$LEASE" --ttl 3600 --why "Gemma for callers #2634" --as "$AS" >/dev/null 2>&1 && leased=$now; fi
+    elif [ $((now - seen)) -ge $((idle * 60)) ]; then say "end: not used for $idle min"; break
+    elif [ $((now - start)) -ge $((max * 60)) ]; then say "end: maximum time of $max min"; break; fi
     rc=0; wl lease-check "$LEASE" --as "$AS" >/dev/null 2>&1 || rc=$?
     if [ $rc = 3 ] || [ $rc = 4 ]; then say "end: another agent asks for the GPU"; break; fi
   done
@@ -72,7 +78,7 @@ cmd_start() {
       *) echo "unknown option $1" >&2; exit 2 ;;
     esac
   done
-  if active; then echo "AI test mode is on already"; cmd_status; return; fi
+  if active || live; then echo "Gemma is on already"; cmd_status; return; fi
   if [ -n "$(ss -Hltn "sport = :$PORT")" ]; then echo "port $PORT is in use" >&2; exit 1; fi
   # Look before the lease: another job can have the slot without a lease.
   if ! heavy status | grep "^gpu: 0/" >/dev/null; then
@@ -98,7 +104,75 @@ cmd_start() {
   echo "AI test mode is ON. It ends after $idle min without use, at the latest in $max min."
 }
 
+gpu_free() { heavy status | grep "^${GEMMA_CLASS:-gpu}: 0/" >/dev/null; }
+
+# The live unit: wait for the GPU, run, and end when another agent asks for it.
+# systemd starts it again, and it waits until the other job is done.
+cmd_live_run() {
+  echo "waiting for the GPU" >"$STATE"; say "waiting for the GPU"
+  until gpu_free && wl lease "$LEASE" --ttl 3600 --why "Gemma for callers #2634" --as "$AS" >/dev/null 2>&1; do sleep "$POLL"; done
+  cmd_run 0 0
+}
+
+cmd_live() {
+  local units=$HOME/.config/systemd/user
+  case "${1:-}" in
+    on)
+      if active; then echo "AI test mode is on; stop it first" >&2; exit 1; fi
+      case $HERE in *-wt-*) [ -n "${GEMMA_LIVE_FROM_WORKTREE:-}" ] || { echo "run this from the main checkout: the units point to it" >&2; exit 1; } ;; esac
+      mkdir -p "$units"
+      cat >"$units/rs-gemma-live.service" <<EOF
+[Unit]
+Description=Gemma for RemoteSupport callers (#2634)
+StartLimitIntervalSec=0
+
+[Service]
+Environment=PATH=$PATH
+Environment=GEMMA_POLL=$POLL
+${GEMMA_LIVE_ENV:-}
+ExecStart=$HERE/testmode.sh _live
+ExecStopPost=$HERE/testmode.sh _free
+Restart=always
+RestartSec=20
+TimeoutStopSec=180
+
+[Install]
+WantedBy=default.target
+EOF
+      cat >"$units/rs-gemma-alarm.service" <<EOF
+[Unit]
+Description=Alarm when Gemma does not answer the production server (#2634)
+
+[Service]
+Type=oneshot
+Environment=PATH=$PATH
+ExecStart=$HERE/alarm.sh
+SuccessExitStatus=1
+EOF
+      cat >"$units/rs-gemma-alarm.timer" <<EOF
+[Unit]
+Description=Check Gemma every 3 minutes (#2634)
+
+[Timer]
+OnBootSec=6min
+OnActiveSec=6min
+OnUnitActiveSec=3min
+
+[Install]
+WantedBy=timers.target
+EOF
+      systemctl --user daemon-reload
+      systemctl --user enable --now rs-gemma-live.service rs-gemma-alarm.timer
+      echo "live mode is on. Gemma starts when the GPU is free: testmode.sh status" ;;
+    off)
+      systemctl --user disable --now rs-gemma-alarm.timer rs-gemma-live.service
+      echo "live mode is off. Callers hear that the AI is not available." ;;
+    *) echo "usage: testmode.sh live on|off" >&2; exit 2 ;;
+  esac
+}
+
 cmd_status() {
+  if live; then echo "live mode: on ($(cat "$STATE" 2>/dev/null))"; curl -fsS -m 5 "http://127.0.0.1:$PORT/health" >/dev/null && echo "gemma: up" || echo "gemma: not up"; return; fi
   if active; then echo "AI test mode: on ($(cat "$STATE" 2>/dev/null))"
     # /health needs no answer from the model, so it does not count as use.
     curl -fsS -m 5 "http://127.0.0.1:$PORT/health" >/dev/null && echo "gemma: up" || echo "gemma: not up"
@@ -109,7 +183,9 @@ case "${1:-}" in
   start) shift; cmd_start "$@" ;;
   stop) if active; then systemctl --user stop rs-gemma-mode.service; fi; echo "AI test mode is off" ;;
   status) cmd_status ;;
+  live) shift; cmd_live "$@" ;;
+  _live) cmd_live_run ;;
   _run) shift; cmd_run "$@" ;;
   _free) wl unlease "$LEASE" --as "$AS" || true ;;
-  *) sed -n '2,17p' "$0"; exit 2 ;;
+  *) sed -n '2,19p' "$0"; exit 2 ;;
 esac
