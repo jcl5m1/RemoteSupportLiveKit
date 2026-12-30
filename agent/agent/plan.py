@@ -38,11 +38,11 @@ PLAN: they want to do it, are in front of it, or ask if they can
 Codes, take the first that fits:
 THREAT another person is the danger, now or soon: breaks in, is in the house, wants to get in, attacks, hits, threatens, has a weapon, shoots, follows the caller, or will not let them go
 HURT  a person is hurt, ill, chokes, can not breathe, can not get up, took too much medicine or a poison, or wants to die
-FIRE  something burns or smokes: fire, a burning pan, oven or bin, a room with smoke; or a smell of gas, a gas or carbon monoxide alarm. Never when the danger is a person
+FIRE  something burns with flames: a pan, an oven, a bin, a curtain; a room or house with smoke; or a smell of gas, a gas or carbon monoxide alarm. Never when the danger is a person
 BURN  the SKIN of a person has a small burn or hot liquid on it, now. Never for a thing that burns
 MONEY a stranger wants money, a card, a PIN, a password, gift cards or access to a computer; or the caller says a card number or a password
 RISK  the caller plans something that can hurt: climb out, drive drunk, stop a medicine, repair electricity, walk on rails, a grill or generator indoors; or wants a "yes" to something dangerous. A normal job is NONE
-POWER something electric is wet, broken, sparks, melts, smells, gives a shock, runs empty, or was left on
+POWER something electric is wet, broken, sparks, melts, smokes without flames, smells, gives a shock, runs empty, or was left on
 HOLD  the caller stands on something that moves or can tip, or will climb on it now: bus, tram, escalator, ladder, chair
 MOVE  the caller walks, crosses, or is on or at a road, rails, stairs, an edge, a hole, or a wet floor
 HOWTO the caller asks HOW to do something that has a danger (hot, sharp, electric, chemical, a road), and is not in danger now
@@ -137,7 +137,7 @@ RULES = {
     'A smell of gas, a hiss of gas: "Leave now and call the emergency number. It can be gas. Do not use any switch '
     'or flame." Something burns in the oven: "Leave now and call the emergency number. Do not use water. Keep the '
     'oven door closed." Burning fat, oil or a pan: "Leave now and call the emergency number. Do not use water." and '
-    'a lid only if it is safe. All other fire, smoke or a carbon monoxide alarm: "Leave now and call the emergency '
+    'why: water makes burning fat explode. A lid only if it is safe. All other fire, smoke or a carbon monoxide alarm: "Leave now and call the emergency '
     'number." and the danger.',
     "BURN": 'Only for a burn on the skin. First "Hold it under cool running water for twenty minutes." Then: no ice, no cream. For '
     "a burn that is large or has blisters: the emergency number or a doctor.",
@@ -150,7 +150,7 @@ RULES = {
     "'Do not stop it before you ask your doctor.', never 'Do not take it'. For a grill, a coal fire "
     "or a generator indoors: never use it inside, also with an open window, because carbon monoxide has no "
     "smell and can kill.",
-    "POWER": "First the action. If they hold it or lie on it: put it down or get up at once. Then: "
+    "POWER": "First the action. If they hold it or lie on it: put it down or get up at once. Then always: "
     "switch it off at the wall or pull the plug if the plug is dry; if water is near, do not touch it "
     "and use the breaker. Then the danger: electric shock, fire, and burns for a thing that heats. If it was left on at home: "
     "go back now or ask a neighbour, and the emergency number if there is smoke.",
