@@ -237,6 +237,15 @@ Side effects, in order: update `sessions.ai_enabled` → insert `agent_events` r
 metadata update fails the DB write is **not** rolled back; the agent reconciles
 from `GET /v1/sessions/{id}` on its next heartbeat (30 s).
 
+### `POST /v1/sessions/{id}/agent/heartbeat`
+
+Auth: service. Body `{"identity": "agent-AJ_x"}`. The agent calls it every second
+while a supporter without sign-in is in the call. Answer:
+`{"active": true, "silenced": false}`. `active` is false if a newer agent is in the
+call. `silenced`: the backend took the right to speak from the supporter since the
+last heartbeat, and this agent can give it back
+([05 § the caller hears who joins](05-agent-design.md)).
+
 ### `POST /v1/sessions/{id}/agent/mode`
 
 Auth: service (agent worker reporting) or support user (forcing a mode).
@@ -553,7 +562,7 @@ handler idempotent, because LiveKit retries.
 | `participant_joined` | upsert `session_participants`; set `started_at` if null (caller or support only); if support → notify agent of mode change; if caller or support and `recording_enabled` → **start Participant Egress** for that person (idempotent: one live egress per role; 429 → background retry) |
 | `track_published` | same idempotent Participant Egress start as a fallback (skip agent, skip if `recording_enabled=false`); when both humans have a recording row or this event supplies the second role, start Room Composite Egress |
 | `track_unpublished` | no-op (egress ends on its own) |
-| `participant_left` | set `left_at`; if a human left → mode `WRAP_UP`; log a dropped connection |
+| `participant_left` | set `left_at`; the mode follows the people who stay: caller alone `SOLO`, no caller `WRAP_UP` (it ends when the caller is back); log a dropped connection |
 | `participant_connection_aborted` | log a dropped connection |
 | `egress_started` | `recordings.state = active` |
 | `egress_updated` | mirror state |

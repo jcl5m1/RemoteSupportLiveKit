@@ -650,6 +650,38 @@ async def test_reconnect_has_a_limit(client):
     assert codes == [200] * 10 + [429]
 
 
+async def test_a_reconnect_uses_one_database_connection(client, monkeypatch):
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.routers import sessions
+    from app.services import consent, rate_limit
+
+    from .conftest import TEST_DATABASE_URL
+
+    call = await _call(client)
+    token = (await _join(client, call["join_code"])).json()["support_session_token"]
+    engine = create_async_engine(
+        TEST_DATABASE_URL, pool_size=1, max_overflow=0, pool_timeout=3
+    )
+    for module in (sessions, consent, rate_limit):
+        monkeypatch.setattr(
+            module, "AsyncSessionLocal", async_sessionmaker(engine, expire_on_commit=False)
+        )
+    try:
+        answers = await asyncio.gather(
+            *(
+                client.post(
+                    f"/v1/sessions/{call['session_id']}/support/reconnect",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                for _ in range(12)
+            )
+        )
+    finally:
+        await engine.dispose()
+    assert sorted(a.status_code for a in answers) == [200] * 10 + [429] * 2
+
+
 async def test_a_service_key_with_odd_characters_is_only_wrong(client):
     call = await _call(client)
     url = f"/v1/sessions/{call['session_id']}"

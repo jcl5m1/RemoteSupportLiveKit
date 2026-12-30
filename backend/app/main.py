@@ -144,10 +144,11 @@ async def lifespan(app: FastAPI):
     sweep_task = asyncio.create_task(_sweep_idle_sessions(app, sweep_interval))
     watch_task = asyncio.create_task(recorder_service.watch(app.state.lkapi))
     agent_task = asyncio.create_task(agent_watch.watch(app.state.lkapi))
+    guard_task = asyncio.create_task(agent_watch.guard(app.state.lkapi))
 
     yield
 
-    for task in (sweep_task, watch_task, agent_task):
+    for task in (sweep_task, watch_task, agent_task, guard_task):
         task.cancel()
         try:
             await task

@@ -34,7 +34,7 @@ from ..models import (
     SessionParticipant,
     SessionState,
 )
-from ..services import dispatch, egress, failures, room_people, transcripts
+from ..services import agent_watch, dispatch, egress, failures, room_people, transcripts
 from ..services.livekit_tokens import UNVERIFIED_SUPPORT_PREFIX, is_agent_identity
 
 router = APIRouter(prefix="/v1/webhooks", tags=["webhooks"])
@@ -123,6 +123,25 @@ def _joined_at(participant) -> datetime:
     return datetime.fromtimestamp(ms / 1000, UTC) if ms else datetime.now(UTC)
 
 
+async def _is_here(db, session: Session, role: ParticipantRole) -> bool:
+    person = await db.scalar(
+        select(SessionParticipant).where(
+            SessionParticipant.session_id == session.id, SessionParticipant.role == role
+        )
+    )
+    return person is not None and person.left_at is None
+
+
+async def _mode_for_people(db, session: Session) -> AgentMode:
+    """As the agent does it (agent/main.py): the caller alone, or with a supporter, or
+    nobody to talk to."""
+    if not await _is_here(db, session, ParticipantRole.CALLER):
+        return AgentMode.WRAP_UP
+    if await _is_here(db, session, ParticipantRole.SUPPORT):
+        return AgentMode.ASSISTED
+    return AgentMode.SOLO
+
+
 def _event_time(event) -> datetime:
     created = getattr(event, "created_at", 0)
     return datetime.fromtimestamp(created, UTC) if created else datetime.now(UTC)
@@ -189,15 +208,7 @@ async def _silence_without_agent(
     try:
         if room_people.has_agent(await room_people.identities(lkapi, room_name)):
             return
-        await lkapi.room.update_participant(
-            api.UpdateParticipantRequest(
-                room=room_name,
-                identity=identity,
-                permission=api.ParticipantPermission(
-                    can_subscribe=True, can_publish=False, can_publish_data=False
-                ),
-            )
-        )
+        await room_people.set_right_to_speak(lkapi, room_name, identity, False)
     except Exception as exc:  # noqa: BLE001 -- the person or the room can be gone
         logger.warning("could not silence the supporter: %s", exc)
 
@@ -251,16 +262,22 @@ async def _handle_participant_joined(request: Request, event) -> None:
             session.started_at = now
 
         changed_mode = False
+        new_mode = session.agent_mode
         if role == ParticipantRole.SUPPORT and session.agent_mode == AgentMode.SOLO:
+            new_mode = AgentMode.ASSISTED
+        elif role in egress.HUMAN_ROLES and session.agent_mode == AgentMode.WRAP_UP:
+            await db.flush()
+            new_mode = await _mode_for_people(db, session)  # a person is back (#2718)
+        if new_mode != session.agent_mode:
             old_mode = session.agent_mode
-            session.agent_mode = AgentMode.ASSISTED
+            session.agent_mode = new_mode
             session.metadata_version += 1
             db.add(
                 AgentEvent(
                     session_id=session.id,
                     event_type="mode_changed",
                     actor="system",
-                    payload={"old": old_mode.value, "new": AgentMode.ASSISTED.value},
+                    payload={"old": old_mode.value, "new": new_mode.value},
                 )
             )
             changed_mode = True
@@ -373,6 +390,10 @@ async def _handle_participant_left(request: Request, event) -> None:
     session = await _session_by_room(room_name)
     if session is None:
         return
+    if is_agent_identity(identity) and (session.support_identity or "").startswith(
+        UNVERIFIED_SUPPORT_PREFIX
+    ):
+        await agent_watch.agent_left(request.app.state.lkapi, session, identity)
 
     async with AsyncSessionLocal() as db:
         session = await db.get(Session, session.id)
@@ -400,22 +421,32 @@ async def _handle_participant_left(request: Request, event) -> None:
                 joined_at=_joined_at(event.participant),
             )
             db.add(participant)
-        if role != ParticipantRole.AGENT or participant.identity == identity:
-            # Each agent job has its own identity. The end of an old job can be
-            # reported after the start of the next one.
+        # The end of an old connection can be reported after the start of the next
+        # one. Each agent job has its own identity.
+        old = (
+            participant.identity != identity
+            if role is ParticipantRole.AGENT
+            else participant.joined_at is not None
+            and _joined_at(event.participant) < participant.joined_at
+        )
+        if not old:
             participant.left_at = _event_time(event)
 
         is_human = role in (ParticipantRole.CALLER, ParticipantRole.SUPPORT)
-        if is_human and session.agent_mode != AgentMode.WRAP_UP:
+        new_mode = session.agent_mode
+        if is_human and not old and session.agent_mode != AgentMode.WRAP_UP:
+            await db.flush()
+            new_mode = await _mode_for_people(db, session)
+        if new_mode != session.agent_mode:
             old_mode = session.agent_mode
-            session.agent_mode = AgentMode.WRAP_UP
+            session.agent_mode = new_mode
             session.metadata_version += 1
             db.add(
                 AgentEvent(
                     session_id=session.id,
                     event_type="mode_changed",
                     actor="system",
-                    payload={"old": old_mode.value, "new": AgentMode.WRAP_UP.value},
+                    payload={"old": old_mode.value, "new": new_mode.value},
                 )
             )
             await db.commit()

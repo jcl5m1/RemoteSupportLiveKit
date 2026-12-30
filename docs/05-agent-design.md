@@ -117,7 +117,7 @@ does not get it, and the prompt has other fixed rules. They also cannot switch t
 |---|---|---|---|---|
 | `SOLO` | caller present, support absent | **Active** — greets, triages, asks clarifying questions | caller | The agent is the front line |
 | `ASSISTED` | support present | **Silent by default.** Speaks only on direct address | caller + support | Handoff behavior |
-| `WRAP_UP` | a human leaves, or `/agent/mode` forced | Text-only summary; spoken only if still in a 1:1 with the caller | both | Writes a summary utterance |
+| `WRAP_UP` | the caller leaves (until they are back), or `/agent/mode` forced | Text-only summary; spoken only if still in a 1:1 with the caller | both | Writes a summary utterance |
 
 Transitions are driven by `ctx.room.on("participant_connected" / "participant_disconnected")`
 filtered on the role prefix, and reported to the backend via
@@ -339,6 +339,25 @@ The new agent takes the mode from the people in the room, says one short sentenc
 does not greet again. `replay.py` gives it the old words, without the words that
 the AI never had: AI off, a support person leads, or spoken feedback (#2689). A
 hard kill can lose the transcript of the last 2 s.
+
+### The heartbeat with a supporter without sign-in (#2716)
+
+While such a supporter is in the call, the agent calls
+`POST /v1/sessions/{id}/agent/heartbeat` every second. The rule of the backend
+(`services/agent_watch.py`): **no heartbeat for 5 s, or the agent leaves: the
+supporter can only listen.** The caller and a supporter with sign-in keep their sound.
+
+- The next agent gives the right to speak back after its own notice.
+- If the same agent comes back (a short problem between the agent and the backend),
+  it gives the right back at once, without a new notice. The caller heard the notice
+  for this connection.
+- Only the newest agent in the room counts. An older one that hung gets
+  `active: false`.
+- After a restart, the backend waits 5 s for the first heartbeat of each call.
+
+The two components depend on each other: a new backend with an old agent keeps these
+supporters silent. So **deploy the agent first, then the backend, and roll back the
+backend first, then the agent** ([runbook](runbooks/agent-worker-down.md)).
 
 ### Camera picture (off in production)
 

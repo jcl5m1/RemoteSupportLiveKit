@@ -175,6 +175,18 @@ class SessionState:
         r = await self._http.post(f"/v1/sessions/{self.session_id}/end", timeout=10.0)
         r.raise_for_status()
 
+    async def beat(self, identity: str) -> dict:
+        """POST /v1/sessions/{id}/agent/heartbeat."""
+        if self._http is None:
+            raise RuntimeError("no backend connection")
+        r = await self._http.post(
+            f"/v1/sessions/{self.session_id}/agent/heartbeat",
+            json={"identity": identity},
+            timeout=2.0,
+        )
+        r.raise_for_status()
+        return r.json()
+
     async def report_mode(self) -> None:
         """POST /v1/sessions/{id}/agent/mode."""
         if self._http is None:

@@ -720,7 +720,7 @@ const mediaEnabled = {
   mic: localStorage.getItem('media.mic') !== 'off',
   cam: localStorage.getItem('media.cam') !== 'off',
 };
-let muted = false;
+let muted = sessionStorage.getItem('media.muted') === '1'; // also after a reload
 
 /**
  * Capture size request. Always the landscape 1280x720: phone browsers (iOS
@@ -735,28 +735,41 @@ function cameraResolution() {
 
 /** Make the published mic/camera match Settings and the mute button. */
 async function applyMediaState() {
-  const lp = room.localParticipant;
-  if (!lp || !lp.identity) return;
-  if (!maySpeak) return; // onPublishPermission does it later
-  const wantMic = mediaEnabled.mic && !muted;
-  const wantCam = mediaEnabled.cam && !muted;
-  const ops = [];
-  if (lp.isMicrophoneEnabled !== wantMic) {
-    ops.push(lp.setMicrophoneEnabled(wantMic, wantMic ? deviceOpts('audioinput') : undefined));
-  }
-  if (lp.isCameraEnabled !== wantCam) {
-    ops.push(
-      lp.setCameraEnabled(
-        wantCam,
-        wantCam ? { ...deviceOpts('videoinput'), resolution: cameraResolution() } : undefined,
-      ),
-    );
-  }
-  const failed = (await Promise.allSettled(ops)).find((r) => r.status === 'rejected');
+  const results = await Promise.allSettled([syncDevice('mic'), syncDevice('cam')]);
+  const failed = results.find((r) => r.status === 'rejected');
   if (failed) setError(`Could not update microphone/camera: ${failed.reason.message}`);
-  refreshLocalPreview();
-  syncControls();
-  renderPeople();
+}
+
+/*
+ * One queue for each device: a change while the device starts runs after the
+ * start, and reads the newest choice. The microphone never waits for the camera.
+ */
+const deviceWork = { mic: Promise.resolve(), cam: Promise.resolve() };
+
+function syncDevice(kind) {
+  const work = deviceWork[kind].then(async () => {
+    const lp = room.localParticipant;
+    if (!lp || !lp.identity || !maySpeak) return; // onPublishPermission does it later
+    const want = mediaEnabled[kind] && !muted;
+    try {
+      if (kind === 'mic') {
+        if (lp.isMicrophoneEnabled === want) return;
+        await lp.setMicrophoneEnabled(want, want ? deviceOpts('audioinput') : undefined);
+      } else {
+        if (lp.isCameraEnabled === want) return;
+        await lp.setCameraEnabled(
+          want,
+          want ? { ...deviceOpts('videoinput'), resolution: cameraResolution() } : undefined,
+        );
+      }
+    } finally {
+      refreshLocalPreview();
+      syncControls();
+      renderPeople();
+    }
+  });
+  deviceWork[kind] = work.catch(() => {});
+  return work;
 }
 
 /** Mute button: pause/resume whatever Settings has switched on. */
@@ -766,14 +779,11 @@ async function toggleMuteAll() {
     return;
   }
   muted = !muted;
+  sessionStorage.setItem('media.muted', muted ? '1' : '0');
   setStatus(muted ? 'Muted' : 'Unmuted');
   logEvent('mute', { muted });
-  muteAllBtn.disabled = true;
-  try {
-    await applyMediaState();
-  } finally {
-    muteAllBtn.disabled = false;
-  }
+  syncControls();
+  await applyMediaState();
 }
 
 /** Settings switch for one device (primary over the mute button). */
@@ -801,6 +811,7 @@ function otherHumansPresent() {
  */
 async function hangUp() {
   userLeft = true;
+  sessionStorage.removeItem('media.muted'); // the next call starts as usual
   const last = Boolean(callId && callToken) && !otherHumansPresent();
   endedSession = last;
   window.testState.endedSession = last;
@@ -3230,26 +3241,16 @@ async function publishReal() {
   const lp = room.localParticipant;
   const failures = [];
   await unpublishAll(true);
-  // Devices switched off in Settings stay off, and mute stays mute.
-  try {
-    if (mediaEnabled.mic && !muted) await lp.setMicrophoneEnabled(true, deviceOpts('audioinput'));
-  } catch (err) {
-    failures.push(`microphone (${err.message})`);
-  }
-  try {
-    if (mediaEnabled.cam && !muted) {
-      await lp.setCameraEnabled(true, {
-        ...deviceOpts('videoinput'),
-        resolution: cameraResolution(),
-      });
+  // Devices switched off in Settings stay off, and mute stays mute. A change while
+  // a device starts is in the queue of that device.
+  for (const [kind, name] of [['mic', 'microphone'], ['cam', 'camera']]) {
+    try {
+      await syncDevice(kind);
+    } catch (err) {
+      failures.push(`${name} (${err.message})`);
     }
-  } catch (err) {
-    failures.push(`camera (${err.message})`);
   }
   if (failures.length) setError(`Could not start ${failures.join(' and ')}`);
-  // Mute or the settings can have changed while the devices started.
-  else await applyMediaState();
-  refreshLocalPreview();
   const mic = lp.getTrackPublication(Track.Source.Microphone);
   window.testState.localAudioTrack = (mic && mic.track && mic.track.mediaStreamTrack) || null;
 }
@@ -3281,7 +3282,7 @@ async function publishSynthetic(label) {
     name: 'microphone',
     source: Track.Source.Microphone,
   });
-  if (muted) await applyMediaState();
+  await applyMediaState();
 }
 
 async function connectRoom(wsUrl, roomToken, { mode, label }) {

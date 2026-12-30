@@ -346,6 +346,8 @@ async def _run_session(
         on_error=lambda exc: reporter.error("join_notice", exc),
     )
     agent.join_notice.attach()
+    agent.join_notice.start_heartbeat()
+    ctx.add_shutdown_callback(agent.join_notice.stop_heartbeat)
     await control.start_heartbeat()
 
     # In SOLO mode the instructions tell the agent to greet; because the input
@@ -420,6 +422,9 @@ def _wire_mode_transitions(
         if p.identity.startswith("support-"):
             state.support_identity = p.identity
             asyncio.create_task(_set_mode(AgentMode.ASSISTED))
+        elif p.identity == state.caller_identity:
+            # WRAP_UP ends when the caller is back (#2718).
+            asyncio.create_task(_set_mode(_mode_at_start(ctx.room, state)))
 
     @ctx.room.on("participant_disconnected")
     def _on_disconnect(p: rtc.RemoteParticipant):

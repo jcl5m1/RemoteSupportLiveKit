@@ -45,10 +45,16 @@ logger = logging.getLogger("support-agent.join")
 NOTICE_DELAY_SECONDS = 2.0
 SPEECH_TIMEOUT_SECONDS = 8.0
 CONFIRM_SECONDS = 12.0
+# The same question at most so many times, one after the other: the caller possibly
+# talks to the supporter. "Hang up" works at any time.
+MAX_QUESTIONS = 3
 MAX_SPOKEN_NAME = 40
 # A new connection of one supporter in 60 s. More is no bad connection: it only
 # keeps the agent busy, so that it cannot listen to the caller.
 MAX_JOINS_PER_MINUTE = 5
+# With a supporter without sign-in in the call, the agent tells the backend that it
+# is there. BEAT_LOST_SECONDS is in the backend (services/agent_watch.py).
+BEAT_SECONDS = 1.0
 
 NOT_VERIFIED_LOG = "Not verified. A person without sign-in joined the call as your supporter."
 VERIFIED_LOG = "A supporter with sign-in joined the call."
@@ -125,10 +131,71 @@ _STRANGER = re.compile(
     rf"\b{_NEGATION} (?:really |even )?(?:know|trust|want|recogni[sz]e)\b|\bwho (?:is|are)\b"
     r"|\bnever heard\b|\bstranger\b|\bwrong person\b|\bnot (?:my|the)\b"
 )
-_YES_WORDS = frozenset(
-    {"yes", "yeah", "yep", "sure", "ok", "okay", "yes i do", "i do", "do it", "end it",
-     "yes end it", "yes please", "yes do it", "correct"}
+
+# --- the answer to "Do you want to end the call? Say yes." ---------------
+
+_FILLER = re.compile(
+    r"^(?:(?:um+|uh+|er+|ah|oh|well|so|and|then|please|hey|assistant|agent|i said|i say)(?: |$))+"
 )
+_YES = re.compile(r"(?:yes|yeah|yep|yup|yea|yah)\b ?")
+# Without "yes", only a complete answer.
+_YES_WORDS = frozenset(
+    {"sure", "ok", "okay", "i do", "do", "do it", "do that", "end it", "correct", "right",
+     "of course", "absolutely", "definitely", "go ahead", "exactly"}
+)
+_NEGATED_END = re.compile(
+    rf"\b{_NEGATION} (?:(?:please|ever|you|just|want to|want you to) )*"
+    rf"(?:{_STRONG}|{_UNCLEAR}|(?:end|do|stop) (?:it|that|this)\b)"
+)
+# "Yes ... no, wait": the caller takes the "yes" back.
+_TAKES_BACK = re.compile(
+    r"(?:(?:i mean|actually|sorry|or|but|yes|yeah|wait|not) )*(?:no|nope|wait|not yet|not now)"
+    r"(?: (?:no|nope|wait|sorry|thanks|thank you|please|not yet|not now))*"
+)
+# "Yes, keep the call going", "Yes, I know him": a "yes" to something else. With a
+# negation before it ("I don't know him"), it is a "yes" to the question.
+_OTHER_YES = re.compile(
+    rf"(?P<negated>\b(?:{_NEGATION}|no|\w+n't)(?: \w+){{0,3}}? )?"
+    r"\b(?:keep\w*(?: talking| going)?|stay\w*|continue\w*|wait\w*|later|first|(?:go|goes|going|carry|leave it) on"
+    r"|moment|minutes?|seconds?|when|until|unless|after|what|hear|see|talk(?:ing)?|(?:is|are) on"
+    rf"|(?:know|trust|like|recogni[sz]e) (?:{_HUMAN}|who)|let {_HUMAN}(?: \w+)?|friend"
+    r"|my (?:\w+ )?(?:son|daughter|husband|wife|partner|mother|father|mom|dad|brother|sister"
+    r"|neighbou?r|helper|nurse|doctor|colleague|family))\b"
+)
+_NO = re.compile(r"(?:no|nope|nah)\b(?! idea)|.*\b(?:no|nope)(?: thanks| thank you)?$")
+
+
+def _own_words_removed(words: str) -> str:
+    """Without the agent's question, which the phone can hear from its own speaker."""
+    question = _words(CONFIRM_TEXT).split()
+    for start in range(len(question) - 1):  # each end of the question: "... say yes"
+        end = " ".join(question[start:])
+        if words == end or words.startswith(f"{end} "):
+            return words[len(end) :].strip()
+    return words
+
+
+def answer_to_question(text: str, clear: EndRequest) -> EndRequest | None:
+    """YES: end the call. NO: the call goes on. ASK: not clear, so ask again.
+    None: no answer. ``clear`` is the ``end_request`` of the text."""
+    words = _FILLER.sub("", _own_words_removed(_words(text)))
+    if not words:
+        return None
+    if (yes := _YES.match(words)) is not None:
+        rest = words[yes.end() :]
+        if _NEGATED_END.search(rest) or _TAKES_BACK.fullmatch(rest):
+            return EndRequest.ASK
+        other = any(not m["negated"] for m in _OTHER_YES.finditer(rest))
+        return EndRequest.ASK if other and clear is not EndRequest.YES else EndRequest.YES
+    if clear is EndRequest.YES or _core(words) in _YES_WORDS or words in _YES_WORDS:
+        return EndRequest.YES
+    if _NEGATED_END.search(words) or _NO.match(words) or _ONLY_NEGATED.fullmatch(_core(words)):
+        return EndRequest.NO
+    if clear is EndRequest.ASK and not _not_clear(words):
+        return EndRequest.YES  # the second request
+    if len(words.split()) > 1 and f" {words} " in f" {_words(CONFIRM_TEXT)} ":
+        return None
+    return EndRequest.ASK
 
 
 def _words(text: str) -> str:
@@ -327,8 +394,14 @@ class JoinNotice:
         self._delay = delay
         self._ending = False
         self._confirm_until = 0.0
+        self._questions = 0  # one after the other, without a clear answer
+        self._asking: object | None = None  # the question that is open
         self._claimed_until = 0.0
         self._last_words = ("", 0.0)
+        self._speaking = 0  # texts that play or wait
+        self._permitted: dict[str, str] = {}  # sid by identity, after the notice
+        self._restore = False  # the backend possibly took a right away
+        self._beat_task: asyncio.Task | None = None
         self._tasks: set[asyncio.Task] = set()
         self._notices: dict[str, tuple[str, asyncio.Task]] = {}  # sid, task; by identity
         self._joins: dict[str, list[float]] = {}  # by identity
@@ -351,6 +424,8 @@ class JoinNotice:
 
         @self._room.on("participant_disconnected")
         def _on_disconnect(p: rtc.RemoteParticipant) -> None:
+            if self._permitted.get(p.identity) == p.sid:
+                del self._permitted[p.identity]
             sid, notice = self._notices.get(p.identity, ("", None))
             if notice is not None and sid == p.sid:  # not the notice of a newer connection
                 del self._notices[p.identity]
@@ -399,13 +474,18 @@ class JoinNotice:
             clear = EndRequest.NO
             request = min(request, EndRequest.ASK) if self._unverified_here() else clear
         confirming = now < self._confirm_until
-        self._confirm_until = 0.0
         if confirming:
-            no = re.search(rf"\b(?:no|{_NEGATION})\b", words)
-            if no and clear is not EndRequest.YES:
-                request = EndRequest.NO  # "No, don't hang up"
-            elif words in _YES_WORDS or clear is not EndRequest.NO:
-                request = EndRequest.YES
+            answer = answer_to_question(text, clear)
+            if answer is None:
+                self._claimed_until = now + 5
+                return  # the question stays open
+            request = answer
+            if request is EndRequest.ASK and self._questions >= MAX_QUESTIONS:
+                request = EndRequest.NO
+        else:
+            self._questions = 0
+        self._confirm_until = 0.0
+        self._asking = None
         if request is EndRequest.NO and not confirming:
             return
         self._claimed_until = now + 5
@@ -414,6 +494,7 @@ class JoinNotice:
             self._ending = True
             self._spawn(self._end_call())
         elif request is EndRequest.ASK:
+            self._questions += 1
             self._spawn(self._ask())
         else:
             self._spawn(self._say("The call goes on."))
@@ -425,6 +506,7 @@ class JoinNotice:
 
     def _start_notice(self, p: rtc.RemoteParticipant, *, too_often: bool = False) -> None:
         """One notice for each person: a new join replaces the old one."""
+        self._permitted.pop(p.identity, None)
         if (old := self._notices.get(p.identity)) is not None:
             old[1].cancel()
         self._notices[p.identity] = (p.sid, self._spawn(self._announce(p, too_often)))
@@ -489,6 +571,8 @@ class JoinNotice:
                 return  # the caller left during the notice; it starts again
             self._log_notice(NOT_VERIFIED_LOG)
             await self._permit(p.identity, True)
+            if self._still_here(p):
+                self._permitted[p.identity] = p.sid
         except Exception as exc:
             if self._ending or not self._still_here(p):
                 return
@@ -496,6 +580,53 @@ class JoinNotice:
             self._on_error(exc)
             # Not the call: the supporter is silent, so the caller is safe.
             await self._remove_supporter(p.identity)
+
+    def start_heartbeat(self) -> None:
+        async def loop() -> None:
+            while True:
+                try:
+                    await self.beat()
+                except Exception:
+                    logger.exception("agent heartbeat failed")
+                await asyncio.sleep(BEAT_SECONDS)
+
+        self._beat_task = asyncio.create_task(loop())
+
+    async def stop_heartbeat(self) -> None:
+        if self._beat_task is not None:
+            self._beat_task.cancel()
+
+    async def beat(self) -> None:
+        """Tell the backend that this agent works. Without these calls, the backend
+        silences a supporter without sign-in. If only the connection to the backend
+        was away, the caller heard the notice and this agent the whole time: then the
+        same connection of the supporter gets the right back, without a new notice."""
+        if not self._unverified_here():
+            self._restore = False
+            return
+        try:
+            answer = await self._state.beat(self._room.local_participant.identity)
+        except Exception as exc:  # noqa: BLE001 -- the next one tries again
+            if not self._restore:
+                logger.warning("agent heartbeat not sent: %s", type(exc).__name__)
+            self._restore = True
+            return
+        if not answer.get("active"):
+            return  # another agent is in the call now
+        if not (answer.get("silenced") or self._restore):
+            return
+        self._restore = True  # until all of it worked
+        for identity, sid in list(self._permitted.items()):
+            person = self._room.remote_participants.get(identity)
+            if self._ending or self._caller_here() is None:
+                return
+            if (
+                person is not None
+                and person.sid == sid
+                and self._permitted.get(identity) == sid
+            ):
+                await self._permit(identity, True)
+        self._restore = False
 
     def _log_notice(self, text: str) -> None:
         self._sink.emit(role="agent", identity="agent", source="agent_llm", text=text)
@@ -538,6 +669,7 @@ class JoinNotice:
         turn ("Disconnect.") would stop the answer to it.
         """
         self._session.output.set_audio_enabled(True)
+        self._speaking += 1
         handle = None
         try:
             handle = self._session.say(
@@ -548,13 +680,16 @@ class JoinNotice:
         finally:
             if handle is not None and not handle.done():
                 handle.interrupt(force=True)  # too slow, or the person left
-            if not self._state.ai_enabled:
+            self._speaking -= 1
+            if not self._state.ai_enabled and not self._speaking:
                 self._session.output.set_audio_enabled(False)
 
     async def _ask(self) -> None:
+        self._asking = question = object()
         self._confirm_until = time.monotonic() + CONFIRM_SECONDS
         await self._say(CONFIRM_TEXT)
-        self._confirm_until = time.monotonic() + CONFIRM_SECONDS
+        if self._asking is question:  # not if the caller answered during the question
+            self._confirm_until = time.monotonic() + CONFIRM_SECONDS
 
     async def _end_call(self) -> None:
         logger.info("the caller asked to end the call")

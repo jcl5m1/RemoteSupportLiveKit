@@ -465,6 +465,76 @@
         }
       }
     },
+    "/v1/sessions/{session_id}/agent/heartbeat": {
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Agent Heartbeat",
+        "description": "The agent of a call works. It calls this every second while a supporter\nwithout sign-in is in the call (services/agent_watch.py).",
+        "operationId": "agent_heartbeat_v1_sessions__session_id__agent_heartbeat_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "x-service-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Service-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentHeartbeatRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentHeartbeatResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/sessions/{session_id}/agent/mode": {
       "post": {
         "tags": [
@@ -2524,6 +2594,38 @@
           "accepted"
         ],
         "title": "AgentFailureResponse"
+      },
+      "AgentHeartbeatRequest": {
+        "properties": {
+          "identity": {
+            "type": "string",
+            "maxLength": 128,
+            "title": "Identity"
+          }
+        },
+        "type": "object",
+        "required": [
+          "identity"
+        ],
+        "title": "AgentHeartbeatRequest"
+      },
+      "AgentHeartbeatResponse": {
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          },
+          "silenced": {
+            "type": "boolean",
+            "title": "Silenced"
+          }
+        },
+        "type": "object",
+        "required": [
+          "active",
+          "silenced"
+        ],
+        "title": "AgentHeartbeatResponse"
       },
       "AgentMode": {
         "type": "string",

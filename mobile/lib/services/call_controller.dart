@@ -49,7 +49,11 @@ class CallController extends StateNotifier<CallState> {
   bool _micOn = true, _cameraOn = true;
   Future<void> _publishing = Future.value();
 
-  CallController(this._apiClient) : super(const CallState(myRole: Role.caller));
+  final Room Function(RoomOptions options) _newRoom;
+
+  CallController(this._apiClient, {@visibleForTesting Room Function(RoomOptions options)? newRoom})
+      : _newRoom = newRoom ?? ((options) => Room(roomOptions: options)),
+        super(const CallState(myRole: Role.caller));
 
   /// Connect and publish.
   ///
@@ -79,8 +83,8 @@ class CallController extends StateNotifier<CallState> {
       signedIn: signedIn,
     );
 
-    _room = Room(
-      roomOptions: const RoomOptions(
+    _room = _newRoom(
+      const RoomOptions(
         adaptiveStream: true,
         dynacast: false, // 1:1 call; no layer to pause
         defaultVideoPublishOptions: VideoPublishOptions(
@@ -135,16 +139,21 @@ class CallController extends StateNotifier<CallState> {
     try {
       if (_micOn) await local?.setMicrophoneEnabled(true);
     } catch (e) {
-      _micOn = false;
+      if (_maySpeak) _micOn = false;
       debugPrint('Microphone not started: $e');
     }
     try {
-      if (_cameraOn) await local?.setCameraEnabled(true);
+      if (_cameraOn && _maySpeak) await local?.setCameraEnabled(true);
     } catch (e) {
-      _cameraOn = false;
+      if (_maySpeak) _cameraOn = false;
       debugPrint('Camera not started: $e');
     }
   }
+
+  /// Without the permission, a device does not start. That is not a choice of the
+  /// person, so their choice stays for the next time.
+  bool get _maySpeak =>
+      !state.waitsForNotice && (_room?.localParticipant?.permissions.canPublish ?? true);
 
   void _onPermission(bool canPublish) {
     if (canPublish != state.waitsForNotice) return; // no change
@@ -464,13 +473,13 @@ class CallController extends StateNotifier<CallState> {
         try {
           if (local.isMicrophoneEnabled() != _micOn) await local.setMicrophoneEnabled(_micOn);
         } catch (e) {
-          _micOn = false;
+          if (_maySpeak) _micOn = false;
           debugPrint('Microphone not changed: $e');
         }
         try {
-          if (local.isCameraEnabled() != _cameraOn) await local.setCameraEnabled(_cameraOn);
+          if (_maySpeak && local.isCameraEnabled() != _cameraOn) await local.setCameraEnabled(_cameraOn);
         } catch (e) {
-          _cameraOn = false;
+          if (_maySpeak) _cameraOn = false;
           debugPrint('Camera not changed: $e');
         }
         if (mounted) state = state.copyWith();

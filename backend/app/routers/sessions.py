@@ -557,12 +557,14 @@ async def reconnect_support(session_id: uuid.UUID, request: Request):
         assert session is not None
         if session.state != SessionState.ACTIVE or session.ended_at is not None:
             _error("call_ended", "The call has ended", status.HTTP_410_GONE)
-        # Only after the check of the token: nobody else can use up this limit.
-        if not await check_rate_limit(
-            key=f"support-reconnect:{session_id}", limit=10, window_seconds=60
-        ):
-            _error("rate_limit", "Too many new connections. Wait a minute and try again.",
-                   status.HTTP_429_TOO_MANY_REQUESTS)
+    # Only after the check of the token: nobody else can use up this limit. Not inside
+    # the block above: the limit uses its own database connection.
+    if not await check_rate_limit(
+        key=f"support-reconnect:{session_id}", limit=10, window_seconds=60
+    ):
+        _error("rate_limit", "Too many new connections. Wait a minute and try again.",
+               status.HTTP_429_TOO_MANY_REQUESTS)
+    async with AsyncSessionLocal() as db:
         if await consent.session_version(db, session.id, consent.SUPPORT) is None:
             raise consent.required_error()
         result = await db.execute(
