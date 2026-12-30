@@ -240,6 +240,8 @@ class SessionDetail(BaseModel):
     # Recording is on and the caller's consent is stored.
     recording_allowed: bool = False
     metadata_version: int
+    # The last alert to supporters, while nobody joined (#2666).
+    support_alerted_at: datetime | None = None
     participants: list[ParticipantInfo]
     recordings: list[RecordingInfo]
     started_at: datetime | None = None
@@ -461,6 +463,68 @@ class FailedSessionDetail(BaseModel):
     feedback: list[FeedbackOut]
     recordings: list[FailureRecording]
     transcript: list[FailureUtterance]
+
+
+# --- a caller asks for a person (#2666) --------------------------------
+
+
+class SupportRequestResult(BaseModel):
+    """What is true now. The caller hears exactly this.
+
+    ``alerted``: an alert went to ``people`` supporters now. ``waiting``: the last
+    alert is not old enough for a new one. ``nobody_on_duty``: no alert.
+    ``not_reached``: supporters are on duty, but no alert could be sent.
+    ``sending``: another request sends the alert at this moment. ``unknown``: a push
+    service did not answer in time, so the alert can have gone out or not.
+    ``limit``: too many alerts, so no new one. ``joined``: a supporter used the
+    one place in this call.
+    """
+
+    state: Literal[
+        "alerted",
+        "waiting",
+        "nobody_on_duty",
+        "not_reached",
+        "sending",
+        "unknown",
+        "limit",
+        "joined",
+    ]
+    people: int = 0
+    # Until the caller hears that nobody answered.
+    answer_seconds: int
+
+
+class WaitingCaller(BaseModel):
+    session_id: uuid.UUID
+    caller_name: str | None = None
+    requested_at: datetime
+    alerted_at: datetime | None = None
+    alerts: int
+
+
+class WaitingList(BaseModel):
+    on_duty: bool
+    # For the browser's push subscription. None: this server sends no web push.
+    push_public_key: str | None = None
+    waiting: list[WaitingCaller]
+
+
+class DutyIn(BaseModel):
+    # None: no change, only store this browser.
+    on_duty: bool | None = None
+    # This browser at its push service; None if it has no push.
+    push_endpoint: str | None = Field(default=None, max_length=2000)
+
+
+class DutyOut(BaseModel):
+    on_duty: bool
+
+
+class PushTestResult(BaseModel):
+    """Browsers of this supporter for which the push service took the alert."""
+
+    sent: int
 
 
 # --- spoken feedback (#2617) ------------------------------------------

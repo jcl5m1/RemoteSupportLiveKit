@@ -124,18 +124,16 @@ class FirebaseTokenVerifier:
         if not self._allowed_domains and not self._allowed_emails:
             raise AuthError("no_allowlist_configured")
 
-        if email in self._allowed_emails:
-            return
+        if not self.email_allowed(email):
+            raise AuthError("domain_not_allowed")
 
-        domain = email.rpartition("@")[2]
-        if domain in self._allowed_domains:
-            # Belt and braces: for a Workspace account Google also sets `hd`.
-            # We gate on the verified email domain rather than `hd` alone,
-            # because `hd` is not enumerated in Google's claims_supported and
-            # is absent for consumer accounts.
-            return
-
-        raise AuthError("domain_not_allowed")
+    def email_allowed(self, email: str) -> bool:
+        """The allowlist, for an email that Google verified."""
+        # Belt and braces: for a Workspace account Google also sets `hd`.
+        # We gate on the verified email domain rather than `hd` alone,
+        # because `hd` is not enumerated in Google's claims_supported and
+        # is absent for consumer accounts.
+        return email in self._allowed_emails or email.rpartition("@")[2] in self._allowed_domains
 
     def _to_principal(self, claims: dict[str, Any]) -> SupportPrincipal:
         email = (claims.get("email") or "").lower()

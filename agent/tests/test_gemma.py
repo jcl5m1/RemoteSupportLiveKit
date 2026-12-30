@@ -217,6 +217,19 @@ async def test_message_and_return_are_spoken(server) -> None:
     assert outage.UNAVAILABLE in texts and gemma.BACK in texts
     assert speaker.total > outage_audio
 
+    # Not in the middle of spoken feedback: after it (#2748).
+    texts.clear()
+    session.current_agent.feedback = SimpleNamespace(active=True)
+    _say_ai_is_back(session, state)
+    await asyncio.sleep(1.2)
+    assert texts == []
+    session.current_agent.feedback.active = False
+    for _ in range(60):
+        if gemma.BACK in texts:
+            break
+        await asyncio.sleep(0.05)
+    assert texts == [gemma.BACK]
+
     # AI switched off by a supporter: the agent stays silent.
     state.ai_enabled = False
     before = len(texts)

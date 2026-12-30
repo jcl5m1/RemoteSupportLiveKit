@@ -1,0 +1,448 @@
+"""The caller asks for a person: alert the supporters on duty (#2666).
+
+This is fixed text, not LLM output. An LLM can say that it connects somebody when it
+does not. Here the backend answers what really happened, and the caller hears that.
+It also works with the AI off and while the LLM is down.
+
+**The caller can say an emergency in the same sentence.** So:
+
+* Only a sentence with nothing else in it ("I want to talk to a person, please") keeps
+  the LLM out. For all other sentences, the LLM answers first. The alert goes out at the
+  same time, without a word. Its text comes after the answer, or not at all. There is no
+  list of emergency words, because such a list always has gaps.
+* "My chest hurts." and then "I need a human" can be two turns. The second one stops the
+  answer to the first one. So the LLM also answers when such words wait for an answer.
+* Each text is short, and the caller can interrupt it.
+* If it is not sure that the caller wants a person, the agent asks. Also after the LLM.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import enum
+import json
+import logging
+import re
+import time
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+
+from livekit import rtc
+from livekit.agents import AgentSession, llm
+
+from .state import AgentMode, SessionState
+
+logger = logging.getLogger("support-agent.person")
+
+# Used only after a restart of the agent; else the backend says it.
+ANSWER_SECONDS = 120.0
+# After a restart later than this, the caller does not hear about an old alert.
+RESTART_SECONDS = 300.0
+CONFIRM_SECONDS = 12.0
+QUIET_SECONDS = 0.6
+QUIET_MAX_SECONDS = 60.0
+LLM_SECONDS = 20.0
+WAIT_SECONDS = 0.5
+# Older words that got no answer (for example with the AI off) do not count.
+UNANSWERED_SECONDS = 60.0
+
+# --- the words of the caller --------------------------------------------
+
+
+class Wish(enum.IntEnum):
+    NO = 0
+    ASK = 1  # possibly: ask the caller
+    YES = 2
+
+
+_KIND = r"(?:(?:real|live|actual|human|support|customer support|customer service) )"
+# Clear also without "talk to": "I want a human".
+_CLEAR = (
+    rf"(?:{_KIND}+(?:person|people|human|being|agent|operator|representative|rep|assistant)"
+    r"|human(?: being)?|operator|representative|supporter)"
+)
+_ANYONE = (
+    rf"(?:{_CLEAR}|person|people|someone(?: else)?|somebody(?: else)?|agent|support(?: team| staff)?"
+    r"|customer (?:support|service)|(?:the |your )(?:manager|supervisor|team|staff))"
+)
+_A = r"(?:(?:a|an|the|some|any|another|your|one of your|with a|with an) )?"
+_WANT = (
+    r"(?:i (?:really |just |still )?(?:want|need|wish|have|would like|prefer) to|i'd (?:like|prefer|rather)(?: to)?"
+    r"|i wanna|(?:can|could|may|can't|couldn't) i(?: please| just)?|let me|how (?:can|do|could) i"
+    r"|is it possible to|i (?:want|need) you to let me|^please)"
+)
+_REQUEST = re.compile(
+    rf"(?:\b|^)(?:(?:{_WANT} |^)(?:talk|speak|chat) (?:to|with) {_A}{_ANYONE}"
+    rf"|(?:connect|transfer|hand|pass|put) me (?:over |through |on )?(?:to |with ){_A}{_ANYONE}"
+    rf"|(?:ask|asking) for {_A}{_ANYONE}"
+    rf"|(?:get|give|find|send|bring|call|alert|notify|page|contact|reach)(?: me| in)? {_A}(?:{_CLEAR}|person)"
+    r"|(?:call|alert|notify|contact|get) (?:the |your )?(?:support|customer service)(?: team| staff)?"
+    rf"|(?:i (?:really |just |still )?(?:want|need|would like|prefer)|i'd (?:like|prefer|rather have)) {_A}(?:{_CLEAR}|person)"
+    rf"|{_ANYONE} (?:that |who )?i (?:can|could) (?:talk|speak) (?:to|with))(?![\w'])"
+)
+_ALONE = re.compile(
+    rf"{_A}(?:{_KIND}+(?:person|human|agent|operator|representative)|operator|representative"
+    r"|(?:person|human|agent)(?= please))(?: please| now)*"
+)
+# The words before give another meaning: "do not call support", "if I want to
+# talk to a person". "Say" and "want me to" are the agent's own voice, from the
+# speaker of the phone.
+_BEFORE = re.compile(
+    r"(?:\b(?:don't|dont|do not|not|never|no need to|if|when|unless|did you|have you|did i|he|she|they"
+    r"|told me to|want me to|said|says|say)(?: \w+){0,1}) ?$"
+)
+# The words after that keep the meaning. With other words, the person can be somebody
+# else ("the operator manual", "support for my bank"): ask the caller.
+_AFTER = re.compile(
+    r" (?:please|now|right|here|instead|again|today|quickly|fast|immediately|soon|thanks|thank|and|or|but|not"
+    r"|because|since|about|who|that|then|so|i|i'm|i've|my|there|there's|help|hurry|[0-9]+"
+    r"|to (?:help|talk|speak|look|come|assist|see|me)|for (?:help|this|me|that)"
+    r"|(?:from|at|with) (?:support|your|the support)|in this call|on the (?:phone|line))\b"
+)
+# "Somebody at my bank", "the support number": a person of somebody else, for sure.
+_OTHER = re.compile(
+    r" (?:at|of|near|next|behind|outside|in|on|from|number|hotline|line|page|ticket|resources|group|chat"
+    r"|website|manual|licen[sc]e|body|voice)\b"
+)
+# The sentence of the prompt and of outage.py, from the speaker of the phone.
+_HOW_TO_ASK = re.compile(r"\bto get a person\W+say\W+ask for a person\b")
+_FILLER = re.compile(r",?\s*\b(?:um+|uh+|er+|erm|like,)\b,?", re.IGNORECASE)
+# Phrases that carry no message of their own. All other words, also in another language,
+# are for the LLM. If in doubt, leave a phrase out: then the LLM answers too.
+_EMPTY = re.compile(
+    r"(?:(?:hey|hi|hello|good (?:morning|afternoon|evening)|assistant|agent|ai|yes|yeah|no|ok|okay"
+    r"|please|now|right now|again|so|and|then|just|thanks|thank you|can you|could you|will you"
+    r"|would you|why|is there|i'm|a|the|i (?:do not|don't) want to (?:talk|speak)(?: to you)?|not a robot"
+    r")(?: |$))*"
+)
+
+
+def _tokens(text: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9']+", text.lower().replace("’", "'")))
+
+
+def _is_empty(words: str) -> bool:
+    return _EMPTY.fullmatch(words) is not None
+
+
+def _has_other_letters(text: str) -> bool:
+    return any(ch.isalpha() and not ch.isascii() for ch in text)
+
+
+def find_wish(text: str) -> tuple[Wish, bool]:
+    """Does the caller want a person, and are there other words that need an answer?"""
+    foreign = _has_other_letters(text)
+    text = _FILLER.sub(" ", text.lower().replace("’", "'").replace("say:", "say"))
+    text = _HOW_TO_ASK.sub(" ", text)
+    found, rest = Wish.NO, []
+    for clause in re.split(r"[.!?;,:]+", text):
+        words = _tokens(clause)
+        if _ALONE.fullmatch(words):
+            found = Wish.YES
+            continue
+        left = words
+        for match in _REQUEST.finditer(words):
+            after = words[match.end() :]
+            if _BEFORE.search(words[: match.start()]):
+                continue
+            if not after or _AFTER.match(after):
+                found = Wish.YES
+                left = left.replace(match[0], " ", 1)
+            elif not _OTHER.match(after):
+                found = max(found, Wish.ASK)
+        rest.append(" ".join(left.split()))
+    return found, foreign or not all(map(_is_empty, rest))
+
+
+# --- the answers ---------------------------------------------------------
+
+QUESTION = "Do you want me to alert a support person?"
+NO_ALERT = "Okay, no alert."
+NO_ANSWER = "Nobody has joined yet. To send an alert again, say: ask for a person."
+UNKNOWN = "I do not know if the alert went out. Please ask again in two minutes."
+
+
+def _persons(count: int) -> str:
+    return "one support person" if count == 1 else f"{count} support persons"
+
+
+def answer(state: str, people: int) -> str:
+    """What the caller hears. Each sentence must be true for the state
+    (SupportRequestResult in the backend). Short: about 5 seconds."""
+    match state:
+        case "alerted":
+            return f"I sent an alert to {_persons(people)}. I will tell you if nobody joins."
+        case "waiting":
+            return f"I already sent an alert to {_persons(people)}. Please wait a little longer."
+        case "sending":
+            return "The alert is on its way."
+        case "nobody_on_duty":
+            return "No support person is on duty now, so nobody got an alert."
+        case "not_reached":
+            return "The alert did not reach anybody. Please ask again in two minutes."
+        case "unknown":
+            return UNKNOWN
+        case "limit":
+            return "I cannot send more alerts now. You stay on the waiting list."
+        case "joined":
+            return "A supporter already joined this call. For another person, please start a new call."
+    raise ValueError(f"unknown state of a support request: {state}")
+
+
+_OWN = re.compile(
+    "|".join(
+        re.escape(answer(state, 2)).replace("2", "[0-9]+")
+        for state in ("alerted", "waiting", "sending", "nobody_on_duty", "not_reached",
+                      "unknown", "limit", "joined")
+    ).replace(r"[0-9]+\ support\ persons", r"(?:one\ support\ person|[0-9]+\ support\ persons)")
+    + "|" + "|".join(map(re.escape, (QUESTION, NO_ALERT, NO_ANSWER)))
+)
+
+
+def is_own_text(text: str) -> bool:
+    """A fixed text of this file. It is not something that the LLM said."""
+    return _OWN.fullmatch(text.strip()) is not None
+
+
+def has_unanswered(chat_ctx: llm.ChatContext) -> bool:
+    """Did the caller say something before this turn that nobody answered? An answer that
+    the caller stopped counts from its first complete sentence: the advice is there."""
+    for item in reversed(chat_ctx.items):
+        if not isinstance(item, llm.ChatMessage) or item.role not in ("user", "assistant"):
+            continue
+        if time.time() - item.created_at > UNANSWERED_SECONDS:
+            return False
+        text = item.text_content or ""
+        if item.role == "assistant":
+            stopped = item.interrupted and not re.search(r"[.!?]", text)
+            if not stopped and not is_own_text(text):
+                return False
+        elif not text.startswith("[SUPPORT]") and find_wish(text)[1]:
+            return True
+    return False
+
+
+_SAY_YES = frozenset({"yes", "yeah", "yep", "sure", "ok", "okay", "please", "correct"})
+_SAY_NO = frozenset({"no", "nope", "not", "don't", "never"})
+
+
+class PersonRequest:
+    def __init__(
+        self,
+        *,
+        state: SessionState,
+        session: AgentSession,
+        room: rtc.Room,
+        say: Callable[[str], Awaitable[object]],
+        remember: Callable[[str], Awaitable[object]],
+        on_error: Callable[[BaseException], None],
+        end_question_open: Callable[[], bool] = lambda: False,
+        unanswered: Callable[[], bool] = lambda: False,
+    ) -> None:
+        self._state = state
+        self._session = session
+        self._room = room
+        self._say = say
+        self._remember = remember
+        self._on_error = on_error
+        self._end_question_open = end_question_open
+        self._unanswered = unanswered
+        self._asking: asyncio.Task | None = None
+        self._timer: asyncio.Task | None = None
+        self._speech: asyncio.Task | None = None
+        self._tasks: set[asyncio.Task] = set()
+        self._last_button = ""
+        self._confirm_until = 0.0
+        self._answers = 0  # texts of the agent so far
+
+    def attach(self) -> None:
+        # The caller used the button in the app: the backend tells the result here.
+        self._room.on("room_metadata_changed", self._on_metadata)
+        self._room.on("participant_connected", self._on_connect)
+        self._session.on("conversation_item_added", self._on_item)
+        alerted = self._state.support_alerted_at
+        if alerted is not None:  # the agent started again during the wait
+            left = ANSWER_SECONDS - (datetime.now(UTC) - alerted).total_seconds()
+            if left > -RESTART_SECONDS:
+                self._start_timer(max(left, 0))
+
+    def wants(self, text: str) -> bool:
+        """A clear request for a person, also with other words around it."""
+        return self._state.mode is not AgentMode.ASSISTED and find_wish(text)[0] is Wish.YES
+
+    def claims(self, text: str) -> bool:
+        """True if these words need no answer of the LLM. While a supporter is in the
+        call, the caller speaks with that person. Without a side effect."""
+        if self._state.mode is AgentMode.ASSISTED:
+            return False
+        wish, more = self._wish(text)
+        return wish is not None and not more and not self._unanswered()
+
+    def _wish(self, text: str) -> tuple[Wish | None, bool]:
+        """The wish, or None if the words have nothing to do with it."""
+        wish, more = find_wish(text)
+        if wish is Wish.YES:
+            return wish, more
+        if time.monotonic() < self._confirm_until and not self._end_question_open():
+            first, _, rest = _tokens(text).partition(" ")
+            others = _has_other_letters(text) or not _is_empty(rest)
+            if first in _SAY_NO:
+                return Wish.NO, others
+            if first in _SAY_YES:
+                return Wish.YES, others
+        return (wish, True) if wish is Wish.ASK else (None, True)
+
+    def on_turn(self, text: str) -> bool:
+        """The turn of the caller is complete. True: the LLM must not answer it."""
+        if self._state.mode is AgentMode.ASSISTED:
+            return False
+        wish, more = self._wish(text)
+        confirming = time.monotonic() < self._confirm_until
+        self._confirm_until = 0.0
+        if wish is None:
+            return False
+        more = more or self._unanswered()
+        llm_first = more and self._state.ai_enabled
+        if wish is Wish.YES:
+            if self._asking is None or self._asking.done():
+                self._asking = self._spawn(self._ask(after_answer=llm_first))
+        elif wish is Wish.ASK:
+            self._tell(QUESTION, after_answer=llm_first)
+        elif confirming and not more:
+            self._tell(NO_ALERT)
+        return not more
+
+    async def aclose(self) -> None:
+        self._room.off("room_metadata_changed", self._on_metadata)
+        self._room.off("participant_connected", self._on_connect)
+        self._session.off("conversation_item_added", self._on_item)
+        for task in list(self._tasks):
+            task.cancel()
+
+    def _on_item(self, ev) -> None:
+        if getattr(ev.item, "role", None) == "assistant":
+            self._answers += 1
+
+    def _on_connect(self, p: rtc.RemoteParticipant) -> None:
+        """A supporter is here: the wait is over, and the notice comes first."""
+        if p.identity.startswith("support-"):
+            for task in (self._timer, self._speech):
+                if task is not None:
+                    task.cancel()
+
+    def _supporter_here(self) -> bool:
+        return any(i.startswith("support-") for i in self._room.remote_participants)
+
+    def _on_metadata(self, _old: str, raw: str) -> None:
+        try:
+            request = json.loads(raw).get("support_request")
+            if request is None or request["source"] != "button":
+                return  # the answer to a request by voice comes from _ask
+            at = request["at"]
+            if at <= self._last_button:
+                return
+            self._last_button = at
+            self._result(request, gate=True)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            logger.warning("bad support request in the room metadata")
+
+    def _spawn(self, coro) -> asyncio.Task:
+        async def guarded() -> None:
+            try:
+                await coro
+            except Exception as exc:
+                logger.exception("support request failed")
+                self._on_error(exc)
+
+        task = asyncio.create_task(guarded())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    async def _ask(self, *, after_answer: bool) -> None:
+        logger.info("the caller asks for a person")
+        before = self._answers
+        try:
+            self._result(await self._state.request_support(), after=before if after_answer else None)
+        except Exception:
+            # The server can have sent it, also if its answer got lost.
+            self._tell(UNKNOWN, after=before if after_answer else None)
+            raise
+
+    def _result(self, result: dict, *, gate: bool = False, after: int | None = None) -> None:
+        text = answer(result["state"], result["people"])
+        if result["state"] not in ("waiting", "sending"):  # these are about the old alert
+            self._stop_timer()
+        if result["state"] == "alerted" and not self._supporter_here():
+            self._start_timer(result["answer_seconds"])
+        self._tell(text, gate=gate, after=after)
+
+    def _tell(
+        self,
+        text: str,
+        *,
+        gate: bool = False,
+        after_answer: bool = False,
+        after: int | None = None,
+    ) -> None:
+        """Say ``text`` in place of an older text of this class.
+
+        ``gate``: wait until nobody speaks. ``after``: wait also for the answer of the
+        LLM, which is a text of the agent after this count.
+        """
+        if after_answer:
+            after = self._answers
+        if self._speech is not None:
+            self._speech.cancel()
+        self._speech = self._spawn(self._speak(text, gate or after is not None, after))
+
+    async def _speak(self, text: str, gate: bool, after: int | None) -> None:
+        if gate and not await self._quiet(after):
+            logger.info("a text about the support request was left out")
+            return
+        if self._supporter_here():
+            return
+        if text == QUESTION and self._end_question_open():
+            return  # the "yes" to that question must not be for this one, or the reverse
+        if text == QUESTION:
+            self._confirm_until = time.monotonic() + CONFIRM_SECONDS
+        # Before the speech. The SDK stores an interrupted text after the words that
+        # interrupted it: the LLM would think that it answered them already.
+        await self._remember(text)
+        await self._say(text)
+        if text == QUESTION and self._confirm_until:
+            self._confirm_until = time.monotonic() + CONFIRM_SECONDS
+
+    async def _quiet(self, after: int | None) -> bool:
+        """Wait for a moment when nobody speaks and no answer is on its way."""
+        start = time.monotonic()
+        quiet_since = None
+        while (now := time.monotonic()) - start < QUIET_MAX_SECONDS:
+            # Without an answer for a long time, the LLM is possibly down.
+            answered = after is None or self._answers > after or now - start > LLM_SECONDS
+            busy = self._session.agent_state in ("thinking", "speaking")
+            if answered and not busy and self._session.user_state != "speaking":
+                quiet_since = quiet_since or now
+                if now - quiet_since >= QUIET_SECONDS:
+                    return True
+            else:
+                quiet_since = None
+            await asyncio.sleep(0.05)
+        return False
+
+    def _stop_timer(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+
+    def _start_timer(self, seconds: float) -> None:
+        self._stop_timer()
+        self._timer = self._spawn(self._no_answer(seconds))
+
+    async def _no_answer(self, seconds: float) -> None:
+        await asyncio.sleep(seconds)
+        # Say it when the caller is back, and never in place of a newer text.
+        while self._state.caller_identity not in self._room.remote_participants or any(
+            task is not None and not task.done() for task in (self._asking, self._speech)
+        ):
+            await asyncio.sleep(WAIT_SECONDS)
+        self._tell(NO_ANSWER, gate=True)

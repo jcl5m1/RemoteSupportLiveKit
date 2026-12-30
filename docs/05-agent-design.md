@@ -133,6 +133,13 @@ The name is untrusted. It is never in the prompt, the chat context or the
 transcript. The speech of a supporter without sign-in is in the transcript, but the AI
 does not get it, and the prompt has other fixed rules. They also cannot switch the AI off.
 
+## "Ask for a person" (#2666)
+
+`agent/agent/person_request.py` finds a request for a person with fixed rules and asks
+the backend. The answer is fixed text and goes to the transcript and the LLM. If the turn
+has other words too, for example an emergency, the LLM answers first. While a supporter
+is in the call, it does nothing. See [15](15-waiting-callers.md).
+
 ## Mode state machine
 
 ```
@@ -285,7 +292,7 @@ Listeners:
 
 ```python
 @ctx.room.on("room_metadata_changed")
-def _on_metadata(metadata: str):
+def _on_metadata(_old: str, metadata: str):  # LiveKit gives the old value first
     m = json.loads(metadata)
     if m.get("v", 0) <= state.metadata_version:
         return                      # stale, ignore (see 02 § metadata schema)
@@ -304,6 +311,13 @@ def _on_data(packet: rtc.DataPacket):
 Note the identity check on the data path. The fast path bypasses the backend's
 authorization, so the agent must re-authorize locally: only a `support-` identity
 can toggle the AI. Without this, a malicious caller client could mute the agent.
+The app sends `{"ai_enabled": false}`.
+
+Every heartbeat also applies `ai_enabled`: the app sends the data message before the
+server answers, and the server can refuse the change.
+
+The mode comes only from the heartbeat, not from the metadata: the agent sees who
+is in the room, and the metadata can be a moment older.
 
 ## Spoken feedback
 

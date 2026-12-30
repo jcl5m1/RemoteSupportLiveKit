@@ -47,6 +47,11 @@ agent works: the supporter is silent".
 |---|---|---|
 | Deploy | agent | backend |
 | Rollback | backend | agent |
+| Deploy of #2666 (alert for a waiting caller) | key, then backend | agent |
+| Rollback of #2666 | agent | backend |
+
+For #2666, see [15](../15-waiting-callers.md#release). That order is safe only because
+the agent before it already sends the heartbeat of #2716. The rules for Gemma below stay.
 
 **Never roll back only the agent.** An agent from before #2716 sends no heartbeat, so
 the backend keeps each supporter without sign-in silent. A rollback of only the backend
@@ -102,6 +107,13 @@ The backend runs `alembic upgrade head` at its start. An image with the check in
 than the image. Its log then says "the database is newer than this image". **So a
 migration must only add things that older code does not need.** Do a migration that
 removes or renames something in two releases.
+
+**Never delete the file of a released migration**, also not in a revert. If the database
+has a revision that the image does not know, no migration runs, also no later one. The
+backend then compares its models with the database. If something is missing or different,
+it stops with "it does not fit the models" and the names. Put the file back and deploy
+again. The compare does not see a migration that changes only data, a check constraint,
+a default or the values of an enum.
 
 An image from before this check stops at each start with "Can't locate revision". Then
 undo the migration first, with the newer image, which knows it. `$OLD` is the last

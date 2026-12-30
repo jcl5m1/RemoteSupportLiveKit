@@ -465,6 +465,57 @@ class JoinAlarm(Base):
     cleared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class SupportDuty(Base):
+    """A signed-in supporter who used the page of waiting callers (#2666). Off
+    until the person switches it on."""
+
+    __tablename__ = "support_duty"
+
+    user_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    # To check the allowlist again before each alert.
+    email: Mapped[str] = mapped_column(Text, nullable=False)
+    on_duty: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # Last request of the open page.
+    page_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The same, while its sound is on: this page rings by itself, without web push.
+    page_rings_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PushSubscription(Base):
+    """One browser of a supporter that gets web push (services/web_push.py)."""
+
+    __tablename__ = "push_subscriptions"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("support_duty.user_id", ondelete="CASCADE"), nullable=False
+    )
+    # The secret address of this browser at its push service. Never log it.
+    endpoint: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (Index("ix_push_subscriptions_user", "user_id"),)
+
+
+class SupportRequest(Base):
+    """A caller asked for a support person (#2666). One row for each call."""
+
+    __tablename__ = "support_requests"
+
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("sessions.id", ondelete="CASCADE"), primary_key=True
+    )
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # The last time that supporters were alerted, how often, and how many people
+    # the last alert reached (None: not known, or not known yet).
+    alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    alerts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    alerted_people: Mapped[int | None] = mapped_column(Integer)
+
+
 class CallEvent(Base):
     """One interaction in an open call (chat, pointer, control, server event),
     exported as JSON lines next to the call's recordings.

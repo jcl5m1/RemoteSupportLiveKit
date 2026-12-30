@@ -36,6 +36,7 @@ from livekit.agents import DEFAULT_API_CONNECT_OPTIONS, APIConnectOptions, llm
 from . import hints, outage, plan
 from .fit import SMALL_TOKENS, fit
 from .hints import with_rule
+from .person_request import is_own_text
 
 logger = logging.getLogger("support-agent.gemma")
 
@@ -160,7 +161,10 @@ def reply_filter(chat_ctx: llm.ChatContext) -> ReplyFilter:
         if not isinstance(item, llm.ChatMessage):
             continue
         if item.role == "assistant":
-            said_before = said_before or "support person" in (item.text_content or "")
+            text = item.text_content or ""
+            # Not after "I sent an alert to one support person": the caller did not hear
+            # yet that such a person can look at something for them.
+            said_before = said_before or ("support person" in text and not is_own_text(text))
         elif item.role == "user":
             question = item.text_content or ""
             picture = any(isinstance(c, llm.ImageContent) for c in item.content)

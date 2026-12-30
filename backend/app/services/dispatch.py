@@ -37,11 +37,15 @@ async def dispatch_agent(lkapi: api.LiveKitAPI, session) -> str:
     return dispatch.id
 
 
-async def update_room_metadata(lkapi: api.LiveKitAPI, session) -> None:
+async def update_room_metadata(
+    lkapi: api.LiveKitAPI, session, support_request: dict | None = None
+) -> None:
     """Push control-plane state into room metadata.
 
     ``v`` must already be incremented by the caller. Receivers drop any metadata
     whose ``v`` is not greater than the last applied, preventing stale toggles.
+    ``support_request``: the caller asked for a person now (#2666). Without it,
+    receivers keep what they know.
     """
     payload = {
         "session_id": str(session.id),
@@ -50,6 +54,8 @@ async def update_room_metadata(lkapi: api.LiveKitAPI, session) -> None:
         "mode": session.agent_mode.value,
         "v": session.metadata_version,
     }
+    if support_request is not None:
+        payload["support_request"] = support_request
     await lkapi.room.update_room_metadata(
         api.UpdateRoomMetadataRequest(
             room=session.room_name, metadata=json.dumps(payload)

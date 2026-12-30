@@ -241,6 +241,15 @@ Tombstone left behind by `DELETE /v1/sessions/{id}/data`.
 Purging sets `sessions.state = 'purged'` and nulls out media/transcript content,
 but keeps the session row and this tombstone so audits stay coherent.
 
+### `support_requests`, `support_duty`, `push_subscriptions`
+
+For [15](15-waiting-callers.md) (#2666). `support_requests` has one row for each call
+whose caller asked for a person: the time, and the time, the number and the reach of
+the alerts. `support_duty` has one row for each supporter: email, `on_duty`, and the
+last request of the open page. `push_subscriptions` has the push address of each
+browser. The address is a secret. The row goes away when the push service says that
+the browser is gone.
+
 ## GCS object layout
 
 Single bucket, uniform bucket-level access, no public objects.

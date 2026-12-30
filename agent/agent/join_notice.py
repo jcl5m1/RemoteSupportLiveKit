@@ -626,6 +626,7 @@ class JoinNotice:
         on_gate: Callable[[], Awaitable[object]] | None = None,
         delete_room: Callable[[], Awaitable[object]],
         on_error: Callable[[BaseException], None],
+        wants_person: Callable[[str], bool] = lambda text: False,
         delay: float = NOTICE_DELAY_SECONDS,
     ) -> None:
         self._session = session
@@ -634,6 +635,7 @@ class JoinNotice:
         self._room = room
         self._speech = speech
         self._permit_speech = permit_speech
+        self._wants_person = wants_person
         self._answers = answers
         self._on_gate = on_gate
         self._notice_speech: SpeechHandle | None = None  # while it plays or waits
@@ -718,6 +720,15 @@ class JoinNotice:
         until = max(self._confirm_until, self._claimed_until)
         return time.monotonic() < until or self._request(text) is not EndRequest.NO
 
+    def question_open(self) -> bool:
+        """"Do you want to end the call?", or its answer: the next "yes" is for it."""
+        return bool(self._answer_tasks) or time.monotonic() < self._confirm_until
+
+    def _person_first(self, text: str) -> bool:
+        """A request for a person: person_request.py takes the turn. Not while a supporter
+        without sign-in is there: then the end of the call is more important."""
+        return self._wants_person(text) and not self._unverified_here()
+
     def _request(self, text: str) -> EndRequest:
         """Outside the question. Only words that say nothing else end the call. If the
         AI answers the words, it gets each text without a direct "hang up"."""
@@ -727,6 +738,8 @@ class JoinNotice:
         words = _words(text)
         if request is not EndRequest.NO and _only_end(text):
             return request
+        if request is not EndRequest.NO and self._person_first(text):
+            return EndRequest.NO  # "Hang up and get me a person"
         if request is not EndRequest.NO and _DIRECT.search(words):
             return EndRequest.ASK
         if self._answers(text):
@@ -785,6 +798,7 @@ class JoinNotice:
                 and clear is not EndRequest.NO
                 and _DIRECT.search(words)
                 and not self._answers(text)
+                and not self._person_first(text)
             ):
                 # "He scares me, hang up", and the AI does not answer: ask one more time.
                 self._asked_again = True
@@ -887,8 +901,9 @@ class JoinNotice:
         logger.info("no answer to the question: the words are a normal turn")
         self._stop_answers()
         self._stop_notice(text)
-        if not self._answers(text):
-            # Nobody answers, so say that the question is over.
+        if not self._answers(text) and not self._person_first(text):
+            # Nobody answers, so say that the question is over. Not before the text about
+            # a support person: the SDK drops a turn while this speech plays.
             self._spawn_answer(self._say(GOES_ON_TEXT, answer=True))
 
     def _stop_notice(self, text: str | None = None) -> None:
@@ -1184,6 +1199,10 @@ class JoinNotice:
     async def _say(self, text: str, *, answer: bool = False) -> None:
         await self._speak(text, timeout=30, answer=answer)
 
+    async def say_fixed(self, text: str) -> None:
+        """Fixed text of person_request.py. The caller can interrupt it."""
+        await self._speak(text, timeout=30, interruptible=True)
+
     async def _speak(
         self,
         text: str,
@@ -1191,11 +1210,12 @@ class JoinNotice:
         timeout: float,
         answer: bool = False,
         notice: bool = False,
+        interruptible: bool = False,
         **options,
     ) -> bool:
         """Speak also with the AI off, then restore the switch.
 
-        The caller cannot interrupt these short texts: the end of the caller's own
+        The caller cannot interrupt the texts of this class: the end of the caller's own
         turn ("Disconnect.") would stop the answer to it.
         """
         self._session.output.set_audio_enabled(True)
@@ -1205,7 +1225,7 @@ class JoinNotice:
         handle = None
         try:
             handle = self._session.say(
-                text, allow_interruptions=False, add_to_chat_ctx=False, **options
+                text, allow_interruptions=interruptible, add_to_chat_ctx=False, **options
             )
             if answer:
                 self._answer_speeches.add(handle)

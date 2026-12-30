@@ -29,9 +29,10 @@ the full worker on gx10 with a standby worker on the VM.
 `agent/agent/gemma.py`. No first token in 4 s (`LLM_FIRST_TOKEN_SECONDS`), or a
 connection error:
 
-1. The caller hears: "The AI assistant is not available right now. A support
-   person can still help you in this call. I will tell you when the assistant is
-   back." Later turns get a short message without a wait.
+1. The caller hears that the AI assistant is not available, and: "If you or another
+   person is in danger, call the local emergency number now." When the caller tells
+   about a danger, the advice for it comes first. All texts: `agent/agent/outage.py`.
+   Later turns get a short message without a wait. Test: `scripts/gemma/gate.sh --outage`.
 2. The failure log gets `agent_error`, component `llm`, code `down:<error>`.
 3. The worker asks for one token each 5 s. When Gemma answers, the caller hears
    "The AI assistant is back."
@@ -156,6 +157,12 @@ scripts/gemma/golive.sh rollback    # Kimi again (--now: also with an active cal
 
 `rollback` stops when the backend is newer than the saved agent, and shows how to roll back
 the backend first (`--keep-backend`: go on). Each agent fix after `on` is lost.
+The backend that it compares is the image `backend:before-gemma` on the VM. Since
+2026-12-30 this is `a8543cb`, which differs from the saved one (`1aadc56`, still there as
+`backend:1aadc56`) only in the start of the migrations. So `rollback` is one command until
+the next backend deploy. After the release of #2666, use `rollback --keep-backend`
+([15](15-waiting-callers.md#release)). After a later backend deploy, a person must decide if
+the old agent works with the new backend.
 Test after a change of the script: `scripts/gemma/test_golive.sh`.
 
 **Only `golive.sh rollback` is a valid way back.** The rollback commands in
