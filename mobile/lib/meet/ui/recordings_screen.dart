@@ -38,7 +38,7 @@ class _RecordingsScreenState extends State<RecordingsScreen> {
         padding: const EdgeInsets.all(24),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Text(
-            signIn ? 'Sign in with a support account to see the recordings.' : 'Could not load recordings: $error',
+            signIn ? 'Sign in with your lgitech.net account to see the recordings.' : 'Could not load recordings: $error',
             textAlign: TextAlign.center,
           ),
           if (signIn) ...[

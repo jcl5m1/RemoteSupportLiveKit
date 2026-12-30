@@ -31,6 +31,8 @@ Commands:
   sim_call.py make-fixtures --out DIR [--speech-url URL]
   sim_call.py share RUN_DIR --user USER      USER gets read access (ACL, #2421)
   sim_call.py unshare RUN_DIR --user USER
+  sim_call.py check-local                    refuse if the stack is not local-only (#2628)
+  sim_call.py delete RUN_DIR --yes           delete all data of one local run (#2628)
 """
 
 from __future__ import annotations
@@ -57,6 +59,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import local_run
+
 log = logging.getLogger("sim-call")
 
 MODES = ("gemma", "prod", "chat", "external")
@@ -73,6 +77,10 @@ DEFAULT_OUT = Path.home() / "rs-sim" / "results"
 
 class SimError(Exception):
     pass
+
+
+def stack_dir() -> Path:
+    return Path(os.environ.get("SIM_STACK", Path.home() / "rs-sim" / "stack"))
 
 
 # ---------------------------------------------------------------- examples
@@ -745,17 +753,10 @@ def transcript_service_key(base_url: str) -> str | None:
     stack has its key in backend.env; for another backend, set SIM_SERVICE_KEY."""
     if key := os.environ.get("SIM_SERVICE_KEY"):
         return key
-    env = Path(os.environ.get("SIM_STACK", Path.home() / "rs-sim" / "stack")) / "backend.env"
+    env = stack_dir() / "backend.env"
     if base_url != LOCAL_BASE_URL or not env.is_file():
         return None
-    return parse_env(env.read_text()).get("SERVICE_API_KEY")
-
-
-def parse_env(text: str) -> dict[str, str]:
-    """KEY=VALUE lines of an env file (no shell evaluation)."""
-    pairs = (line.split("=", 1) for line in text.splitlines()
-             if "=" in line and not line.lstrip().startswith("#"))
-    return {k.strip(): v.strip().strip("'\"") for k, v in pairs}
+    return local_run.parse_env(env.read_text()).get("SERVICE_API_KEY")
 
 
 class Backend:
@@ -1614,6 +1615,14 @@ def unshare_run(run_dir: Path, user: str) -> None:
     print(f"removed the access of {user} to {run}")
 
 
+def unshare_all(run: Path) -> list[str]:
+    """Remove every share of this run. Returns the users."""
+    users = [u for u, e in _load_shares().items() if str(run) in e["runs"]]
+    for user in users:
+        unshare_run(run, user)
+    return users
+
+
 # ---------------------------------------------------------------- compare
 
 
@@ -1814,6 +1823,11 @@ def build_parser() -> argparse.ArgumentParser:
     cmp = sub.add_parser("compare", help="side-by-side summary of result folders")
     cmp.add_argument("runs", type=Path, nargs="+")
     cmp.add_argument("--out", type=Path, help="folder for compare.json and compare.md")
+    cl = sub.add_parser("check-local", help="check that the local stack uses no other host")
+    cl.add_argument("--no-agent", action="store_true", help="our agent takes no part (chat, external)")
+    dl = sub.add_parser("delete", help="delete all data of one local run")
+    dl.add_argument("run_dir", type=Path)
+    dl.add_argument("--yes", action="store_true")
     hp = sub.add_parser("hold", help="mode external: hold the GPU (heavy slot + worklog lease)")
     hp.add_argument("action", nargs="?", choices=("start", "status", "renew"), default="start")
     hp.add_argument("--gpu-mem", default="90G", help="heavy --mem of the placeholder (default 90G)")
@@ -1854,6 +1868,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "unshare":
             unshare_run(args.run_dir, args.user)
             return 0
+        if args.cmd == "check-local":
+            local_run.check_local_stack(stack_dir(), agent=not args.no_agent)
+            print("local-only: yes")
+            return 0
+        if args.cmd == "delete":
+            if not args.yes:
+                raise SimError("delete removes the run for good: add --yes")
+            for item in local_run.delete_run(args.run_dir, stack_dir(), unshare_all):
+                print(f"deleted: {item}")
+            return 0
         if args.cmd == "hold":
             if args.action == "status":
                 st = hold_status()
@@ -1889,6 +1913,8 @@ def main(argv: list[str] | None = None) -> int:
             EXTERNAL_MIN_SETTLE_S if external else 1.5)
         if external:
             check_external_args(args, agent_wait, settle)
+        if args.mode != "prod":
+            local_run.check_local_stack(stack_dir(), agent=args.mode == "gemma")
         print(notice, flush=True)
         opt = RunOptions(
             mode=args.mode, base_url=base_url, out=args.out or default_out(), fps=args.fps,
@@ -1899,7 +1925,12 @@ def main(argv: list[str] | None = None) -> int:
             run_env_user=args.run_env_user, token_ttl_s=args.token_ttl,
             gpu_hold=not args.no_gpu_hold, agent_io=args.agent_io,
         )
-        results = asyncio.run(run_batch_signals(examples, opt))
+        marks = local_run.log_marks(stack_dir()) if args.mode != "prod" else None
+        try:
+            results = asyncio.run(run_batch_signals(examples, opt))
+        finally:
+            if marks is not None and opt.write:
+                local_run.move_logs(stack_dir(), marks, opt.out)
         if args.print_only:
             print(json.dumps(results, indent=2, ensure_ascii=False))
         else:
@@ -1907,7 +1938,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.share_with:
                 share_run(opt.out, args.share_with)
         return 0 if all(r["ok"] for r in results) else 1
-    except SimError as exc:
+    except (SimError, local_run.LocalRunError) as exc:
         print(f"sim_call: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:

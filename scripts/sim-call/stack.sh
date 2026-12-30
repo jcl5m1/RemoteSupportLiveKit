@@ -235,7 +235,7 @@ start_postgres() {
   source "$SECRETS"
   if [ "$(docker inspect -f '{{.State.Running}}' $PG_CONTAINER 2>/dev/null)" != true ]; then
     docker rm -f $PG_CONTAINER >/dev/null 2>&1 || true
-    docker run -d --name $PG_CONTAINER --memory 1g --label rs-sim=postgres \
+    docker run -d --name $PG_CONTAINER --log-driver none --memory 1g --label rs-sim=postgres \
       -p 127.0.0.1:$PG_PORT:5432 -e POSTGRES_USER=rs -e POSTGRES_PASSWORD="$PG_PASSWORD" \
       -e POSTGRES_DB=remote_support -v rs-sim-pg:/var/lib/postgresql/data postgres:16-alpine >/dev/null
   fi

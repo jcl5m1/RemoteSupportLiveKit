@@ -2713,9 +2713,10 @@ async function showRecordings() {
       empty.hidden = false;
       empty.textContent =
         resp.status === 403
-          ? 'This account cannot see recordings. Sign in with a support account.'
-          : 'Sign in with a support account to see the recordings.';
+          ? 'This account cannot see recordings. Sign in with your lgitech.net account.'
+          : 'Sign in with your lgitech.net account to see the recordings.';
       signIn.hidden = false;
+      signIn.focus(); // the button is described by the message, so it is read aloud
       return;
     }
     body = await resp.json();

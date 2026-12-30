@@ -174,6 +174,9 @@ async def _run_session(
     await session.start(
         room=ctx.room,
         agent=agent,
+        # No copy of the audio, transcript or logs in LiveKit Cloud (#2628). Without
+        # this, a dashboard setting decides.
+        record=False,
         room_options=room_io.RoomOptions(
             # THE critical line. Binds the entire input pipeline to the caller.
             participant_identity=meta["caller_identity"],

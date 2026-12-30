@@ -382,6 +382,19 @@ setfacl -m u:jcl5m1:x /home/<requester>                        # traverse only
 
 Then give the manifest path: `run.sh --manifest /home/<requester>/sim-inputs/manifest.jsonl`. The tool only reads the inputs. It writes the results in our home folder.
 
+## Local-only check and deletion (#2628)
+
+Modes `gemma`, `chat` and `external` start with a check. The run stops, before it sends anything, if LiveKit, a webhook, STT, LLM, TTS, the turn detector, the database or the storage is not on 127.0.0.1. The check reads the config files and the environment of the running backend and agent. `TURN_DETECTOR_VERSION` must be `v1-mini`: `auto` asks LiveKit Cloud first. In mode `external`, the check does not see the agent of the other team.
+
+The tool moves the service log lines of the run into `logs/` in the run folder.
+
+```bash
+$PY $S check-local                                   # only the check
+$PY $S delete ~/rs-sim/results/<run> --yes           # delete the run
+```
+
+`delete` removes the database rows, the stored files, all service logs of the stack, the shares and the run folder. Stop the LLM container first (`stack.sh llm down`); its log goes with it. `delete` does not remove copies that another user made, and it does not remove the input examples.
+
 ## Limits
 
 - Mode `gemma` shows the local-model agent, not the production agent. STT (Whisper on CPU), TTS (Kokoro) and the LLM are different. The end of turn is slower than production: Whisper is not streaming.
