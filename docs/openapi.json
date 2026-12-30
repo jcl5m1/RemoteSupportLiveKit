@@ -1146,7 +1146,7 @@
           "calls"
         ],
         "summary": "Join Open Call",
-        "description": "Mint a guest LiveKit token for an open call. Auth: none (link-only).",
+        "description": "Mint a guest LiveKit token for an open call. Auth: none (link-only), but\n``403 consent_required`` / ``consent_declined`` without a \"yes\".",
         "operationId": "join_open_call_v1_calls__call_id__join_post",
         "parameters": [
           {
@@ -2925,6 +2925,16 @@
               }
             ],
             "title": "Display Name"
+          },
+          "consent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConsentRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -3053,12 +3063,27 @@
               }
             ],
             "title": "Maps Map Id"
+          },
+          "consent_required": {
+            "type": "boolean",
+            "title": "Consent Required",
+            "default": true
+          },
+          "consent_text_version": {
+            "type": "string",
+            "title": "Consent Text Version"
+          },
+          "consent_text": {
+            "type": "string",
+            "title": "Consent Text"
           }
         },
         "type": "object",
         "required": [
           "call_id",
-          "recording_enabled"
+          "recording_enabled",
+          "consent_text_version",
+          "consent_text"
         ],
         "title": "OpenCallInfo"
       },
@@ -3075,6 +3100,16 @@
               }
             ],
             "title": "Display Name"
+          },
+          "consent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConsentRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -3211,6 +3246,17 @@
           },
           "state": {
             "$ref": "#/components/schemas/RecordingState"
+          },
+          "consent_text_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consent Text Version"
           },
           "mime_type": {
             "anyOf": [

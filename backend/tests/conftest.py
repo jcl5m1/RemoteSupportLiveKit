@@ -145,8 +145,8 @@ def app():
     import app.db as db_module
     import app.routers.agent as agent_module
     import app.routers.agent_voice as agent_voice_router_module
-    import app.routers.failures as failures_router_module
     import app.routers.calls as calls_module
+    import app.routers.failures as failures_router_module
     import app.routers.recordings as recordings_module
     import app.routers.sessions as sessions_module
     import app.routers.transcripts as transcripts_module

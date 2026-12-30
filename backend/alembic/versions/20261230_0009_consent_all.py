@@ -8,8 +8,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision: str = "20261230_0006_consent_all"
-down_revision: str | None = "20261227_0005_rec_participant"
+revision: str = "20261230_0009_consent_all"
+down_revision: str | None = "20261230_0008_agent_voice"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

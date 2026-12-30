@@ -101,21 +101,36 @@ If the threat model later includes untrusted support users, lengthen the code to
 
 ## Consent
 
-The consent gate is enforced at the point of token issuance, not in the UI.
-`POST /v1/sessions` returns no LiveKit token; only `POST /v1/sessions/{id}/consent`
-with `accepted: true` does. A client that skips the consent screen simply has no
-way to connect.
+The consent gate is enforced at the point of token issuance, not in the UI, for
+every person and every type of call:
 
-`consent_events` records the decision, timestamp, client IP, user agent, and the
-`consent_text_version` string that was displayed. Version the consent text and
-never mutate a published version — if the wording changes, mint `v1.1`. This is
-what makes an old consent record meaningful years later.
+| Person | Endpoint | Without a "yes" to the current text |
+|---|---|---|
+| Support caller | `POST /v1/sessions/{id}/consent`, `/token/refresh` | no token |
+| Supporter | `POST /v1/sessions/join` | `403`, the session does not change |
+| Open-call guest | `POST /v1/calls/{id}/join` | `403`, no room is created |
 
-Two-party consent jurisdictions require the *support* side to be on notice too.
-Support sees the REC indicator, and their acceptance is implicit in signing in to
-a system whose terms disclose recording. If you operate somewhere requiring
-explicit dual consent, add a support-side acknowledgement at sign-in — the
-`consent_events` table already accommodates it via a nullable role column.
+A client that skips the question has no way to connect. As a second check, no
+egress starts for a person without a stored "yes" (`services/egress.py`,
+`services/call_recording.py`), and no composite without a "yes" from everyone.
+Each join asks again. A LiveKit reconnect keeps its token and does not ask.
+
+`consent_events` records each answer, also "no": the person (role, identity,
+name), time, client IP, user agent, and `consent_text_version`. The text and its
+version are together in `services/consent.py`, not in the environment, so that a
+deployed setting cannot give the new text an old label. Never change a published
+text: add a new version.
+
+**Use for training:** only text v2.0 and later names development and training.
+`recordings.consent_text_version` (also in the API), `training_allowed` and
+`consents` in the exported `session.json`, and `consent_text_version` in the
+`join` events of an open call's `_events.jsonl` say what people agreed to. An
+export for training must skip a session unless `training_allowed` is true, and
+an open-call file unless the `join` event of that identity has a version in
+`TRAINING_CONSENT_VERSIONS`. Files without these fields are older: skip them.
+
+The regression harness (`/internal/test/support-token`) stores a "yes" with the
+user agent `test harness: synthetic media, no person`.
 
 **This document is engineering guidance, not legal advice.** Recording laws vary
 by jurisdiction; have counsel review the consent text and the retention period

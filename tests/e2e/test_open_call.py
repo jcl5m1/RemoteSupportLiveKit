@@ -1716,13 +1716,18 @@ def test_consent_dialog_gates_the_join(browser: Browser) -> None:
             seen.add(page.evaluate("document.activeElement.id || document.activeElement.tagName"))
         assert seen <= {"consentYes", "consentNo", "BODY", "consentDialog"}, seen
         assert {"consentYes", "consentNo"} <= seen
-        page.keyboard.press("Escape")
-        page.keyboard.press("Escape")
+        for _ in range(3):  # Chrome closes a dialog on a repeated Escape
+            page.keyboard.press("Escape")
+        page.wait_for_timeout(300)
         assert dialog.is_visible()
 
         page.click("#consentNo")
         page.wait_for_function("document.getElementById('error').textContent !== ''")
         assert "did not agree" in page.inner_text("#error")
+        assert page.evaluate(  # on top of the join screen, not behind it
+            """() => { const r = document.getElementById('error').getBoundingClientRect();
+                return document.elementFromPoint(r.x + 5, r.y + 5).id; }"""
+        ) == "error"
         assert dialog.is_hidden()
         assert page.evaluate("window.testState.connected") is False
         assert page.locator("#prejoin").is_visible()

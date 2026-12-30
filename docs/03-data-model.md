@@ -193,9 +193,12 @@ worker write it. Types and conditions: [06](06-recording-transcripts.md#failure-
 | Column | Type | Notes |
 |---|---|---|
 | `id` | `bigserial` PK | |
-| `session_id` | `uuid` FK NOT NULL | |
+| `session_id` | `uuid` FK | null for open calls |
 | `accepted` | `boolean` NOT NULL | |
-| `consent_text_version` | `text` NOT NULL | e.g. `v1.0` |
+| `role` | `text` NOT NULL | `caller`, `support` or `guest` |
+| `call_id` | `text` | open calls; `session_id` is then null |
+| `identity`, `display_name` | `text` | the person who answered |
+| `consent_text_version` | `text` NOT NULL | e.g. `v2.0`, see `services/consent.py` |
 | `ip_address` | `inet` | |
 | `user_agent` | `text` | |
 | `occurred_at` | `timestamptz` NOT NULL | |

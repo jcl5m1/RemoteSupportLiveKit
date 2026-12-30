@@ -17,8 +17,10 @@ How to use the RemoteSupportLiveKit system as a caller or support operator.
 1. Open the app and choose **"I need help"**.
 2. Enter your display name (optional) and tap **Start**.
 3. Read the consent screen carefully. The call is recorded and transcribed.
-   - Tap **Agree** to continue.
-   - Tap **Decline** to end the session.
+   We use recordings to help you, to fix problems, and to develop and train our
+   products. Support and open-call guests see the same question on each connect.
+   - Tap **Agree and join** to continue.
+   - Tap **Do not agree** to end the attempt.
 4. You land in the **Waiting Room**. You see your own camera preview and a
    6-character join code (for example `K7R2XM`) plus a QR code.
 5. Share the code or QR with support. You can also tap the share button to send

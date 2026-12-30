@@ -11,6 +11,7 @@ from sqlalchemy import select, text
 
 from app.config import get_settings
 from app.models import (
+    ConsentEvent,
     ParticipantRole,
     Recording,
     RecordingKind,
@@ -46,6 +47,12 @@ async def _session(people: dict[str, tuple[float, float | None]] | None = None, 
     async with failures.AsyncSessionLocal() as db:
         db.add(Session(id=sid, room_name=room_name_for(sid), **fields))
         await db.flush()
+        for role in ("caller", "support"):
+            db.add(
+                ConsentEvent(
+                    session_id=sid, role=role, accepted=True, consent_text_version="v2.0"
+                )
+            )
         for role, (joined, left) in (people or {}).items():
             db.add(
                 SessionParticipant(

@@ -24,7 +24,7 @@ from ..deps import (
     require_support_user,
 )
 from ..models import ConsentEvent, DataPurge, Recording, Session, SessionParticipant, SessionState
-from ..services import agent_voice, consent, dispatch, storage
+from ..services import consent, dispatch, storage
 from ..services.livekit_tokens import (
     ParticipantRole,
     build_token,
@@ -509,7 +509,7 @@ async def get_session(
             agent_mode=session.agent_mode,
             recording_enabled=session.recording_enabled,
             recording_allowed=session.recording_enabled
-            and await agent_voice.caller_agreed(db, session.id),
+            and await consent.session_version(db, session.id, consent.CALLER) is not None,
             metadata_version=session.metadata_version,
             participants=[
                 schemas.ParticipantInfo(

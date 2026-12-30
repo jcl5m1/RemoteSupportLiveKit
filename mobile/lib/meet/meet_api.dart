@@ -6,13 +6,15 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 
+import '../models/consent.dart';
 import 'protocol.dart';
 
 class MeetApiException implements Exception {
   final int? statusCode;
   final String code;
   final String message;
-  const MeetApiException(this.statusCode, this.code, this.message);
+  final Map<String, dynamic> details;
+  const MeetApiException(this.statusCode, this.code, this.message, [this.details = const {}]);
   @override
   String toString() => message;
 }
@@ -120,8 +122,13 @@ class MeetApi {
   Future<CallInfo> info(String callId) async =>
       CallInfo.fromJson(await _req('GET', _call(callId)) as Map<String, dynamic>);
 
-  Future<JoinResult> join(String callId, String name) async {
-    final j = await _req('POST', '${_call(callId)}/join', data: {'display_name': name}) as Map<String, dynamic>;
+  /// Without [consent] the server refuses with `consent_required`; the details
+  /// hold the text to show and its version.
+  Future<JoinResult> join(String callId, String name, {ConsentAnswer? consent}) async {
+    final j = await _req('POST', '${_call(callId)}/join', data: {
+      'display_name': name,
+      if (consent != null) 'consent': consent.toJson(),
+    }) as Map<String, dynamic>;
     final lk = j['livekit'] as Map<String, dynamic>;
     return JoinResult(j['call_id'] as String, lk['ws_url'] as String, lk['token'] as String,
         lk['identity'] as String, j['recording_enabled'] == true);
@@ -222,7 +229,9 @@ class MeetApi {
       final body = e.response?.data;
       final err = body is Map ? body['error'] : null;
       if (err is Map) {
-        throw MeetApiException(e.response?.statusCode, '${err['code']}', '${err['message']}');
+        final details = err['details'];
+        throw MeetApiException(e.response?.statusCode, '${err['code']}', '${err['message']}',
+            details is Map<String, dynamic> ? details : const {});
       }
       final status = e.response?.statusCode;
       throw MeetApiException(status, 'network', status != null ? 'HTTP $status' : (e.message ?? 'Network error'));

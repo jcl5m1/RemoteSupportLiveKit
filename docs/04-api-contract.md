@@ -44,8 +44,8 @@ Create a session. Auth: none. Rate limit: 5/min/IP, 20/hour/device.
   "qr_payload": "https://support.example.com/j/K7R2XM",
   "caller_session_token": "eyJ…",
   "consent_required": true,
-  "consent_text_version": "v1.0",
-  "consent_text": "This call, including video and audio from both participants, will be recorded and transcribed…"
+  "consent_text_version": "v2.0",
+  "consent_text": "This call will be recorded. We record video, audio, a transcript and any feedback you give…"
 }
 ```
 
@@ -58,8 +58,9 @@ original decision with `200`.
 
 **Request**
 ```json
-{ "accepted": true, "consent_text_version": "v1.0" }
+{ "accepted": true, "consent_text_version": "v2.0" }
 ```
+An "accepted" answer to any other version gets `403 consent_required` (below).
 
 **Response `200` (accepted)** — this is the call that actually creates the room
 and dispatches the agent.
@@ -78,7 +79,7 @@ and dispatches the agent.
 }
 ```
 
-**Response `200` (declined, `ALLOW_UNRECORDED_FALLBACK=false`)**
+**Response `200` (declined)** — ends the attempt and closes a room that a supporter opened early.
 ```json
 { "accepted": false, "session_state": "consent_declined", "livekit": null }
 ```
@@ -90,7 +91,8 @@ Exactly one of `join_code` / `session_id` must be set.
 
 **Request**
 ```json
-{ "join_code": "K7R2XM", "display_name": "Dana" }
+{ "join_code": "K7R2XM", "display_name": "Dana",
+  "consent": { "accepted": true, "consent_text_version": "v2.0" } }
 ```
 ```json
 { "session_id": "9f1c8a20-...", "display_name": "Dana" }
@@ -114,7 +116,14 @@ Exactly one of `join_code` / `session_id` must be set.
 
 **Errors:** `400 invalid_request` (neither/both lookups set),
 `404 code_not_found`, `410 code_expired` (code joins only),
-`409 role_occupied`, `409 session_not_joinable`.
+`409 role_occupied`, `409 session_not_joinable`, and the two consent errors:
+
+- `403 consent_required`: no `consent`, or an answer to another text version.
+  `details` = `{ "consent_text", "consent_text_version" }`. The client shows the
+  text and sends the request again. Clients send the first request without
+  `consent` on purpose, so they always show the current text. An app that
+  cannot ask shows `message`, which asks for an app update.
+- `403 consent_declined`: `accepted: false`. The answer is stored; no token.
 
 ### `GET /v1/sessions/public-config`
 
@@ -140,7 +149,7 @@ allowlist checks still apply.
 ### `POST /v1/sessions/{id}/token/refresh`
 
 Auth: caller session **or** support user. Returns a fresh LiveKit token for the
-same identity. Clients call this at T‑2min. Response is the `livekit` block.
+same identity; `403 consent_required` if the caller has no stored "yes". Clients call this at T‑2min. Response is the `livekit` block.
 
 ### `GET /v1/sessions/{id}`
 
@@ -322,7 +331,7 @@ transcript. `404` if the session has no failures.
 
 ## Open calls
 
-Plain multi-party A/V rooms joined by link only (no sign-in, consent, or agent). Disabled unless `OPEN_CALLS_ENABLED=true`; all endpoints return `404`
+Plain multi-party A/V rooms joined by link only (no sign-in, no agent). Disabled unless `OPEN_CALLS_ENABLED=true`; all endpoints return `404`
 otherwise. Rooms are named `call_<call_id>`, disjoint from session rooms
 (`rs_<uuid>`). Call ids are 3–64 chars of `[a-z0-9-]`, lowercased.
 
@@ -344,13 +353,17 @@ bar to `/?call=<code>`.
 
 ### `GET /v1/calls/{call_id}`
 `{ "call_id", "recording_enabled", "recording_active", "room_active",
-"participant_count", "maps_api_key", "maps_map_id" }` — recording notice before
+"participant_count", "maps_api_key", "maps_map_id", "consent_required",
+"consent_text", "consent_text_version" }` — recording notice before
 joining, whether the meeting is currently running, and the browser Maps key the
 native app uses for "/show" maps (its web view loads with the public base URL as
 origin, so the referrer restriction still applies).
 
 ### `POST /v1/calls/{call_id}/join`
-Auth: none. Rate limit: `OPEN_CALL_JOIN_RATE_LIMIT`/min/IP (default 120). Body `{ "display_name"?: string }`.
+Auth: none. Rate limit: `OPEN_CALL_JOIN_RATE_LIMIT`/min/IP (default 120). Body
+`{ "display_name"?: string, "consent": { "accepted", "consent_text_version" } }`. Every
+join needs a "yes" to the current text, also when recording is off: `403
+consent_required` / `consent_declined` as in `POST /v1/sessions/join`.
 Creates the room if needed (capped at `OPEN_CALL_MAX_PARTICIPANTS`, default 12)
 and returns `{ "call_id", "livekit": LiveKitCredentials }` with a fresh
 `guest-<name>-xxxxxxxx` identity, plus `recording_enabled`. `400 invalid_call_id`
@@ -382,7 +395,9 @@ http(s) before rendering.
 Auth: `Authorization: Bearer <LiveKit token from /join>`; the token's room grant
 must be this call's room (`401`/`403` otherwise). `403 recording_disabled` unless
 `OPEN_CALL_RECORDING_ENABLED=true`. Returns `{ "recording", "started_by" }`.
-Any participant may start or stop. `sync` is a client nudge after publishing a
+Any participant may start or stop. `start` needs a stored "yes" of that person,
+and only people with a stored "yes" are recorded (room metadata `no_consent`
+counts the others). `sync` is a client nudge after publishing a
 track so it is recorded immediately (a no-op when recording is off).
 
 ### `GET /v1/calls/{call_id}/recordings`

@@ -226,3 +226,46 @@ async def test_session_recording_needs_a_yes_per_person(app):
             await db.execute(select(Recording).where(Recording.session_id == session_id))
         ).scalars().all()
     assert [r.consent_text_version for r in rows] == ["v2.0"]
+
+
+async def test_session_export_says_if_training_is_allowed(app):
+    """session.json carries every answer; one old or missing answer blocks training."""
+    from app.models import SessionParticipant
+    from app.services import transcripts
+
+    class _GCS:
+        files: dict[str, str] = {}
+
+        def bucket(self, name):
+            return self
+
+        def blob(self, path):
+            put = self.files.__setitem__
+            return type(
+                "B", (), {"upload_from_string": lambda _s, data, content_type: put(path, data)}
+            )()
+
+    async def export(roles: tuple[str, ...], version: str) -> dict:
+        session_id = await _recording_session(consent=())
+        gcs = _GCS()
+        async with egress.AsyncSessionLocal() as db:
+            for role in (ParticipantRole.CALLER, ParticipantRole.SUPPORT, ParticipantRole.AGENT):
+                db.add(SessionParticipant(session_id=session_id, role=role, identity=role.value))
+            for role in roles:
+                db.add(
+                    ConsentEvent(
+                        session_id=session_id,
+                        role=role,
+                        accepted=True,
+                        consent_text_version=version,
+                    )
+                )
+            await db.commit()
+            session = await db.get(Session, session_id)
+            await transcripts.export_transcript(db, gcs, session)
+        return json.loads(gcs.files[f"sessions/{session_id}/session.json"])
+
+    both = await export(("caller", "support"), "v2.0")
+    assert both["training_allowed"] is True and len(both["consents"]) == 2
+    assert (await export(("caller", "support"), "v1.0"))["training_allowed"] is False
+    assert (await export(("caller",), "v2.0"))["training_allowed"] is False

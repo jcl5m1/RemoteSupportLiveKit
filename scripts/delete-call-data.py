@@ -96,6 +96,7 @@ def main() -> int:
     else:
         count = psql(f"SELECT count(*) FROM call_events WHERE call_id = '{key}'") + " call events"
         delete = (f"DELETE FROM call_events WHERE call_id = '{key}';"
+                  f" DELETE FROM consent_events WHERE call_id = '{key}';"
                   f" DELETE FROM media_access WHERE target = 'call/{key}';")
     blobs = list(client.list_blobs(bucket, prefix=prefix))
     copies = [p for p in mirror.rglob("*") if p.is_file()] if mirror.is_dir() else []

@@ -95,6 +95,7 @@ async def test_upload_makes_one_row_and_one_file(client, tmp_path) -> None:
     )
     assert row.started_at == NOW and row.duration_ms == 2000 and row.size_bytes == len(FILE)
     assert f"/sessions/{sid}/media/agent-voice-" in row.gcs_uri
+    assert row.consent_text_version == "v1.0"  # what the caller accepted
     assert len(_files(tmp_path)) == 1
 
 
@@ -120,6 +121,19 @@ async def test_only_the_worker_can_upload(client, tmp_path) -> None:
 async def test_refused_without_consent_or_after_purge(client, tmp_path, session, status) -> None:
     sid = await _session(**session)
     assert (await _put(client, sid)).status_code == status
+    assert await _all(Recording, sid) == [] and _files(tmp_path) == []
+
+
+async def test_a_supporters_yes_does_not_count_for_the_caller(client, tmp_path) -> None:
+    sid = await _session(consent=None)
+    async with failures.AsyncSessionLocal() as db:
+        db.add(
+            ConsentEvent(
+                session_id=sid, role="support", accepted=True, consent_text_version="v2.0"
+            )
+        )
+        await db.commit()
+    assert (await _put(client, sid)).status_code == 409
     assert await _all(Recording, sid) == [] and _files(tmp_path) == []
 
 
@@ -241,6 +255,11 @@ async def test_composite_can_be_switched_off(app, monkeypatch) -> None:
                         left_at=NOW,
                     )
                 )
+            db.add(
+                ConsentEvent(
+                    session_id=sid, role="support", accepted=True, consent_text_version="v2.0"
+                )
+            )
             db.add(
                 SessionParticipant(
                     session_id=sid,

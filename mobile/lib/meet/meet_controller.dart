@@ -15,6 +15,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import '../models/consent.dart';
 import 'audio_route.dart';
 import 'event_log.dart';
 import 'meet_api.dart';
@@ -134,6 +135,9 @@ class MeetController extends ChangeNotifier {
   bool connected = false;
   String? fatalError;
 
+  /// Shows the recording question; set by the call screen.
+  AskConsent? askConsent;
+
   // Settings (persisted) and the mute button (secondary to settings).
   bool micEnabled = true;
   bool camEnabled = true;
@@ -179,7 +183,8 @@ class MeetController extends ChangeNotifier {
     camEnabled = prefs.getBool('media.cam') ?? true;
     try {
       info = await api.info(callId).catchError((_) => CallInfo(callId: callId));
-      final join = await api.join(callId, displayName);
+      final join = await _joinWithConsent();
+      if (join == null) return; // left the screen without an answer
       _join = join;
       _events = EventLog((events, sentAt) => api.postEvents(callId, join.token, events, sentAt));
       final r = Room(
@@ -228,6 +233,26 @@ class MeetController extends ChangeNotifier {
     } finally {
       connecting = false;
       notifyListeners();
+    }
+  }
+
+  /// Joins after a "yes" to the recording question. The first request has no
+  /// answer: the server refuses it with the current text, so the question also
+  /// appears again if the text changed. A "no" is sent too, and the server's
+  /// refusal ends the attempt. LiveKit reconnects do not come here.
+  Future<JoinResult?> _joinWithConsent() async {
+    ConsentAnswer? answer;
+    while (true) {
+      try {
+        return await api.join(callId, displayName, consent: answer);
+      } on MeetApiException catch (e) {
+        final question = consentQuestion(e.code, e.details);
+        final ask = askConsent;
+        if (question == null || ask == null) rethrow;
+        final accepted = await ask(question.text);
+        if (accepted == null || _disposed) return null;
+        answer = ConsentAnswer(accepted: accepted, textVersion: question.version);
+      }
     }
   }
 

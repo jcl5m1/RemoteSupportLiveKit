@@ -111,13 +111,12 @@ Requirement IDs are stable. Tests and acceptance criteria reference them.
 ## FR-7 — Consent & retention
 
 - **FR-7.1** Recording consent is a **blocking gate**: the backend does not issue
-  the caller's LiveKit token until a consent decision is recorded. This means
+  a LiveKit token to any person (caller, supporter, open-call guest) until that
+  person's "yes" to the current consent text is recorded (#2619). This means
   there is no unrecorded audio at the head of the call.
 - **FR-7.2** Consent decisions are stored with timestamp, IP, and the exact
   consent-text version shown.
-- **FR-7.3** Declining ends the session by default. If
-  `ALLOW_UNRECORDED_FALLBACK=true`, the session proceeds with all egress disabled
-  and the session flagged `recording_declined`.
+- **FR-7.3** "Do not agree" ends the attempt. The answer is stored.
 - **FR-7.4** GCS lifecycle rules delete session media after `RETENTION_DAYS`
   (default 30).
 - **FR-7.5** `DELETE /v1/sessions/{id}/data` purges media objects, transcript

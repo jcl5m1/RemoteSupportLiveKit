@@ -7,6 +7,7 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 
+import '../../widgets/consent_dialog.dart';
 import '../meet_api.dart';
 import '../meet_controller.dart';
 import '../protocol.dart';
@@ -37,6 +38,7 @@ class _MeetScreenState extends State<MeetScreen> {
       ..add(c.notices.listen(_onNotice))
       ..add(c.shows.listen((s) => _openShow(s.card, s.from)));
     c.addListener(_onChange);
+    c.askConsent = (text) async => mounted ? askRecordingConsent(context, text) : null;
     if (!c.connected && !c.connecting) c.connect();
   }
 
@@ -352,7 +354,10 @@ class _ErrorView extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text(message, style: const TextStyle(color: Colors.white), textAlign: TextAlign.center),
+            Semantics(
+              liveRegion: true, // spoken, also after the consent question closes
+              child: Text(message, style: const TextStyle(color: Colors.white), textAlign: TextAlign.center),
+            ),
             const SizedBox(height: 16),
             FilledButton(onPressed: onBack, child: const Text('Back')),
           ]),

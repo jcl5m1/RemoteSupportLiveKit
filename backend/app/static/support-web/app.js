@@ -3246,27 +3246,35 @@ async function connectRoom(wsUrl, roomToken, { mode, label }) {
  * ----------------------------------------------------------------------- */
 
 const consentDialog = document.getElementById('consentDialog');
-// Escape must not close the question: only the two buttons answer it.
+let consentOpen = false;
+
+function showConsentDialog() {
+  consentDialog.showModal();
+  // Focus the text, not a button: a screen reader then reads all of it, and
+  // Enter does not answer before the person knows the question.
+  document.getElementById('consentText').focus();
+}
+
+// Only the two buttons answer the question. Browsers let a second Escape (or
+// Android Back) close a dialog in spite of preventDefault: then show it again.
 consentDialog.addEventListener('cancel', (ev) => ev.preventDefault());
-consentDialog.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape') ev.preventDefault();
+consentDialog.addEventListener('close', () => {
+  if (consentOpen) showConsentDialog();
 });
 
 /** Show the question; resolves to true ("Agree and join") or false. */
 function askConsent(text) {
   const yes = document.getElementById('consentYes');
   const no = document.getElementById('consentNo');
-  const textEl = document.getElementById('consentText');
   const before = document.activeElement;
-  textEl.textContent = text;
-  consentDialog.showModal();
-  // Focus the text, not a button: a screen reader then reads all of it, and
-  // Enter does not answer before the person knows the question.
-  textEl.focus();
+  document.getElementById('consentText').textContent = text;
+  consentOpen = true;
+  showConsentDialog();
   setStatus('Waiting for your answer about the recording');
   return new Promise((resolve) => {
     const answer = (accepted) => {
       yes.onclick = no.onclick = null;
+      consentOpen = false;
       consentDialog.close();
       if (before && before.focus) before.focus();
       resolve(accepted);

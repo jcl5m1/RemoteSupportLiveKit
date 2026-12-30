@@ -2,6 +2,8 @@
 
 import 'package:dio/dio.dart';
 
+import '../models/consent.dart';
+
 /// Generic backend error. Code matches the server's `error.code` field so the UI
 /// can show targeted messages (e.g. 410 -> "This code has expired").
 class ApiException implements Exception {
@@ -81,10 +83,12 @@ class ApiClient {
 
   /// POST /v1/sessions/join — support only.
   /// Handle 404 code_not_found, 410 code_expired, 409 role_occupied with
-  /// distinct plain-language messages.
+  /// distinct plain-language messages. Without [consent] the server refuses
+  /// with 403 consent_required; the details hold the text to show.
   Future<Map<String, dynamic>> joinSession({
     required String joinCode,
     required String idToken,
+    ConsentAnswer? consent,
     String? displayName,
   }) async {
     final resp = await _post(
@@ -93,6 +97,7 @@ class ApiClient {
       data: {
         'join_code': joinCode,
         if (displayName != null) 'display_name': displayName,
+        if (consent != null) 'consent': consent.toJson(),
       },
     );
     return resp.data as Map<String, dynamic>;

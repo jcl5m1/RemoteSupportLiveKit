@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:remote_support/meet/meet_api.dart';
 import 'package:remote_support/meet/protocol.dart';
+import 'package:remote_support/models/consent.dart';
 
 const liveUrl = String.fromEnvironment('MEET_LIVE_URL');
 
@@ -27,7 +28,16 @@ void main() {
     expect(info.callId, code);
     expect(info.roomActive, isFalse);
 
-    final join = await api.join(code, 'Flutter Test');
+    late final MeetApiException refused;
+    try {
+      await api.join(code, 'Flutter Test');
+      fail('a join without consent must be refused');
+    } on MeetApiException catch (e) {
+      refused = e;
+    }
+    final question = consentQuestion(refused.code, refused.details)!;
+    final join = await api.join(code, 'Flutter Test',
+        consent: ConsentAnswer(accepted: true, textVersion: question.version));
     expect(join.wsUrl, startsWith('wss://'));
     expect(join.identity, startsWith('guest-flutter-test'));
     expect(api.meetingLink(code), '$liveUrl/?call=$code');

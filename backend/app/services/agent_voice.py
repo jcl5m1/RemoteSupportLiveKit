@@ -16,12 +16,10 @@ from datetime import UTC, datetime, timedelta
 from google.cloud import storage as gcs
 from sqlalchemy import exists, select
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import get_settings
 from ..db import AsyncSessionLocal
 from ..models import (
-    ConsentEvent,
     ParticipantRole,
     Recording,
     RecordingKind,
@@ -33,7 +31,7 @@ from ..models import (
     UtteranceSource,
 )
 from ..schemas import FailureDetail
-from . import failures, storage
+from . import consent, failures, storage
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -49,19 +47,6 @@ class Refused(Exception):
         super().__init__(code)
         self.status_code = status_code
         self.code = code
-
-
-async def caller_agreed(db: AsyncSession, session_id: uuid.UUID) -> bool:
-    """The caller's "yes" to the recording is stored."""
-    return bool(
-        await db.scalar(
-            select(
-                exists().where(
-                    ConsentEvent.session_id == session_id, ConsentEvent.accepted.is_(True)
-                )
-            )
-        )
-    )
 
 
 async def store(
@@ -81,7 +66,9 @@ async def store(
         session = await db.get(Session, session_id, with_for_update=True)
         if session is None or session.state == SessionState.PURGED:
             raise Refused(410, "session_gone")
-        if not session.recording_enabled or not await caller_agreed(db, session_id):
+        # The agent talks to the caller, so the caller's "yes" counts, not a supporter's.
+        version = await consent.session_version(db, session_id, consent.CALLER)
+        if not session.recording_enabled or version is None:
             raise Refused(409, "recording_not_allowed")
         created = not await db.scalar(select(exists().where(Recording.egress_id == egress_id)))
         if created:
@@ -96,6 +83,7 @@ async def store(
                     kind=RecordingKind.AGENT_VOICE,
                     role=ParticipantRole.AGENT,
                     state=RecordingState.COMPLETE,
+                    consent_text_version=version,
                     gcs_uri=storage.gcs_uri(path),
                     mime_type=MIME_TYPE,
                     duration_ms=duration_ms,
