@@ -104,6 +104,7 @@ class ControlPlane:
         r.raise_for_status()
         data = r.json()
         self._state.recording_allowed = data.get("recording_allowed", False)
+        self._state.set_started(data.get("started_at"))
 
         remote_version = data.get("metadata_version", self._state.metadata_version)
         if remote_version > self._state.metadata_version:

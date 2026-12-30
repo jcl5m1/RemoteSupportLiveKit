@@ -566,7 +566,11 @@ def main() -> int:
         from google.cloud import storage
 
         sync = _sync_module()
-        env = {**sync._load_env(), **os.environ}
+        try:
+            env = {**sync._load_env(), **os.environ}
+        except FileNotFoundError:
+            raise RetentionError("no backend/.env next to this script. Run it from the checkout "
+                                 "that has the bucket credentials (rs-retention.service)") from None
         policy = Policy.from_env(env)
         client = storage.Client.from_service_account_info(
             json.loads(base64.b64decode(env["GCP_CREDENTIALS_B64"])))

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import UTC, datetime
 
 import httpx
 from ulid import ULID
@@ -21,6 +22,9 @@ logger = logging.getLogger("support-agent.sink")
 
 BATCH_SIZE = 20
 BATCH_INTERVAL_SECONDS = 2.0
+# Wait this long for the session start, the zero point of all times. Then send
+# with an estimate: a late transcript is worse than a time that is seconds off.
+START_WAIT_SECONDS = 10.0
 MAX_RETRIES = 5
 
 
@@ -29,6 +33,8 @@ class TranscriptSink:
         self._state = state
         self._settings = settings
         self._buffer: list[dict] = []
+        # Items without a start time: id -> when they were said.
+        self._said_at: dict[str, datetime] = {}
         self._lock = asyncio.Lock()
         self._flush_task: asyncio.Task | None = None
         self._closed = False
@@ -49,13 +55,16 @@ class TranscriptSink:
         if self._closed:
             logger.warning("emit called on closed sink; dropping utterance")
             return
+        item_id = str(ULID())
+        if start_ms is None:
+            self._said_at[item_id] = datetime.now(UTC)
         self._buffer.append(
             {
-                "client_utterance_id": str(ULID()),
+                "client_utterance_id": item_id,
                 "role": role,
                 "identity": identity,
                 "source": source,
-                "start_ms": start_ms if start_ms is not None else self._state.now_offset_ms(),
+                "start_ms": start_ms,
                 "end_ms": end_ms,
                 "text": text,
                 "language": language,
@@ -86,6 +95,21 @@ class TranscriptSink:
         await asyncio.sleep(BATCH_INTERVAL_SECONDS)
         await self.flush()
 
+    def _waits_for_start(self) -> bool:
+        if self._closed or self._state.started_at is not None or not self._said_at:
+            return False
+        oldest = min(self._said_at.values())
+        return (datetime.now(UTC) - oldest).total_seconds() < START_WAIT_SECONDS
+
+    def _set_times(self) -> None:
+        """Fix the start times now. A retry must send the same values."""
+        if self._said_at and self._state.started_at is None:
+            logger.warning("session start not known: transcript times are an estimate")
+        for item in self._buffer:
+            said_at = self._said_at.pop(item["client_utterance_id"], None)
+            if said_at is not None:
+                item["start_ms"] = self._state.offset_ms(said_at)
+
     async def flush(self) -> None:
         """POST the buffered batch with exponential backoff.
 
@@ -97,6 +121,10 @@ class TranscriptSink:
         async with self._lock:
             if not self._buffer:
                 return
+            if self._waits_for_start():
+                self._schedule_timer_flush()
+                return
+            self._set_times()
             batch = self._buffer[:]
 
         for attempt in range(MAX_RETRIES):

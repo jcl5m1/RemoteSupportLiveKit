@@ -385,3 +385,13 @@ async def test_deletion_on_request_works_at_any_age(world, monkeypatch, kind):
     left = {"session": (0, 2, 2), "call": (1, 0, 2)}[kind]
     assert (await world.count(Session), await world.count(CallEvent),
             await world.count(ConsentEvent)) == left
+
+
+def test_a_checkout_without_credentials_gets_a_clear_message(monkeypatch, capsys, tmp_path):
+    def no_file():
+        raise FileNotFoundError(tmp_path / ".env")
+
+    monkeypatch.setattr(retention, "_sync_module", lambda: SimpleNamespace(_load_env=no_file))
+    monkeypatch.setattr(sys, "argv", ["retention.py", "--state", str(tmp_path)])
+    assert retention.main() == 1
+    assert "no backend/.env" in capsys.readouterr().err
