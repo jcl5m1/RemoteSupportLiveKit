@@ -330,29 +330,30 @@ def test_no_camera_movement_to_a_danger(reply, spoken) -> None:
 
 
 def test_support_sentence_only_when_it_is_news() -> None:
-    reply = f"Do not touch it. There is a loose wire. {SUPPORT}"
-    assert _filter(reply) == reply
-    assert _filter(reply, support_ok=False) == "Do not touch it. There is a loose wire."
-    # The answer to "connect me to a person" is not this routine sentence.
+    wire = "Do not touch it. There is a loose wire."
+    assert _filter(f"{wire} {SUPPORT}") == wire
+    eyes = f"I cannot see your camera. {SUPPORT}"
+    assert _filter(eyes) == eyes
+    assert _filter(eyes, support_ok=False) == "I cannot see your camera."
     answer = "I cannot connect you myself. A support person can join with the code of this call."
-    assert _filter(answer) == answer
-    assert _filter(answer, support_ok=False) == "I cannot connect you myself."
+    assert _filter(answer, support_ok=False, asked_person=True) == answer
 
 
-def test_when_the_support_sentence_is_news() -> None:
-    def ctx(*turns) -> llm.ChatContext:
+def test_what_the_filter_knows_of_the_call() -> None:
+    def made(*turns) -> tuple[bool, bool]:
         c = llm.ChatContext.empty()
         for role, content in turns:
             c.add_message(role=role, content=content)
-        return c
+        words = gemma.reply_filter(c)
+        return words._support_ok, words._asked_person
 
     picture = llm.ImageContent(image="data:image/jpeg;base64,AA==")
     wire = ("user", ["There is a loose wire."])
-    assert gemma.support_is_news(ctx(wire))
-    assert not gemma.support_is_news(ctx(("user", ["What is this?", picture])))
-    assert not gemma.support_is_news(ctx(wire, ("assistant", [SUPPORT]), wire))
+    assert made(wire) == (True, False)
+    assert made(("user", ["What is this?", picture])) == (False, False)
+    assert made(wire, ("assistant", [SUPPORT]), wire) == (False, False)
     ask = ("user", ["Can you connect me to a person?"])
-    assert gemma.support_is_news(ctx(wire, ("assistant", [SUPPORT]), ask))
+    assert made(wire, ("assistant", [SUPPORT]), ask) == (False, True)
 
 
 def test_the_first_sentence_has_no_delay() -> None:

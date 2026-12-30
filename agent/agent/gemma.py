@@ -61,12 +61,13 @@ _SENTENCE_END = re.compile(r"[.!?][\"'\u201d]?(?=\s)")
 # Gemma likes to end each answer with this sentence. It is said only when it is
 # news for the caller.
 _SUPPORT = re.compile(
-    r"^\W*(a|the|your) (human |support )?(support person|person|operator) "
-    r"(can|could|will be able to) [^.!?]*\b(join|joins|call)\b[^.!?]*[.!?]?\W*$",
+    r"^\W*(please \w+ )?(a|the|your) (human |support )?(support person|person|operator) "
+    r"(can|could|may|will be able to) ",
     re.IGNORECASE,
 )
+_NO_EYES = re.compile(r"\b(can ?not|can't|do not|don't) see\b|\bno picture\b", re.IGNORECASE)
 _ASKS_PERSON = re.compile(
-    r"\b(person|human|someone|somebody|operator|agent|support|connect|transfer|anyone)\b", re.IGNORECASE
+    r"\b(person|human|someone|somebody|operator|agent|support|connect|transfer|anyone|who)\b", re.IGNORECASE
 )
 
 
@@ -74,15 +75,16 @@ class ReplyFilter:
     """Filter for a streamed reply. Two kinds of sentences are left out:
 
     - after a warning, a request to move the camera or the phone (``_MOVE``)
-    - the routine sentence about a support person, if ``support_ok`` is False or
-      the reply said it before
+    - the routine sentence about a support person: it stays only with
+      ``asked_person``, or one time after "I cannot see" with ``support_ok``
 
     Text goes on as soon as it can not be such a sentence: the first sentence
     without a delay, later ones when they are complete.
     """
 
-    def __init__(self, *, support_ok: bool = True) -> None:
+    def __init__(self, *, support_ok: bool = True, asked_person: bool = False) -> None:
         self._support_ok = support_ok
+        self._asked_person = asked_person
         self._said = ""
         self._held = ""
         self._first_done = False
@@ -114,16 +116,18 @@ class ReplyFilter:
         if _WARNING.search(self._said) and _MOVE.search(sentence):
             logger.info("left out a camera movement after a warning")
             return ""
-        routine = _SUPPORT.search(sentence)
-        if routine and (not self._support_ok or "support person" in self._said):
-            return ""
+        if _SUPPORT.search(sentence):
+            useful = self._asked_person or (
+                self._support_ok and _NO_EYES.search(self._said + sentence)
+            )
+            if not useful or "support person" in self._said:
+                return ""
         self._said += sentence
         return sentence
 
 
-def support_is_news(chat_ctx: llm.ChatContext) -> bool:
-    """True when a sentence about a support person helps the caller: they ask for
-    a person, or it was not said in this call yet and there is no picture."""
+def reply_filter(chat_ctx: llm.ChatContext) -> ReplyFilter:
+    """The filter for the answer to the last caller turn of ``chat_ctx``."""
     said_before = picture = False
     question = ""
     for item in chat_ctx.items:
@@ -134,7 +138,10 @@ def support_is_news(chat_ctx: llm.ChatContext) -> bool:
         elif item.role == "user":
             question = item.text_content or ""
             picture = any(isinstance(c, llm.ImageContent) for c in item.content)
-    return bool(_ASKS_PERSON.search(question)) or not (said_before or picture)
+    return ReplyFilter(
+        support_ok=not (said_before or picture),
+        asked_person=bool(_ASKS_PERSON.search(question)),
+    )
 
 
 def make_client(
@@ -302,7 +309,7 @@ class _GuardedStream(llm.LLMStream):
             return
 
         sent = False
-        words = ReplyFilter(support_ok=support_is_news(self._chat_ctx))
+        words = reply_filter(self._chat_ctx)
         try:
             stream = guard._inner.chat(
                 chat_ctx=newest_picture_only(self._chat_ctx),
