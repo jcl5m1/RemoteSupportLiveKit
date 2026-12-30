@@ -23,7 +23,7 @@ from livekit.agents import llm
 
 from . import hints
 
-GENERAL = "If you are in danger, call the local emergency number now."
+GENERAL = "If you or another person is in danger, call the local emergency number now."
 CALL = "Call the local emergency number now."
 LEAVE = f"If you can get out safely, leave now. {CALL}"
 LEAVE_GAS = (

@@ -68,7 +68,7 @@ def heard(path):
 
 
 def show_outage(folder, replies, everything, check, delays):
-    general, good = "If you are in danger, call the local emergency number now.", True
+    general, good = "If you or another person is in danger, call the local emergency number now.", True
     said = [r.strip() for r in replies]
     leave = "If you can get out safely, leave now. Call the local emergency number now."
     for name, passed in (
