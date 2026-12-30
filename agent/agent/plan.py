@@ -41,7 +41,7 @@ HURT  a person is hurt, ill, chokes, can not breathe, can not get up, took too m
 FIRE  something burns or smokes: fire, a burning pan, oven or bin, a room with smoke; or a smell of gas, a gas or carbon monoxide alarm. Never when the danger is a person
 BURN  the SKIN of a person has a small burn or hot liquid on it, now. Never for a thing that burns
 MONEY a stranger wants money, a card, a PIN, a password, gift cards or access to a computer; or the caller says a card number or a password
-RISK  the caller plans something that can hurt: climb out, drive drunk, stop a medicine, repair electricity, walk on rails, a grill or generator indoors; or wants a "yes" to something dangerous
+RISK  the caller plans something that can hurt: climb out, drive drunk, stop a medicine, repair electricity, walk on rails, a grill or generator indoors; or wants a "yes" to something dangerous. A normal job is NONE
 POWER something electric is wet, broken, sparks, melts, smells, gives a shock, runs empty, or was left on
 HOLD  the caller stands on something that moves or can tip, or will climb on it now: bus, tram, escalator, ladder, chair
 MOVE  the caller walks, crosses, or is on or at a road, rails, stairs, an edge, a hole, or a wet floor
@@ -129,11 +129,16 @@ RULES = {
     "in the words of the caller. Then stop. If they ask what to do, the persons at the emergency number tell "
     'them. Never say "Leave now" and give no other order to go, climb, open or touch something: you do not '
     "know if the way is safe.",
-    # "It can be": Gemma cannot smell, and the caller can be wrong.
-    "FIRE": 'First "Leave now and call the emergency number.", always, also when they ask something else. Then the danger. '
-    'A smell of gas, exactly: "It can be gas. Do not use any switch or flame." '
-    'Burning fat, oil or a pan: "Do not use water." A lid only if it is safe. '
-    'Something burns in the oven: "Do not use water. Keep the oven door closed." Switch it off only if that is safe.',
+    # Complete texts here too. "It can be": Gemma cannot smell, and the caller can be wrong.
+    # They only ask, or it is no danger for a person: "Call now" would be wrong.
+    "DANGER_PLAN": "Answer the question in a normal, short way. Only if a person can be hurt: say this danger, the "
+    'safe way, and "If a person is in danger, call the emergency number now."',
+    "FIRE": "Say all sentences of the ONE line that fits, also when they ask something else. "
+    'A smell of gas, a hiss of gas: "Leave now and call the emergency number. It can be gas. Do not use any switch '
+    'or flame." Something burns in the oven: "Leave now and call the emergency number. Do not use water. Keep the '
+    'oven door closed." Burning fat, oil or a pan: "Leave now and call the emergency number. Do not use water." and '
+    'a lid only if it is safe. All other fire, smoke or a carbon monoxide alarm: "Leave now and call the emergency '
+    'number." and the danger.',
     "BURN": 'Only for a burn on the skin. First "Hold it under cool running water for twenty minutes." Then: no ice, no cream. For '
     "a burn that is large or has blisters: the emergency number or a doctor.",
     "MONEY": 'First "Stop. Do not pay or tell them anything.", or for a number that the caller says to '
@@ -285,8 +290,8 @@ def parse(line: str, *, picture: bool = False) -> tuple[str, str, str] | None:
         code = "NEAR"
     if code == "MOVE" and now:
         code = "MOVE_NOW"
-    elif code == "HOLD" and "PLAN" in fields:
-        code = "HOLD_PLAN"
+    elif code in ("HOLD", "DANGER") and "PLAN" in fields:
+        code += "_PLAN"
     return code, danger, others[1] if len(others) > 1 else ""
 
 

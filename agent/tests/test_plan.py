@@ -119,6 +119,7 @@ async def test_a_normal_question_does_not_wait_for_the_rest_of_the_line() -> Non
         ("fall | PLAN | HOLD | do not climb", ("HOLD_PLAN", "fall", "do not climb")),
         ("fall | NOW | HOLD | hold the rail", ("HOLD", "fall", "hold the rail")),
         ("cars | NOW | MOVE_NOW", None),
+        ("animal | PLAN | DANGER", ("DANGER_PLAN", "animal", "")),
         ("", None),
     ],
 )
@@ -129,7 +130,7 @@ def test_parse(line, result) -> None:
 def test_each_code_of_the_prompt_has_a_rule() -> None:
     listed = plan.PROMPT[plan.PROMPT.index("Codes,") : plan.PROMPT.index("Broken words")]
     codes = {line.split(" ", 1)[0] for line in listed.splitlines()[1:] if line.strip()}
-    assert codes - {"NONE", "UNCLEAR"} == set(plan.RULES) - {"NEAR", "SIGN", "VALUE", "MOVE_NOW", "HOLD_PLAN"}
+    assert codes - {"NONE", "UNCLEAR"} == set(plan.RULES) - {"NEAR", "SIGN", "VALUE", "MOVE_NOW", "HOLD_PLAN", "DANGER_PLAN"}
     assert plan.rule(("NONE", "", "")) is None
     assert "Call the emergency number now" in plan.rule(("HURT", "overdose", "call"))
 
