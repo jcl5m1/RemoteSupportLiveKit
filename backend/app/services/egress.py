@@ -25,6 +25,7 @@ from datetime import UTC, datetime, timedelta
 from livekit import api
 from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import metrics
@@ -42,6 +43,53 @@ HUMAN_ROLES = (ParticipantRole.CALLER, ParticipantRole.SUPPORT)
 # the same person. ENDING/terminal rows do not: a participant who left and
 # rejoined gets a new egress (LiveKit ends the old one when they leave).
 _LIVE_STATES = (RecordingState.STARTING, RecordingState.ACTIVE)
+
+
+# Starts that got no clear answer (a timeout, a lost connection, an error of our
+# database): LiveKit can have accepted them. The next try asks LiveKit first, else the
+# person gets two recordings.
+_unsure: set[tuple[uuid.UUID, ParticipantRole | None]] = set()
+
+
+async def _lock_start(
+    db: AsyncSession, session_id: uuid.UUID, role: ParticipantRole | None
+) -> None:
+    """One start at a time for each person, and for the composite (``role`` None).
+    The end of the transaction releases it."""
+    key = f"composite-egress:{session_id}"
+    if role is not None:
+        key = f"participant-egress:{session_id}:{role.value}"
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": key}
+    )
+
+
+async def lock_all_starts(db: AsyncSession, session_id: uuid.UUID) -> None:
+    """Wait for the starts that run, and let no new one begin (the purge). Call it before
+    a lock on the session row: a start needs that row for its own one."""
+    for role in (*HUMAN_ROLES, None):
+        await _lock_start(db, session_id, role)
+
+
+async def _may_record(db: AsyncSession, session_id: uuid.UUID) -> bool:
+    """Read it again behind the lock: the call can have ended, or its data are purged."""
+    session = await db.get(Session, session_id)
+    return session is not None and session.recording_enabled and session.ended_at is None
+
+
+async def adopt_running(
+    lkapi: api.LiveKitAPI, db: AsyncSession, session_id: uuid.UUID, room_name: str
+) -> None:
+    """Make the rows of the egresses that run in LiveKit. The caller commits."""
+    running = await lkapi.egress.list_egress(
+        api.ListEgressRequest(room_name=room_name, active=True)
+    )
+    for info in running.items:
+        try:
+            async with db.begin_nested():
+                await apply_egress_info(db, session_id, info)
+        except IntegrityError:  # a webhook made the same row at this moment
+            pass
 
 
 def participant_path(
@@ -79,11 +127,13 @@ async def start_participant_egress(
     if role not in HUMAN_ROLES or not session.recording_enabled:
         return None
 
+    key = (session.id, role)
     async with AsyncSessionLocal() as db:
-        await db.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-            {"key": f"participant-egress:{session.id}:{role.value}"},
-        )
+        await _lock_start(db, session.id, role)
+        if not await _may_record(db, session.id):
+            return None
+        if key in _unsure:
+            await adopt_running(lkapi, db, session.id, session.room_name)
         existing_result = await db.execute(
             select(Recording)
             .where(
@@ -95,31 +145,30 @@ async def start_participant_egress(
             .limit(1)
         )
         existing: Recording | None = existing_result.scalar_one_or_none()
-        if existing is not None:
-            return existing
-
         version = await consent.session_version(db, session.id, role.value)
+        if existing is not None:
+            await _found(db, existing, key, version)
+            return existing
         if version is None:
             logger.warning("no consent stored for %s/%s: not recorded", role.value, session.id)
             return None
 
-        info = await lkapi.egress.start_participant_egress(
-            api.ParticipantEgressRequest(
-                room_name=session.room_name,
-                identity=identity,
-                screen_share=False,
-                file_outputs=[
-                    api.EncodedFileOutput(
-                        file_type=api.EncodedFileType.MP4,
-                        filepath=participant_path(session.id, role),
-                        gcp=api.GCPUpload(
-                            credentials=settings.gcp_credentials_json,
-                            bucket=settings.gcs_bucket,
-                        ),
-                    )
-                ],
-            )
+        egress_request = api.ParticipantEgressRequest(
+            room_name=session.room_name,
+            identity=identity,
+            screen_share=False,
+            file_outputs=[
+                api.EncodedFileOutput(
+                    file_type=api.EncodedFileType.MP4,
+                    filepath=participant_path(session.id, role),
+                    gcp=api.GCPUpload(
+                        credentials=settings.gcp_credentials_json,
+                        bucket=settings.gcs_bucket,
+                    ),
+                )
+            ],
         )
+        info = await _asked(key, lkapi.egress.start_participant_egress(egress_request))
 
         # Commits, which also releases the advisory lock.
         recording = await _upsert_recording(
@@ -132,6 +181,7 @@ async def start_participant_egress(
             consent_text_version=version,
         )
     # A later start succeeded, so an earlier refusal is not a failure.
+    _unsure.discard(key)
     await failures.clear(session.id, failures.refused_key(RecordingKind.PARTICIPANT, role))
     return recording
 
@@ -146,49 +196,57 @@ async def start_room_composite_egress(
     a stored "yes" to the consent text. The lock is as in ``start_participant_egress``:
     the starts of the two people run at the same time.
     """
+    key = (session.id, None)
     async with AsyncSessionLocal() as db:
-        await db.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-            {"key": f"composite-egress:{session.id}"},
-        )
+        await _lock_start(db, session.id, None)
+        if not await _may_record(db, session.id):
+            return None
+        if key in _unsure:
+            await adopt_running(lkapi, db, session.id, session.room_name)
         existing_result = await db.execute(
-            select(Recording).where(
+            select(Recording)
+            .where(
                 Recording.session_id == session.id,
                 Recording.kind == RecordingKind.ROOM_COMPOSITE,
             )
+            .limit(1)
         )
         existing: Recording | None = existing_result.scalar_one_or_none()
-        if existing is not None:
-            return existing
-
         roles = [ParticipantRole.CALLER]
         if session.support_identity:
             roles.append(ParticipantRole.SUPPORT)
         versions = [await consent.session_version(db, session.id, r.value) for r in roles]
         accepted = [v for v in versions if v is not None]
-        if len(accepted) < len(roles):
+        everyone = len(accepted) == len(roles)
+        # The weakest answer counts for the shared file.
+        version = (
+            min(accepted, key=lambda v: v in consent.TRAINING_CONSENT_VERSIONS)
+            if everyone
+            else None
+        )
+        if existing is not None:
+            await _found(db, existing, key, version)
+            return existing
+        if version is None:
             logger.warning("no consent from everyone in %s: no composite", session.id)
             return None
-        # The weakest answer counts for the shared file.
-        version = min(accepted, key=lambda v: v in consent.TRAINING_CONSENT_VERSIONS)
 
-        info = await lkapi.egress.start_room_composite_egress(
-            api.RoomCompositeEgressRequest(
-                room_name=session.room_name,
-                layout="grid",
-                audio_only=False,
-                file_outputs=[
-                    api.EncodedFileOutput(
-                        file_type=api.EncodedFileType.MP4,
-                        filepath=composite_path(session.id),
-                        gcp=api.GCPUpload(
-                            credentials=settings.gcp_credentials_json,
-                            bucket=settings.gcs_bucket,
-                        ),
-                    )
-                ],
-            )
+        egress_request = api.RoomCompositeEgressRequest(
+            room_name=session.room_name,
+            layout="grid",
+            audio_only=False,
+            file_outputs=[
+                api.EncodedFileOutput(
+                    file_type=api.EncodedFileType.MP4,
+                    filepath=composite_path(session.id),
+                    gcp=api.GCPUpload(
+                        credentials=settings.gcp_credentials_json,
+                        bucket=settings.gcs_bucket,
+                    ),
+                )
+            ],
         )
+        info = await _asked(key, lkapi.egress.start_room_composite_egress(egress_request))
 
         recording = await _upsert_recording(
             db,
@@ -199,8 +257,37 @@ async def start_room_composite_egress(
             track_sid=None,
             consent_text_version=version,
         )
+    _unsure.discard(key)
     await failures.clear(session.id, failures.refused_key(RecordingKind.ROOM_COMPOSITE, None))
     return recording
+
+
+async def _asked(
+    key: tuple[uuid.UUID, ParticipantRole | None], start: Awaitable[api.EgressInfo]
+) -> api.EgressInfo:
+    """The answer of LiveKit. ``key`` stays unsure until our row is there."""
+    _unsure.add(key)
+    try:
+        return await start
+    except Exception as exc:
+        if is_concurrency_limit(exc):
+            _unsure.discard(key)  # a clear "no"
+        raise
+
+
+async def _found(
+    db: AsyncSession,
+    recording: Recording,
+    key: tuple[uuid.UUID, ParticipantRole | None],
+    version: str | None,
+) -> None:
+    """The recording runs already. A row from a webhook or from ``adopt_running`` has no
+    consent version yet, and an earlier try can have logged a refusal."""
+    if recording.consent_text_version is None:
+        recording.consent_text_version = version
+    await db.commit()
+    _unsure.discard(key)
+    await failures.clear(recording.session_id, failures.refused_key(recording.kind, key[1]))
 
 
 async def _upsert_recording(

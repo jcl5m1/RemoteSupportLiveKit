@@ -272,6 +272,9 @@ async def test_refused_recording_is_cleared_when_a_later_start_works(app) -> Non
     class Egress:
         fail = True
 
+        async def list_egress(self, request):
+            return api.ListEgressResponse()
+
         async def start_participant_egress(self, request):
             if self.fail:
                 raise api.ServerError(code="internal", msg="private words", status=500)

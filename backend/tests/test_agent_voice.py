@@ -244,7 +244,7 @@ async def test_composite_can_be_switched_off(app, monkeypatch) -> None:
         monkeypatch.setattr(agent_voice.settings, "room_composite_enabled", enabled)
         started.clear()
         sid = await _session(
-            caller_identity="caller-1", support_identity="support-1", ended_at=NOW
+            caller_identity="caller-1", support_identity="support-1"
         )
         async with failures.AsyncSessionLocal() as db:
             for role in (ParticipantRole.CALLER, ParticipantRole.SUPPORT):
@@ -283,5 +283,8 @@ async def test_composite_can_be_switched_off(app, monkeypatch) -> None:
             )
         await recordings_started()
         assert ("composite" in started) is enabled
+        async with failures.AsyncSessionLocal() as db:
+            (await db.get(Session, sid)).ended_at = NOW
+            await db.commit()
         await failures.check_finished_session(sid)
         assert await _all(SessionFailure, sid) == []

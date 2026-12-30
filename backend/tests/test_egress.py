@@ -316,6 +316,9 @@ class _FakeEgress:
         self.composite_requests.append(request)
         return type("Info", (), {"egress_id": f"EG_comp_{uuid.uuid4().hex[:8]}"})()
 
+    async def list_egress(self, request: api.ListEgressRequest):
+        return api.ListEgressResponse()
+
     async def start_track_egress(self, request: api.TrackEgressRequest):
         self.track_requests.append(request)
         raise AssertionError("support sessions must not start Track Egress")

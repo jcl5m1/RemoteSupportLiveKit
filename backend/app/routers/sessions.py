@@ -40,7 +40,7 @@ from ..models import (
     SessionState,
     SupportRequest,
 )
-from ..services import consent, dispatch, join_guard, room_people, storage
+from ..services import consent, dispatch, egress, join_guard, room_people, storage
 from ..services.livekit_tokens import (
     ParticipantRole,
     build_token,
@@ -754,6 +754,7 @@ async def purge_session_data(
     gcs_client = request.app.state.gcs_client
 
     async with AsyncSessionLocal() as db:
+        await egress.lock_all_starts(db, session_id)
         # The lock makes a late agent voice upload wait, and then refuses it.
         session = await db.get(Session, session_id, with_for_update=True)
         if session is None:

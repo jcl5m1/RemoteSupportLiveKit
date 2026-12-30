@@ -705,6 +705,7 @@ async def test_recording_of_a_silent_supporter_starts_with_the_first_track(
 
     async def start(_lkapi, _session, _role, identity):
         started.append(identity)
+        return True
 
     monkeypatch.setattr(webhooks, "_ensure_participant_egress", start)
     call = await _call(client)

@@ -90,6 +90,13 @@ async def db() -> AsyncGenerator[AsyncSession, None]:
         await session.rollback()
 
 
+@pytest.fixture(autouse=True)
+def _no_wait_for_a_new_start(monkeypatch) -> None:
+    from app.routers import webhooks
+
+    monkeypatch.setattr(webhooks, "START_AGAIN_DELAYS", (0.0, 0.0))
+
+
 @pytest_asyncio.fixture(autouse=True)
 async def _clear_rate_limits() -> None:
     """Rate-limit counters commit in their own sessions; clear them between tests."""

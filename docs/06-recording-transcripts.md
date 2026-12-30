@@ -187,12 +187,20 @@ event again and holds the later ones (`participant_left`) until the answer. No
 recording gets lost by this:
 
 - One start at a time runs for each person. An event during a start makes it look
-  one time more, so a start that failed is tried again.
+  one time more. A start that failed is tried again after 2 s and 10 s also without an
+  event. The failure log has the reason until a try works.
+- After a start without a clear answer (a timeout), the next try asks `list_egress`
+  first. So a start that LiveKit accepted gives no second recording.
+- Nothing starts after the end of a call. A purge waits for the starts that run.
+- A person can come back while the recording of the old connection still runs. When it
+  ends, the backend starts the new one.
 - The consent is checked at the moment of the start, not at the moment of the event.
-- Before it stops, the backend waits up to 8 s for the starts that run.
+- Before it stops, the backend waits up to 8 s for the starts that run. For this, the
+  start command needs `exec uvicorn`: without `exec`, the shell keeps the stop signal.
 - When it starts, the backend asks LiveKit who is in the rooms of the active calls,
   and starts each recording that is missing. This is also for a retry after a `429`
-  that the stop ended.
+  that the stop ended. If LiveKit has an error, it asks again for 2.5 minutes, and then
+  writes a failure for each person without a recording.
 - The check for missing recordings at the end of a call waits for a start that runs.
 
 ```python
