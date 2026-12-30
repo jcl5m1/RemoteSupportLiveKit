@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 from typing import Any
 
 import pytest
 from livekit import agents, rtc
-from livekit.agents import UserInputTranscribedEvent, llm
+from livekit.agents import AgentSession, UserInputTranscribedEvent, llm
 
-from agent.main import SupportAgent, _wire_transcript_sources
+from agent.main import SupportAgent, _wire_transcript_sources, start_options
 from agent.state import AgentMode, SessionState
 
 
@@ -123,3 +124,18 @@ async def test_caller_turn_is_stored_once(monkeypatch):
     assert [(u["role"], u["source"], u["text"], u["language"]) for u in sink.emitted] == [
         ("caller", "agent_stt", "hello", "en")
     ]
+
+
+def test_the_audio_of_the_caller_is_the_only_input():
+    options = start_options("caller-1")
+    # Each name is a real option of the installed library version.
+    assert set(options) <= set(inspect.signature(AgentSession.start).parameters)
+    assert options["record"] is False
+    assert options["session_host"] is False
+    room = options["room_options"]
+    assert room.participant_identity == "caller-1"
+    assert room.get_text_input_options() is None
+    assert room.get_audio_input_options().pre_connect_audio is False
+    assert room.get_video_input_options() is None
+    assert room.get_audio_output_options() is not None
+    assert room.close_on_disconnect is False

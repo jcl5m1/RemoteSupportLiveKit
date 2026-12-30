@@ -123,6 +123,26 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         raise
 
 
+def start_options(caller_identity: str) -> dict:
+    """Options for ``AgentSession.start``: the caller's audio is the only input."""
+    return {
+        # No copy of the audio, transcript or logs in LiveKit Cloud (#2628). Without
+        # this, a dashboard setting decides.
+        "record": False,
+        "session_host": False,
+        "room_options": room_io.RoomOptions(
+            # THE critical line. Binds the entire input pipeline to the caller.
+            participant_identity=caller_identity,
+            text_input=False,
+            audio_input=room_io.AudioInputOptions(pre_connect_audio=False),
+            video_input=False,        # no vision task; don't pay for video
+            audio_output=True,
+            text_output=False,        # still crashes if true before connected
+            close_on_disconnect=False,  # survive a mobile reconnect blip
+        ),
+    }
+
+
 async def _run_session(
     ctx: agents.JobContext, meta: dict, settings, reporter: FailureReporter
 ) -> None:
@@ -182,21 +202,7 @@ async def _run_session(
     if camera is not None:
         camera.attach(ctx.room)
         ctx.add_shutdown_callback(camera.aclose)
-    await session.start(
-        room=ctx.room,
-        agent=agent,
-        # No copy of the audio, transcript or logs in LiveKit Cloud (#2628). Without
-        # this, a dashboard setting decides.
-        record=False,
-        room_options=room_io.RoomOptions(
-            # THE critical line. Binds the entire input pipeline to the caller.
-            participant_identity=meta["caller_identity"],
-            video_input=False,        # no vision task; don't pay for video
-            audio_output=True,
-            text_output=False,        # still crashes if true before connected
-            close_on_disconnect=False,  # survive a mobile reconnect blip
-        ),
-    )
+    await session.start(room=ctx.room, agent=agent, **start_options(meta["caller_identity"]))
     # Before the first word. The tap writes only with the caller's stored consent.
     voice = voice_tap.attach(session, state, settings, reporter)
     if voice is not None:
