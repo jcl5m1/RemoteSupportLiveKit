@@ -360,6 +360,15 @@ Triggered by `room_finished`, retryable via `POST .../transcript/export`.
 Export is idempotent: it overwrites the same five object paths. Re-running it
 after a late-arriving utterance batch is safe and is the intended recovery path.
 
+### Times
+
+`start_ms` counts from `sessions.started_at`, the time when the first person
+joined. The agent job often loads the session before that. It then asks the
+backend every second until the start is known, and the transcript waits for it,
+at most 10 s. After that, or if the call ends first, the times count from the
+load of the session: an estimate, and the agent log says so. Before #2616 (up to
+2026-12-30), most sessions have `start_ms` 0 in all rows.
+
 ### Diarization
 
 There is no diarization model in this system, and that is the design. Each

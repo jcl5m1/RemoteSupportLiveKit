@@ -149,6 +149,8 @@ async def _run_session(
     # Reconcile durable state from the backend. The worker is stateless per job
     # (NFR-5); Postgres is the source of truth for ai_enabled and mode.
     state = await SessionState.load(meta["session_id"], settings)
+    state.watch_start()
+    ctx.add_shutdown_callback(state.stop_watch)
 
     sink = TranscriptSink(state=state, settings=settings)
     ctx.add_shutdown_callback(sink.flush_and_close)

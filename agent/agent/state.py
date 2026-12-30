@@ -4,12 +4,18 @@ what lives in Postgres, reconciled on start and on the 30s heartbeat.
 
 from __future__ import annotations
 
+import asyncio
 import enum
+import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 import httpx
 from livekit.agents import llm
+
+logger = logging.getLogger("support-agent.state")
+
+START_POLL_SECONDS = 1.0
 
 
 class AgentMode(str, enum.Enum):
@@ -33,8 +39,13 @@ class SessionState:
     # The caller's consent is stored and the session is recorded.
     recording_allowed: bool = False
     # Zero point for every transcript offset. Comes from the backend so it
-    # matches the value the recordings are aligned against.
+    # matches the value the recordings are aligned against. The backend sets it
+    # when the caller joins, which is often after this job loaded the session:
+    # ``watch_start`` then fetches it.
     started_at: datetime | None = None
+    # The zero point until ``started_at`` is known.
+    loaded_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    _start_task: asyncio.Task | None = field(default=None, repr=False)
     chat_context: llm.ChatContext = field(default_factory=llm.ChatContext)
     _http: httpx.AsyncClient | None = field(default=None, repr=False)
 
@@ -73,9 +84,6 @@ class SessionState:
         if not caller_identity:
             raise StateLoadError(f"Session {session_id} has no caller identity")
 
-        started_at_raw = data.get("started_at")
-        started_at = datetime.fromisoformat(started_at_raw) if started_at_raw else None
-
         mode = AgentMode(data.get("agent_mode", "SOLO"))
         state = cls(
             session_id=session_id,
@@ -85,9 +93,9 @@ class SessionState:
             ai_enabled=data.get("ai_enabled", True),
             metadata_version=data.get("metadata_version", 0),
             recording_allowed=data.get("recording_allowed", False),
-            started_at=started_at,
             _http=client,
         )
+        state.set_started(data.get("started_at"))
         await state._replay_transcript()
         return state
 
@@ -115,11 +123,39 @@ class SessionState:
             chat_ctx.add_message(llm.ChatMessage(role=role, content=[text]))
         self.chat_context = chat_ctx
 
+    def set_started(self, value: str | None) -> None:
+        """``started_at`` of a session response. Written once, never changed."""
+        if self.started_at is None and value:
+            self.started_at = datetime.fromisoformat(value)
+
+    def watch_start(self) -> None:
+        """Ask the backend for ``started_at`` until it is known."""
+        if self.started_at is None and self._start_task is None:
+            self._start_task = asyncio.create_task(self._poll_start())
+
+    async def _poll_start(self) -> None:
+        while self.started_at is None and self._http is not None:
+            try:
+                r = await self._http.get(f"/v1/sessions/{self.session_id}", timeout=10.0)
+                r.raise_for_status()
+                self.set_started(r.json().get("started_at"))
+            except Exception as exc:  # noqa: BLE001 -- the next round tries again
+                logger.warning("session start not read: %s", type(exc).__name__)
+            if self.started_at is None:
+                await asyncio.sleep(START_POLL_SECONDS)
+
+    async def stop_watch(self) -> None:
+        if self._start_task is not None:
+            self._start_task.cancel()
+
+    def offset_ms(self, at: datetime) -> int:
+        """Milliseconds from the session start to ``at``."""
+        zero = self.started_at or self.loaded_at
+        return max(0, int((at - zero).total_seconds() * 1000))
+
     def now_offset_ms(self) -> int:
         """Milliseconds since session start."""
-        if self.started_at is None:
-            return 0
-        return int((datetime.now(UTC) - self.started_at).total_seconds() * 1000)
+        return self.offset_ms(datetime.now(UTC))
 
     async def report_mode(self) -> None:
         """POST /v1/sessions/{id}/agent/mode."""
