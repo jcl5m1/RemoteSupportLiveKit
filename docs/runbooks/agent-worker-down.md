@@ -82,8 +82,27 @@ done
 ```
 
 The rollback image is the one before the last deploy of that component. A second deploy
-replaces it, so look at `docker image ls` first. If a deploy had a database migration,
-read [database-backup.md](database-backup.md) first.
+replaces it, so look at `docker image ls` first.
+
+### Rollback after a database migration
+
+The backend runs `alembic upgrade head` at its start. An image with the check in
+`backend/alembic/env.py` (`database_is_newer`) also starts when the database is newer
+than the image. Its log then says "the database is newer than this image". **So a
+migration must only add things that older code does not need.** Do a migration that
+removes or renames something in two releases.
+
+An image from before this check stops at each start with "Can't locate revision". Then
+undo the migration first, with the newer image, which knows it. `$OLD` is the last
+revision of the older image. The tables that the migration added are lost.
+
+```bash
+C="sudo docker compose -f docker-compose.prod.yml"
+$C stop backend
+$C run --rm --no-deps -T backend alembic downgrade $OLD
+sudo docker tag $R/backend:rollback $R/backend:latest
+$C up -d --no-deps --force-recreate backend
+```
 
 ## Post-incident
 
