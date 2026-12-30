@@ -153,8 +153,8 @@ class ReplyFilter:
             )
             if not useful or "support person" in self._said:
                 return ""
-        if self._alerted and HOW_TO_ASK.search(sentence):
-            return ""
+        if self._alerted and HOW_TO_ASK.fullmatch(sentence.strip(" \n\"'\u201c\u201d.!")):
+            return ""  # only if the sentence has nothing else: it can also say "call 911"
         if _KEEPS_PHONE.search(sentence):
             return ""  # they need the phone for the emergency call
         if not self._wants_it and _NEEDLESS.search(sentence):

@@ -276,6 +276,14 @@ def test_no_instruction_after_the_request():
         ("There is a loose wire, I need a human.", f"{advice} {how} Do not touch it.",
          f"{advice} Do not touch it."),
         ("There is a loose wire.", f"{advice} {how}", f"{advice} {how}"),
+        # The sentence has something else: it stays, all of it.
+        *(("There is a loose wire, I need a human.", reply, reply) for reply in (
+            f"{advice} Call the emergency number now, and to get a person, say: ask for a person.",
+            f"{advice} {how[:-1]}, or call 911 if it gets worse.",
+            "Leave now. Do not go back in; to get a person, say: ask for a person.",
+            "Stay calm. If you cannot breathe, call 911 - to get a person, say: ask for a person!",
+            "I see. Leave the house, to get a person, say: ask for a person",
+        )),
         ("How do I get help?", how, how),
         ("There is a loose wire, I need a human.", how, how),  # never an empty reply
     ):

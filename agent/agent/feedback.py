@@ -35,6 +35,7 @@ from typing import Any
 import httpx
 from ulid import ULID
 
+from . import outage
 from .person_request import Wish, find_wish
 from .state import AgentMode, SessionState
 
@@ -322,6 +323,17 @@ CLOSING_PROMPTS = frozenset(
 PROMPTS = CLOSING_PROMPTS | {ASK, ASK_SHORT, ASK_AGAIN, CONFIRM, SAVED_MORE}
 
 
+# "The picture is freezing" is a usual comment. outage.py reads it as a cold person.
+_PICTURE_FREEZES = re.compile(
+    r"\b(app|picture|video|image|camera|screen|call|connection|voice|sound)\b[^.!?]{0,20}\bfreez\w+",
+    re.IGNORECASE,
+)
+
+
+def _is_danger(text: str) -> bool:
+    return outage.advice(_PICTURE_FREEZES.sub("-", text)) is not None
+
+
 class Phase(enum.Enum):
     IDLE = "idle"
     CONFIRM = "confirm"
@@ -427,6 +439,8 @@ class FeedbackFlow:
         """True if ``on_turn`` can take this turn. For an LLM request that starts
         before ``on_turn``: a comment must not go to the LLM (#2684)."""
         text = text.strip()
+        if self._left is None and _is_danger(text):
+            return False
         if self.active or self._left is not None:
             return True
         return text != self._no_feedback and self._match(text)[0] is not Match.NO
@@ -445,6 +459,9 @@ class FeedbackFlow:
             return True  # on_transcript has these words
         if not text:
             return self.active
+        if _is_danger(text):
+            self._leave_for_danger(text)
+            return False
         if self._phase is Phase.IDLE:
             return self._on_idle_turn(text)
         self._stop_timer()
@@ -466,6 +483,26 @@ class FeedbackFlow:
             return True
         self._add_words(text, plain)
         return True
+
+    def _leave_for_danger(self, text: str) -> None:
+        """The AI must answer this now, and PersonRequest gets it too. The patterns also
+        find some words of a normal comment ("When there was a fire, you were slow"), so
+        the comment is saved with these words."""
+        self._last_question = text[:MAX_CONTEXT_CHARS]
+        item = self._item
+        if self._phase is Phase.IDLE:
+            match, words = self._match(text)
+            if match is not Match.YES or not words:
+                return
+            item, text = self._new_item(), words
+        elif self._phase is Phase.CONFIRM:
+            item = None  # the caller did not say yes
+        if item is not None:
+            item.parts.append(text)
+            item.partial = True
+            item.end_ms = self._state.now_offset_ms()
+            self._save_quietly(item)
+        self._reset()
 
     def _leave_for_person(self) -> None:
         """"I want to talk to a person", and no other word: this is no comment. Keep the

@@ -332,6 +332,9 @@ The caller says "feedback" in a support session and leaves a comment (#2617,
 - With the AI off, the agent turns its audio on only for the fixed prompts.
 - A request for a person and nothing else ("I want to talk to a person") is no comment:
   the dialog keeps the comment of before and ends, and the alert goes out (#2742).
+- Words about a danger (the patterns of `outage.py`) also end the dialog, and the AI gets
+  them. The patterns also match some comments ("When there was a fire, you were slow"),
+  so the feedback is saved with these words, as `partial`.
 - `StopResponse` keeps the turns of the dialog away from the LLM context.
   `FeedbackFlow.claims` keeps them out of the early LLM request too, and
   `replay.py` out of the context after a restart (#2684).

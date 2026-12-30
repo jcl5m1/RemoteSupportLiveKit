@@ -286,6 +286,73 @@ async def test_a_request_for_a_person_is_no_comment() -> None:
     assert (len(call.store.saved), call.store.added) == (1, [])
 
 
+@pytest.mark.parametrize(
+    "danger",
+    [
+        "My chest hurts, I need a human.",
+        "There is a fire.",
+        "I smell gas in the kitchen.",
+        "Help, my husband fell and does not wake up.",
+    ],
+)
+async def test_a_danger_leaves_the_dialog(danger) -> None:
+    for before in (["Feedback"], ["Feedback", "It is slow."], ["Feedback, too slow."]):
+        call = _Call()
+        for words in before:
+            await call.turn(words)
+        assert not call.flow.claims(danger)  # the AI can start at once
+        assert not await call.turn(danger)
+        said = list(call.said)
+        await call.until_idle()
+        assert call.said == said  # no prompt of the dialog over the advice
+        assert not await call.turn("What now?")
+
+    call = _Call()  # the answer to "Do you want to leave feedback?"
+    await call.turn("Feedback about the voice")
+    assert not await call.turn(danger)
+    await call.until_idle()
+    assert (call.store.saved, call.store.added) == ([], [])
+
+
+async def test_a_danger_in_the_first_turn() -> None:
+    call = _Call()
+    assert not await call.turn("Feedback, there is a fire.")
+    assert call.said == []
+
+
+async def test_a_comment_that_sounds_like_a_danger_is_saved() -> None:
+    call = _Call()
+    await call.turn("Feedback")
+    await call.turn("The app is good.")
+    assert not await call.turn("When I said there is a fire, the answer took too long.")
+    await call.until_idle()
+    (added,) = call.store.added
+    assert added["comment"].endswith("good. When I said there is a fire, the answer took too long.")
+
+
+@pytest.mark.parametrize(
+    "comment",
+    [
+        "The app is freezing all the time.",
+        "The picture freezes when I walk.",
+        "The answer about my pills was wrong.",
+        "My phone gets hot during the call.",
+        "I think the smoke alarm answer was too long.",
+        "It told me to call the emergency number, but I only asked about a candle.",
+        "The assistant did not answer when I had chest pain last week.",
+        "It should know what to do in an emergency.",
+        "It helped me with the socket, thank you.",
+    ],
+)
+async def test_a_normal_comment_stays_a_comment(comment) -> None:
+    call = _Call()
+    await call.turn("Feedback")
+    assert call.flow.claims(comment)
+    assert await call.turn(comment)
+    await call.until_idle()
+    assert call.store.saved[0]["comment"] == comment
+
+
 async def test_more_words_than_the_request_stay_a_comment() -> None:
     call = _Call()
     await call.turn("Feedback")
