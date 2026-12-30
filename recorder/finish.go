@@ -35,7 +35,7 @@ type mediaFile struct {
 }
 
 func newFinisher(cfg config) *finisher {
-	return &finisher{cfg: cfg, queue: make(chan string, 10000), client: &http.Client{Timeout: 30 * time.Minute}}
+	return &finisher{cfg: cfg, queue: make(chan string, 10000), client: newClient(30 * time.Minute)}
 }
 
 func (f *finisher) add(dir string) { f.queue <- dir }

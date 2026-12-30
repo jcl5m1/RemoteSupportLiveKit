@@ -52,8 +52,14 @@ type manager struct {
 }
 
 func newManager(cfg config, files *finisher) *manager {
-	return &manager{cfg: cfg, files: files, client: &http.Client{Timeout: 5 * time.Second},
+	return &manager{cfg: cfg, files: files, client: newClient(5 * time.Second),
 		rooms: map[string]*roomRec{}, retryAt: map[string]time.Time{}}
+}
+
+// newClient drops an idle connection after 3 s. The backend (uvicorn) closes it
+// after 5 s, and a request at that moment fails.
+func newClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: &http.Transport{IdleConnTimeout: 3 * time.Second}}
 }
 
 func (m *manager) run(ctx context.Context) {
