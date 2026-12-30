@@ -3381,7 +3381,8 @@ function savedReconnect() {
   }
 }
 
-let deviceSecret = { code: null, value: null };
+let deviceSecret = JSON.parse(sessionStorage.getItem('supportSecret') || 'null')
+  || { code: null, value: null };
 
 function newDeviceSecret() {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
@@ -3448,7 +3449,9 @@ async function runSupportFlow() {
     if (name) localStorage.setItem('callDisplayName', name);
     setStatus('Joining the call…');
     // One secret for each code: if the answer gets lost, the same join works again.
+    // sessionStorage: also after a reload of this tab.
     if (deviceSecret.code !== code) deviceSecret = { code, value: newDeviceSecret() };
+    sessionStorage.setItem('supportSecret', JSON.stringify(deviceSecret));
     const { resp, body } = await joinWithConsent((consent) =>
       fetch(`${BASE}/v1/sessions/join`, {
         method: 'POST',

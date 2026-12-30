@@ -612,6 +612,57 @@ async def test_no_sound_before_the_notice(client, app, monkeypatch):
     assert _claims(call["caller_livekit"]["token"])["video"]["canPublish"] is True
 
 
+@pytest.mark.parametrize("agent_there", [True, False])
+async def test_a_supporter_who_comes_back_without_an_agent_is_silent(
+    client, app, monkeypatch, agent_there
+):
+    """The token from LiveKit can have the permission of an earlier notice."""
+    call = await _call(client)
+    identity = (await _join(client, call["join_code"])).json()["livekit"]["identity"]
+    changes: list[tuple[str, bool, bool]] = []
+
+    async def update_participant(request):
+        right = request.permission
+        changes.append((request.identity, right.can_publish, right.can_publish_data))
+        raise RuntimeError("not found")  # must not break the webhook
+
+    room = app.state.lkapi.room
+    monkeypatch.setattr(room, "update_participant", update_participant, raising=False)
+    people = (call["caller_livekit"]["identity"], identity)
+    monkeypatch.setattr(room, "people", (*people, "agent-1") if agent_there else people)
+    await _webhook(app, "participant_joined", call, identity)
+    # With an agent, only the agent decides: a late webhook must not silence a
+    # person whom it already permitted.
+    assert changes == ([] if agent_there else [(identity, False, False)])
+    await _webhook(app, "participant_joined", call, call["caller_livekit"]["identity"])
+    assert len(changes) == (0 if agent_there else 1)
+
+
+async def test_reconnect_has_a_limit(client):
+    call = await _call(client)
+    token = (await _join(client, call["join_code"])).json()["support_session_token"]
+    url = f"/v1/sessions/{call['session_id']}/support/reconnect"
+    for _ in range(15):  # other people cannot use up the limit
+        resp = await client.post(url, headers={"Authorization": "Bearer x"})
+        assert resp.status_code == 401
+    auth = {"Authorization": f"Bearer {token}"}
+    codes = [(await client.post(url, headers=auth)).status_code for _ in range(11)]
+    assert codes == [200] * 10 + [429]
+
+
+async def test_a_service_key_with_odd_characters_is_only_wrong(client):
+    call = await _call(client)
+    url = f"/v1/sessions/{call['session_id']}"
+    headers = {"X-Service-Key": "schl\u00fcssel".encode("latin-1")}
+    for method, path in (
+        ("POST", f"{url}/end"), ("GET", url), ("GET", f"{url}/transcript"),
+        ("POST", f"{url}/agent/mode"),
+    ):
+        body = {"mode": "SOLO"} if path.endswith("mode") else None
+        resp = await client.request(method, path, headers=headers, json=body)
+        assert resp.status_code == 401, path
+
+
 async def test_recording_of_a_silent_supporter_starts_with_the_first_track(
     client, app, monkeypatch
 ):

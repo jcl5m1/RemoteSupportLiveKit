@@ -173,7 +173,10 @@ def optional_support_user(
 
 def is_service_key(key: str | None) -> bool:
     # Constant-time compare: a plain `!=` leaks the key prefix via timing.
-    return key is not None and hmac.compare_digest(key, settings.service_api_key)
+    # Bytes, because compare_digest refuses a str with characters outside ASCII.
+    return key is not None and hmac.compare_digest(
+        key.encode(), settings.service_api_key.encode()
+    )
 
 
 def require_service_key(x_service_key: Annotated[str | None, Header()] = None) -> None:
@@ -227,9 +230,7 @@ async def require_session_access(request: Request, session_id: uuid.UUID) -> Non
             pass
 
     # Service key.
-    if hmac.compare_digest(
-        request.headers.get("X-Service-Key", ""), settings.service_api_key
-    ):
+    if is_service_key(request.headers.get("X-Service-Key")):
         return
 
     raise HTTPException(

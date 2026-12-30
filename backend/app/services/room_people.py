@@ -23,8 +23,12 @@ async def identities(lkapi: api.LiveKitAPI, room_name: str) -> list[str]:
     return [p.identity for p in people.participants]
 
 
+def has_agent(people: list[str]) -> bool:
+    return any(map(is_agent_identity, people))
+
+
 async def caller_can_hear_the_agent(
     lkapi: api.LiveKitAPI, room_name: str, caller_identity: str | None
 ) -> bool:
     people = await identities(lkapi, room_name)
-    return caller_identity in people and any(map(is_agent_identity, people))
+    return caller_identity in people and has_agent(people)

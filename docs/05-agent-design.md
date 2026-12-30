@@ -79,8 +79,8 @@ every mode and with the AI off. Without sign-in it says "Not verified" first, th
 the name, then "This name is not verified" and how to end the call. The caller
 cannot interrupt this text by accident. The notice uses the speech service without the tone fallback. If that fails, the
 agent plays a recorded clip (`agent/assets/not_verified.ogg`). After the notice, the
-agent permits the supporter to speak (`update_participant`); before it, the room token
-permits only listening. If the clip or the permission fails, the agent removes the
+agent permits the supporter to speak (`update_participant`). At each new connection it
+takes this right away first. If the clip or the permission fails, the agent removes the
 supporter. There is one notice for each person: it stops when the person leaves, and
 it never closes the call.
 

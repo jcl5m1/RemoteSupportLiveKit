@@ -89,6 +89,8 @@ def test_spoken_name():
      # The answers to the notice, as speech-to-text writes them.
      "I don't know them hang up", "I do not know this man end the call", "I don't know him, hang up on him",
      "I don't know them, end the call", "who is this hang up", "Hang up hang up", "hangup",
+     "Stop the call.", "stop this call", "Please stop the call", "Stop the call now please",
+     "I don't know them can you hang up", "I don't know them please stop the call",
      "I said hang up!", "Hang up on this person.", "I don't trust her please hang up now"],
 )
 def test_clear_end_requests(text):
@@ -99,7 +101,8 @@ def test_clear_end_requests(text):
     "text",
     ["End call.", "Disconnect.", "And the call.", "In the call.", "Hang up?", "He told me, hang up.",
      "Cut the call please", "No, I don't, hang up", "Can we end the call?", "Disconnect him",
-     "Get him off the call", "Drop this call", "I am tired of this hang up"],
+     "hang up I don't know them", "I don't know who that is hang up", "get rid of them",
+     "Get rid of this man", "I don't know them get rid of him", "Get him off the call", "Drop this call", "I am tired of this hang up"],
 )
 def test_unclear_end_requests_need_a_yes(text):
     assert end_request(text) is EndRequest.ASK
@@ -113,7 +116,9 @@ def test_unclear_end_requests_need_a_yes(text):
      "Please hang up my coat", "I don't know where to hang up my coat", "I hang up",
      "Did they hang up?", "I don't know why they hang up", "She said hang up", "He did hang up",
      "I don't want to hang up", "Never hang up", "I'm hanging up the picture",
-     "He is in the call", "Leave the light on", "end", "stop", "please", "", "the call ended", "yes",
+     "I don't like phones that hang up", "The first word is hang up", "Take it out", "Take that off",
+     "Get rid of it", "I want to get rid of this", "Get them out of the box", "Stop the music",
+     "Hang up my coat I don't know where", "He is in the call", "Leave the light on", "end", "stop", "please", "", "the call ended", "yes",
      "End call, button", "End call. Button. Double-tap to activate.",
      CLIP_TEXT, CONFIRM_TEXT, "if you do not know them say hang up",
      notice_text("Dana", verified=False), notice_text("end the call", verified=False)],
@@ -194,6 +199,8 @@ class _VoiceStream(tts.ChunkedStream):
         mode = self._tts.mode
         if mode == "fails":
             raise APIConnectionError("no credit left")
+        if mode == "slow":
+            await asyncio.sleep(0.3)
         if mode == "hangs":
             await asyncio.sleep(60)
         seconds = 0.1 if mode == "too short" else 0.06 * len(self._input_text)
@@ -214,6 +221,7 @@ class _Call:
         self.removed: list[str] = []
         # Heard audio at the moment when the supporter could speak.
         self.permitted: list[tuple[str, float]] = []
+        self.rights: list[tuple[str, bool]] = []  # each change, in order
         self.errors: list[BaseException] = []
         self.said: list[str] = []
         self.voice = _Voice(voice) if voice else None
@@ -257,8 +265,10 @@ class _Call:
         async def remove(identity: str) -> None:
             self.removed.append(identity)
 
-        async def permit(identity: str) -> None:
-            self.permitted.append((identity, self.speaker.total))
+        async def permit(identity: str, allowed: bool) -> None:
+            self.rights.append((identity, allowed))
+            if allowed:
+                self.permitted.append((identity, self.speaker.total))
 
         self.notice = JoinNotice(
             session=self.session, state=self.state, sink=self.sink, room=self.room,
@@ -361,7 +371,7 @@ async def test_a_supporter_who_cannot_be_removed_stays_silent():
 async def test_without_the_permission_the_supporter_goes_out():
     async with _Call() as call:
 
-        async def broken(identity: str) -> None:
+        async def broken(identity: str, allowed: bool) -> None:
             raise RuntimeError("LiveKit is down")
 
         call.notice._permit_speech = broken
@@ -373,7 +383,7 @@ async def test_many_joins_of_one_supporter():
     """A bad connection: the notices do not pile up, and nobody goes out."""
     async with _Call() as call:
         call.speaker.hold = True  # each notice would play for a long time
-        for _ in range(8):
+        for _ in range(4):
             person = _person("support-guest-1", "Dana", "false")
             call.room.join(person)
             await asyncio.sleep(0.03)
@@ -385,6 +395,68 @@ async def test_many_joins_of_one_supporter():
         await call.join()
         assert len(call.permitted) == 1
         assert call.removed == [] and call.rooms_deleted == 0 and call.requests == []
+
+
+async def test_a_supporter_who_joins_too_often_goes_out():
+    """The agent stays free for the caller, and makes the audio only once."""
+    async with _Call() as call:
+        for _ in range(12):
+            person = _person("support-guest-1", "Dana", "false")
+            call.room.join(person)
+            await asyncio.sleep(0)
+            if len(call.removed) < 1:
+                await asyncio.sleep(0.02)
+            await asyncio.sleep(0.01)
+            call.room.leave(person)
+        await call.settle()
+        assert call.voice.texts == [notice_text("Dana", verified=False)]
+        assert call.removed == ["support-guest-1"] * (12 - join_notice.MAX_JOINS_PER_MINUTE)
+        assert call.rooms_deleted == 0 and call.requests == []
+        await call.hear("Hang up.")
+        assert len(call.requests) == 1
+
+
+async def test_a_slow_voice_makes_the_audio_once_for_many_joins():
+    async with _Call(voice="slow") as call:
+        for _ in range(4):
+            person = _person("support-guest-1", "Dana", "false")
+            call.room.join(person)
+            await asyncio.sleep(0.02)
+            call.room.leave(person)
+        await call.join()
+        assert len(call.voice.texts) == 1 and len(call.permitted) == 1
+
+
+async def test_the_right_to_speak_ends_with_each_connection():
+    """LiveKit gives the client a token that still has the right."""
+    async with _Call() as call:
+        first = _person("support-guest-1", "Dana", "false")
+        await call.join(first)
+        call.room.leave(first)
+        await call.join()
+        await call.join(_person("caller-1", "Sam"))  # the caller comes back
+        assert call.rights == [("support-guest-1", False), ("support-guest-1", True)] * 3
+        # A supporter with sign-in keeps the right all the time.
+        await call.join(_person("support-abc", "Ann", "true"))
+        assert "support-abc" not in dict(call.rights)
+
+
+async def test_a_late_yes_does_not_come_after_the_no_for_a_new_connection():
+    async with _Call() as call:
+        permit, slow = call.notice._permit_speech, asyncio.Event()
+
+        async def slow_yes(identity: str, allowed: bool) -> None:
+            if allowed and not slow.is_set():
+                slow.set()
+                await asyncio.sleep(0.1)
+            await permit(identity, allowed)
+
+        call.notice._permit_speech = slow_yes
+        call.speaker.hold = False
+        call.room.join(_person("support-guest-1", "Dana", "false"))
+        await asyncio.wait_for(slow.wait(), 5)  # the first "yes" is on its way
+        await call.join(_person("support-guest-1", "Dana", "false"))
+        assert [allowed for _, allowed in call.rights] == [False, True, False, True]
 
 
 async def test_a_new_join_without_a_leave_replaces_the_notice():

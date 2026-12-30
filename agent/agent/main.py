@@ -320,12 +320,12 @@ async def _run_session(
         room=ctx.room,
         # Not the voice with the tone fallback: tones are not a notice.
         speech=None if settings.use_dummy_tts else models.make_tts(settings.tts_model, settings),
-        permit_speech=lambda identity: rooms.update_participant(
+        permit_speech=lambda identity, allowed: rooms.update_participant(
             api.UpdateParticipantRequest(
                 room=ctx.room.name,
                 identity=identity,
                 permission=api.ParticipantPermission(
-                    can_subscribe=True, can_publish=True, can_publish_data=True
+                    can_subscribe=True, can_publish=allowed, can_publish_data=allowed
                 ),
             )
         ),

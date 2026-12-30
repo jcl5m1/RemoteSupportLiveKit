@@ -223,7 +223,7 @@ def _test_skip_metered(request: Request) -> bool:
     return (
         settings.allow_test_endpoints
         and request.headers.get("X-Test-Skip-Metered") == "1"
-        and hmac.compare_digest(request.headers.get("X-Service-Key", ""), settings.service_api_key)
+        and is_service_key(request.headers.get("X-Service-Key"))
     )
 
 
@@ -557,6 +557,12 @@ async def reconnect_support(session_id: uuid.UUID, request: Request):
         assert session is not None
         if session.state != SessionState.ACTIVE or session.ended_at is not None:
             _error("call_ended", "The call has ended", status.HTTP_410_GONE)
+        # Only after the check of the token: nobody else can use up this limit.
+        if not await check_rate_limit(
+            key=f"support-reconnect:{session_id}", limit=10, window_seconds=60
+        ):
+            _error("rate_limit", "Too many new connections. Wait a minute and try again.",
+                   status.HTTP_429_TOO_MANY_REQUESTS)
         if await consent.session_version(db, session.id, consent.SUPPORT) is None:
             raise consent.required_error()
         result = await db.execute(

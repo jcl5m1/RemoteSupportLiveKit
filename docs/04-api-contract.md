@@ -181,7 +181,8 @@ allowlist checks still apply.
 
 Auth: `Authorization: Bearer <support_session_token>` from the join. A new LiveKit
 token for the same supporter, name and mark. Response is the `livekit` block.
-`401` for any other token, `410 call_ended` after the call.
+`401` for any other token, `410 call_ended` after the call, `429` after 10 requests in
+one minute.
 
 ### `POST /v1/sessions/{id}/token/refresh`
 

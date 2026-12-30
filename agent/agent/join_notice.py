@@ -12,8 +12,11 @@ soon as the person is in the room. This is fixed text, not LLM output:
   data before the notice is over: the backend gives a room token without that right,
   and the agent gives the right after the notice. Without a working speech service,
   the agent plays a recorded clip. If that also fails, the supporter goes out.
+* The right to speak ends with the connection. LiveKit gives the client a token that
+  still has it, so the agent takes it away at each new connection.
 * A supporter with a bad connection must not hurt the caller: there is one notice
   for each person, it stops when the person leaves, and it never closes the call.
+  Its audio is made once. A supporter who joins too often goes out.
 
 "Hang up" and "End the call" work at any time, in every mode and with the AI off.
 """
@@ -43,6 +46,9 @@ NOTICE_DELAY_SECONDS = 2.0
 SPEECH_TIMEOUT_SECONDS = 8.0
 CONFIRM_SECONDS = 12.0
 MAX_SPOKEN_NAME = 40
+# A new connection of one supporter in 60 s. More is no bad connection: it only
+# keeps the agent busy, so that it cannot listen to the caller.
+MAX_JOINS_PER_MINUTE = 5
 
 NOT_VERIFIED_LOG = "Not verified. A person without sign-in joined the call as your supporter."
 VERIFIED_LOG = "A supporter with sign-in joined the call."
@@ -72,15 +78,24 @@ _STRONG = (
     rf"(?:(?:end|stop|finish|close) {_CALL}|disconnect (?:me|the call)"
     rf"|(?:hang up|hangup)(?: (?:the call|the phone|on {_PERSON}))?)"
 )
+# Only people: "take it out" and "get rid of it" are about things.
+_HUMAN = r"(?:him|her|them|(?:this|that) (?:man|woman|person|guy|caller))"
 _UNCLEAR = (
     rf"(?:(?:cut|drop|leave|terminate|quit)(?: off)? {_CALL}|disconnect {_PERSON}"
-    rf"|(?:get|throw|kick|take) {_PERSON} (?:off|out of|out)(?: {_CALL})?)"
+    rf"|get {_HUMAN} (?:off|out of) {_CALL}|kick {_HUMAN} (?:off|out)|get rid of {_HUMAN})"
 )
 _ONLY_STRONG = re.compile(rf"{_STRONG}(?: {_STRONG})*")
 _ONLY_UNCLEAR = re.compile(rf"{_UNCLEAR}(?: {_UNCLEAR})*")
 # Without punctuation: "I don't know them hang up". The phrase must be at the end:
 # "I hang up my coat" is an ordinary sentence.
-_AT_THE_END = re.compile(rf"(.+?) (?:({_STRONG})|{_UNCLEAR})(?: {_STRONG}| {_UNCLEAR})*")
+_AT_THE_END = re.compile(
+    r"(.+?) (?:(?:please|can you|could you|will you|would you|just|so|then|now) )*"
+    rf"(?:({_STRONG})|{_UNCLEAR})(?: {_STRONG}| {_UNCLEAR})*"
+)
+# "Hang up I don't know them."
+_AT_THE_START = re.compile(
+    rf"(?:{_STRONG}|{_UNCLEAR}) ((?:please |because )?(?:i|we|who|never|this|he|she)\b.*)"
+)
 # "End call" is the name of the button, which a screen reader says aloud.
 # Speech-to-text often writes "in the call" or "and the call" for "end the call".
 # So the notice tells the caller to say "hang up".
@@ -100,12 +115,14 @@ _ENDS_NEGATED = re.compile(rf"\b{_NEGATION}$")
 _ONLY_NEGATED = re.compile(_NEGATION)
 # The word before the phrase gives it another meaning: "he had to hang up".
 _OTHER_MEANING = re.compile(
-    rf"\b(?:{_NEGATION}|to|is|if|when|will|would|did|does|do|should|must|may|might|always|say|said"
+    rf"\b(?:{_NEGATION}|to|if|when|will|would|did|does|do|should|must|may|might|always|say|said"
     r"|says|i|you|they|we|he|she|people|who|the|a|my)$"
 )
+# "The name is hang up", but also "I don't know who that is hang up".
+_MAYBE_OTHER_MEANING = re.compile(r"\b(?:is|are|that|which)$")
 # The caller does not know the person: then "hang up" at the end is clear.
 _STRANGER = re.compile(
-    rf"\b{_NEGATION} (?:really |even )?(?:know|trust|want|recogni[sz]e|like)\b|\bwho (?:is|are)\b"
+    rf"\b{_NEGATION} (?:really |even )?(?:know|trust|want|recogni[sz]e)\b|\bwho (?:is|are)\b"
     r"|\bnever heard\b|\bstranger\b|\bwrong person\b|\bnot (?:my|the)\b"
 )
 _YES_WORDS = frozenset(
@@ -119,7 +136,14 @@ def _words(text: str) -> str:
 
 
 def _core(words: str) -> str:
-    while (shorter := _TAIL.sub("", _LEAD.sub("", words))) != words:
+    """Without the polite words around it. Look for the phrase before each step:
+    "stop the call" starts with a lead word."""
+    while not (_ONLY_STRONG.fullmatch(words) or _ONLY_UNCLEAR.fullmatch(words)):
+        shorter = _TAIL.sub("", words)
+        if shorter == words:
+            shorter = _LEAD.sub("", words)
+        if shorter == words:
+            break
         words = shorter
     return words
 
@@ -131,11 +155,16 @@ def _clause_request(words: str) -> EndRequest:
         return EndRequest.YES
     if words in _WEAK or core in _WEAK or _ONLY_UNCLEAR.fullmatch(core):
         return EndRequest.ASK
+    match = _AT_THE_START.fullmatch(core)
+    if match is not None and _STRANGER.search(match[1]):
+        return EndRequest.ASK
     match = _AT_THE_END.fullmatch(core)
     if match is None or _OTHER_MEANING.search(match[1]):
         return EndRequest.NO
-    clear = match[2] is not None and _STRANGER.search(match[1])
-    return EndRequest.YES if clear else EndRequest.ASK
+    stranger = _STRANGER.search(match[1])
+    if _MAYBE_OTHER_MEANING.search(match[1]):
+        return EndRequest.ASK if stranger else EndRequest.NO
+    return EndRequest.YES if stranger and match[2] is not None else EndRequest.ASK
 
 
 def end_request(text: str) -> EndRequest:
@@ -237,7 +266,7 @@ class JoinNotice:
         sink,
         room: rtc.Room,
         speech: tts.TTS | None,
-        permit_speech: Callable[[str], Awaitable[object]],
+        permit_speech: Callable[[str, bool], Awaitable[object]],
         remove_supporter: Callable[[str], Awaitable[object]],
         delete_room: Callable[[], Awaitable[object]],
         on_error: Callable[[BaseException], None],
@@ -259,12 +288,18 @@ class JoinNotice:
         self._last_words = ("", 0.0)
         self._tasks: set[asyncio.Task] = set()
         self._notices: dict[str, asyncio.Task] = {}  # by identity
+        self._joins: dict[str, list[float]] = {}  # by identity
+        self._permissions: dict[str, asyncio.Lock] = {}  # by identity
+        self._audio: dict[str, asyncio.Task[tuple[str, list[rtc.AudioFrame]]]] = {}  # by name
 
     def attach(self) -> None:
         @self._room.on("participant_connected")
         def _on_connect(p: rtc.RemoteParticipant) -> None:
             if p.identity.startswith("support-"):
-                self._start_notice(p)
+                now = time.monotonic()
+                joins = [t for t in self._joins.get(p.identity, []) if now - t < 60]
+                self._joins[p.identity] = [*joins, now]
+                self._start_notice(p, too_often=len(joins) >= MAX_JOINS_PER_MINUTE)
             elif p.identity == self._state.caller_identity:
                 # The caller was away and could have missed it.
                 self._announce_present()
@@ -323,11 +358,11 @@ class JoinNotice:
             if p.identity.startswith("support-"):
                 self._start_notice(p)
 
-    def _start_notice(self, p: rtc.RemoteParticipant) -> None:
+    def _start_notice(self, p: rtc.RemoteParticipant, *, too_often: bool = False) -> None:
         """One notice for each person: a new join replaces the old one."""
         if (old := self._notices.get(p.identity)) is not None:
             old.cancel()
-        self._notices[p.identity] = self._spawn(self._announce(p))
+        self._notices[p.identity] = self._spawn(self._announce(p, too_often))
 
     def _caller_here(self) -> rtc.RemoteParticipant | None:
         return self._room.remote_participants.get(self._state.caller_identity)
@@ -349,20 +384,36 @@ class JoinNotice:
             logger.exception("join notice failed")
             self._on_error(exc)
 
-    async def _announce(self, p: rtc.RemoteParticipant) -> None:
+    async def _permit(self, identity: str, allowed: bool) -> None:
+        """One change at a time, also if the notice is cancelled: a late "yes" for
+        the old connection must not come after the "no" for the new one."""
+        lock = self._permissions.setdefault(identity, asyncio.Lock())
+
+        async def change() -> None:
+            async with lock:
+                await self._permit_speech(identity, allowed)
+
+        await asyncio.shield(asyncio.create_task(change()))
+
+    async def _announce(self, p: rtc.RemoteParticipant, too_often: bool) -> None:
         # Both values are in the token that the backend signed.
         verified = p.attributes.get("verified") == "true" and not p.identity.startswith(
             UNVERIFIED_SUPPORT_PREFIX
         )
+        if verified and too_often:
+            return
         if verified:
             await asyncio.sleep(self._delay)
             await self._say(notice_text(p.name or "", verified=True))
             self._log_notice(VERIFIED_LOG)
             return
         caller = self._caller_here()
-        if caller is None:
-            return  # nobody hears it; the notice starts when the caller is back
         try:
+            if too_often:
+                raise RuntimeError("the supporter joins too often")
+            await self._permit(p.identity, False)
+            if caller is None:
+                return  # nobody hears it; the notice starts when the caller is back
             _, audio = await asyncio.gather(
                 asyncio.sleep(self._delay), self._notice_audio(p.name or "")
             )
@@ -373,7 +424,7 @@ class JoinNotice:
             if self._caller_here() is not caller:
                 return  # the caller left during the notice; it starts again
             self._log_notice(NOT_VERIFIED_LOG)
-            await self._permit_speech(p.identity)
+            await self._permit(p.identity, True)
         except Exception as exc:
             if self._ending or not self._still_here(p):
                 return
@@ -387,6 +438,12 @@ class JoinNotice:
         logger.info("announced the supporter: %s", text)
 
     async def _notice_audio(self, name: str) -> tuple[str, list[rtc.AudioFrame]]:
+        """Made once for each name, also if the first notice is cancelled."""
+        if name not in self._audio:
+            self._audio[name] = asyncio.create_task(self._make_audio(name))
+        return await asyncio.shield(self._audio[name])
+
+    async def _make_audio(self, name: str) -> tuple[str, list[rtc.AudioFrame]]:
         if self._speech is not None:
             text = notice_text(name, verified=False)
             try:

@@ -34,7 +34,7 @@ from ..models import (
     SessionParticipant,
     SessionState,
 )
-from ..services import dispatch, egress, failures, transcripts
+from ..services import dispatch, egress, failures, room_people, transcripts
 from ..services.livekit_tokens import UNVERIFIED_SUPPORT_PREFIX, is_agent_identity
 
 router = APIRouter(prefix="/v1/webhooks", tags=["webhooks"])
@@ -179,6 +179,29 @@ async def _handle_room_started(request: Request, event) -> None:
             )
 
 
+async def _silence_without_agent(
+    lkapi: api.LiveKitAPI, room_name: str, identity: str
+) -> None:
+    """LiveKit gives a client a new token with its present permissions. So after the
+    notice, a supporter without sign-in can come back with the right to speak. The
+    agent takes it away at each join (agent/join_notice.py). Without an agent, do it
+    here; the next agent gives it back after its notice."""
+    try:
+        if room_people.has_agent(await room_people.identities(lkapi, room_name)):
+            return
+        await lkapi.room.update_participant(
+            api.UpdateParticipantRequest(
+                room=room_name,
+                identity=identity,
+                permission=api.ParticipantPermission(
+                    can_subscribe=True, can_publish=False, can_publish_data=False
+                ),
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 -- the person or the room can be gone
+        logger.warning("could not silence the supporter: %s", exc)
+
+
 async def _handle_participant_joined(request: Request, event) -> None:
     room_name = event.room.name
     identity = event.participant.identity
@@ -196,6 +219,8 @@ async def _handle_participant_joined(request: Request, event) -> None:
         role = _role_for_identity(session, identity)
         if role is None:
             return
+        if identity.startswith(UNVERIFIED_SUPPORT_PREFIX):
+            await _silence_without_agent(request.app.state.lkapi, room_name, identity)
 
         result = await db.execute(
             select(SessionParticipant).where(

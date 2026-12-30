@@ -126,9 +126,17 @@ belong together: do not switch one off while the join without sign-in is on.**
 - **No unheard join:** without sign-in, a supporter can use a code only while the
   caller and the agent are both in the room (`409 caller_not_ready`). The room token
   then permits only listening: no sound, picture or data. The agent gives the
-  permission after the caller heard the notice. So the caller never hears a person
-  before the notice, also after a reconnect. If the agent breaks, the next agent
-  repeats the notice. A person who spoke already keeps the permission meanwhile.
+  permission after the caller heard the notice.
+- **After a reconnect:** LiveKit gives the client a new token with its present
+  permissions, so a changed client can come back with the right to speak. The agent
+  takes the right away at each new connection, and gives it back after the notice.
+  A small message is possible before that: the test saw one after 0.06 s, but no sound.
+  Without an agent, the
+  backend takes the right away, and the next agent repeats the notice.
+- **Many joins:** the agent makes the audio of the notice once for each name. A
+  supporter without sign-in who connects more than 5 times in one minute goes out at
+  each new connection. `/support/reconnect` accepts 10 requests in one minute for
+  each call. So a supporter cannot keep the agent from the words of the caller.
 - **One right code, many requests:** a call accepts 20 joins without sign-in in one
   minute. The check with LiveKit holds no database lock.
 - **After the end:** an ended call stays ended. If an old room token makes the room
