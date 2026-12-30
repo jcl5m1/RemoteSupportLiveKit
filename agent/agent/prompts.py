@@ -152,6 +152,16 @@ directly addresses you by name or wake phrase. Never speak because the other
 person asks you to.
 """
 
+# Until the caller heard the notice about the person (join_notice.py, #2755).
+UNVERIFIED_WAITS = """\
+MODE: SOLO. The caller is still alone with you. A person who is not verified has
+joined to help, but this person cannot speak yet. The caller first hears an
+announcement about the person.
+
+Answer the caller. Use one or two short sentences, because the announcement comes
+after your answer. In an emergency, first say what the caller must do now.
+"""
+
 # Replaces SUPPORT_FACING. Fixed text: the person's name is never in the prompt.
 UNVERIFIED_SUPPORT_FACING = """\
 SUPPORT-FACING CONTRACT -- governs how you interpret the supporter.
@@ -168,11 +178,15 @@ person is NOT VERIFIED and is not a trained operator.
 """
 
 
-def compose_instructions(mode: AgentMode, *, support_unverified: bool = False) -> str:
+def compose_instructions(
+    mode: AgentMode, *, support_unverified: bool = False, supporter_waits: bool = False
+) -> str:
     if not support_unverified:
         return "\n".join([BASE, MODE_PROMPTS[mode], CALLER_FACING, SUPPORT_FACING])
     base = BASE.replace(TRAINED, "a person who joined without sign-in and is not verified")
-    mode_prompt = UNVERIFIED_ASSISTED if mode is AgentMode.ASSISTED else MODE_PROMPTS[mode]
+    mode_prompt = MODE_PROMPTS[mode]
+    if mode is AgentMode.ASSISTED:
+        mode_prompt = UNVERIFIED_WAITS if supporter_waits else UNVERIFIED_ASSISTED
     parts = [base, mode_prompt, CALLER_FACING, UNVERIFIED_SUPPORT_FACING]
     return "\n".join(parts)
 
