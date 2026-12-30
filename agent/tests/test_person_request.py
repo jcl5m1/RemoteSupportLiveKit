@@ -315,6 +315,13 @@ async def test_a_supporter_in_the_call_is_the_person(monkeypatch):
         assert call.requests == []
 
 
+async def test_a_caller_who_was_away_can_ask():
+    """The mode stays WRAP_UP after the caller lost the connection and came back."""
+    async with _Call(("alerted", 1), mode=AgentMode.WRAP_UP) as call:
+        assert not await call.says("Ask for a person.")
+        assert await call.heard(1) == [answer("alerted", 1)]
+
+
 async def test_normal_words_go_to_the_llm():
     async with _Call() as call:
         assert await call.says("There is a person in front of me.")

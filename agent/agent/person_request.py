@@ -159,7 +159,7 @@ class PersonRequest:
     def claims(self, text: str) -> bool:
         """These words are for this class: do not send them to the LLM. While a
         supporter is in the call, the caller speaks with that person."""
-        return self._state.mode is AgentMode.SOLO and wants_person(text)
+        return self._state.mode is not AgentMode.ASSISTED and wants_person(text)
 
     def on_turn(self, text: str) -> bool:
         if not self.claims(text):

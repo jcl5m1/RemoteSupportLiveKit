@@ -248,7 +248,7 @@ Listeners:
 
 ```python
 @ctx.room.on("room_metadata_changed")
-def _on_metadata(metadata: str):
+def _on_metadata(_old: str, metadata: str):  # LiveKit gives the old value first
     m = json.loads(metadata)
     if m.get("v", 0) <= state.metadata_version:
         return                      # stale, ignore (see 02 § metadata schema)
@@ -267,6 +267,10 @@ def _on_data(packet: rtc.DataPacket):
 Note the identity check on the data path. The fast path bypasses the backend's
 authorization, so the agent must re-authorize locally: only a `support-` identity
 can toggle the AI. Without this, a malicious caller client could mute the agent.
+The app sends `{"ai_enabled": false}`.
+
+The mode comes only from the heartbeat, not from the metadata: the agent sees who
+is in the room, and the metadata can be a moment older.
 
 ## Spoken feedback
 

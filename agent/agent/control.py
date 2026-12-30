@@ -34,23 +34,25 @@ class ControlPlane:
         self._state = state
         self._settings = settings
         self._heartbeat_task: asyncio.Task | None = None
+        self._heartbeat_version = state.metadata_version if state is not None else 0
 
     def attach(self, room: rtc.Room) -> None:
         """Register room-metadata and data-message listeners."""
 
         @room.on("room_metadata_changed")
-        def _on_metadata_changed(metadata: str):
+        def _on_metadata_changed(_old: str, metadata: str):
             try:
                 m = json.loads(metadata)
             except json.JSONDecodeError:
-                logger.warning("received non-JSON room metadata: %r", metadata)
+                logger.warning("received room metadata that is not JSON")
                 return
             v = m.get("v", 0)
             if v <= self._state.metadata_version:
                 return  # stale; drop (docs/02)
             self._state.metadata_version = v
             asyncio.create_task(self.apply(m.get("ai_enabled", self._state.ai_enabled)))
-            asyncio.create_task(self._reconcile_mode(m.get("agent_mode", self._state.mode.value)))
+            # Not the mode: this agent sees who is in the room, and the metadata can
+            # be a moment older. A forced mode comes with the heartbeat.
 
         @room.on("data_received")
         def _on_data_received(packet: rtc.DataPacket):
@@ -70,7 +72,8 @@ class ControlPlane:
             except (UnicodeDecodeError, json.JSONDecodeError):
                 logger.warning("received malformed control packet")
                 return
-            enabled = payload.get("enabled")
+            # The app sends "ai_enabled", the name in the room metadata.
+            enabled = payload.get("ai_enabled", payload.get("enabled"))
             if not isinstance(enabled, bool):
                 return
             asyncio.create_task(self.apply(enabled))
@@ -118,8 +121,11 @@ class ControlPlane:
         self._state.set_started(data.get("started_at"))
 
         remote_version = data.get("metadata_version", self._state.metadata_version)
-        if remote_version > self._state.metadata_version:
-            self._state.metadata_version = remote_version
+        # Its own version: the metadata of this version did not apply the mode.
+        if remote_version > self._heartbeat_version and (
+            remote_version >= self._state.metadata_version
+        ):
+            self._heartbeat_version = self._state.metadata_version = remote_version
             await self.apply(data.get("ai_enabled", self._state.ai_enabled))
             await self._reconcile_mode(data.get("agent_mode", self._state.mode.value))
 
