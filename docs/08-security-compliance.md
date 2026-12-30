@@ -232,7 +232,8 @@ sudo docker exec remote-support-caddy-1 sh -c 'cd /var/log/caddy && zcat -f acce
 
 `scripts/deploy-backend-gcp.sh` does not copy `infra/Caddyfile.prod` or
 `infra/docker-compose.prod.yml` to the VM. Copy a change by hand, then recreate
-only the `caddy` container.
+only the `caddy` container. The compose file on the VM is not equal to the one in the
+repository: change only the line, do not copy the file.
 
 ## Retention & deletion
 

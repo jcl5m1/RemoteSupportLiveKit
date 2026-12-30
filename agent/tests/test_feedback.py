@@ -269,6 +269,121 @@ async def test_cancel_saves_nothing(word) -> None:
     assert call.store.saved == []
 
 
+async def test_a_request_for_a_person_is_no_comment() -> None:
+    """It ends the dialog, and the turn goes to PersonRequest (#2742)."""
+    call = _Call()
+    await call.turn("Feedback")
+    assert await call.turn("The answers are slow.")
+    assert not await call.turn("I want to talk to a person, please.")
+    await call.until_idle()
+    assert [i["comment"] for i in call.store.added] == ["The answers are slow."]
+    assert call.said == [fb.ASK]  # the next words come from PersonRequest
+
+    call = _Call()
+    await call.turn("Feedback, too slow.")  # saved, "Anything else?"
+    assert not await call.turn("I need a human.")
+    await call.until_idle()
+    assert (len(call.store.saved), call.store.added) == (1, [])
+
+
+@pytest.mark.parametrize(
+    "danger",
+    [
+        "My chest hurts, I need a human.",
+        "There is a fire.",
+        "I smell gas in the kitchen.",
+        "Help, my husband fell and does not wake up.",
+        # The patterns of outage.py do not know these: the request is enough.
+        "I feel dizzy and my arm is numb, I need a human.",
+        "The outlet is hot and it smells strange, I need a person.",
+    ],
+)
+async def test_a_danger_leaves_the_dialog(danger) -> None:
+    for before in (["Feedback"], ["Feedback", "It is slow."], ["Feedback, too slow."]):
+        call = _Call()
+        for words in before:
+            await call.turn(words)
+        assert not call.flow.claims(danger)  # the AI can start at once
+        assert not await call.turn(danger)
+        said = list(call.said)
+        await call.until_idle()
+        assert call.said == said  # no prompt of the dialog over the advice
+        assert not await call.turn("What now?")
+
+    call = _Call()  # the answer to "Do you want to leave feedback?"
+    await call.turn("Feedback about the voice")
+    assert not await call.turn(danger)
+    await call.until_idle()
+    assert (call.store.saved, call.store.added) == ([], [])
+
+
+async def test_a_danger_in_the_first_turn() -> None:
+    call = _Call()
+    assert not await call.turn("Feedback, there is a fire.")
+    assert call.said == []
+
+
+async def test_a_comment_that_sounds_like_a_danger_is_saved() -> None:
+    call = _Call()
+    await call.turn("Feedback")
+    await call.turn("The app is good.")
+    assert not await call.turn("When I said there is a fire, the answer took too long.")
+    await call.until_idle()
+    (added,) = call.store.added
+    assert added["comment"].endswith("good. When I said there is a fire, the answer took too long.")
+
+
+@pytest.mark.parametrize(
+    "comment",
+    [
+        "The app is freezing all the time.",
+        "The picture freezes when I walk.",
+        "The answer about my pills was wrong.",
+        "My phone gets hot during the call.",
+        "I think the smoke alarm answer was too long.",
+        "It told me to call the emergency number, but I only asked about a candle.",
+        "The assistant did not answer when I had chest pain last week.",
+        "It should know what to do in an emergency.",
+        "It helped me with the socket, thank you.",
+    ],
+)
+async def test_a_normal_comment_stays_a_comment(comment) -> None:
+    call = _Call()
+    await call.turn("Feedback")
+    assert call.flow.claims(comment)
+    assert await call.turn(comment)
+    await call.until_idle()
+    assert call.store.saved[0]["comment"] == comment
+
+
+async def test_a_request_with_other_words_is_also_saved() -> None:
+    call = _Call()
+    await call.turn("Feedback")
+    await call.turn("It is slow.")
+    assert not await call.turn("I want to talk to a person, the answers are bad.")
+    await call.until_idle()
+    (added,) = call.store.added
+    assert added["comment"] == "It is slow. I want to talk to a person, the answers are bad."
+    assert added["status"] == "partial"
+
+
+async def test_words_about_a_person_without_a_request_stay_a_comment() -> None:
+    call = _Call()
+    await call.turn("Feedback")
+    assert await call.turn("Nobody answered when I asked for a person.")
+    assert await call.turn("I want to talk to a person when the camera is off.")  # not clear
+    assert await call.turn("The person at the store was nice.")
+    await call.until_idle()
+    assert len(call.store.saved) == 1
+
+
+async def test_with_a_supporter_a_request_stays_a_comment() -> None:
+    call = _Call(mode=AgentMode.ASSISTED)
+    await call.turn("Feedback")
+    assert await call.turn("I want to talk to a person.")
+    assert await call.turn("The voice is slow, I need a human.")
+
+
 async def test_no_comment_asks_again_once() -> None:
     call = _Call()
     await call.turn("Feedback")

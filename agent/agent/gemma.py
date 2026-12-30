@@ -36,7 +36,7 @@ from livekit.agents import DEFAULT_API_CONNECT_OPTIONS, APIConnectOptions, llm
 from . import hints, outage, plan
 from .fit import SMALL_TOKENS, fit
 from .hints import with_rule
-from .person_request import is_own_text
+from .person_request import HOW_TO_ASK, Wish, find_wish, is_own_text
 
 logger = logging.getLogger("support-agent.gemma")
 
@@ -86,24 +86,32 @@ _ASKS_PERSON = re.compile(
 
 
 class ReplyFilter:
-    """Filter for a streamed reply. Three kinds of sentences are left out:
+    """Filter for a streamed reply. These sentences are left out:
 
     - after a warning, a request to move the camera or the phone (``_MOVE``)
     - the routine sentence about a support person: it stays only with
       ``asked_person``, or one time after "I cannot see" with ``support_ok``
     - after the answer, "Do not eat it" if the caller does not want to
       (``wants_it`` is False)
+    - after the answer, how to ask for a person, if the caller asked for one in this
+      turn (``alerted``): the alert is out
 
     Text goes on as soon as it can not be such a sentence: the first sentence
     without a delay, later ones when they are complete.
     """
 
     def __init__(
-        self, *, support_ok: bool = True, asked_person: bool = False, wants_it: bool = True
+        self,
+        *,
+        support_ok: bool = True,
+        asked_person: bool = False,
+        wants_it: bool = True,
+        alerted: bool = False,
     ) -> None:
         self._support_ok = support_ok
         self._asked_person = asked_person
         self._wants_it = wants_it
+        self._alerted = alerted
         self._said = ""
         self._held = ""
         self._first_done = False
@@ -145,6 +153,8 @@ class ReplyFilter:
             )
             if not useful or "support person" in self._said:
                 return ""
+        if self._alerted and HOW_TO_ASK.fullmatch(sentence.strip(" \n\"'\u201c\u201d.!")):
+            return ""  # only if the sentence has nothing else: it can also say "call 911"
         if _KEEPS_PHONE.search(sentence):
             return ""  # they need the phone for the emergency call
         if not self._wants_it and _NEEDLESS.search(sentence):
@@ -172,6 +182,7 @@ def reply_filter(chat_ctx: llm.ChatContext) -> ReplyFilter:
         support_ok=not (said_before or picture),
         asked_person=bool(_ASKS_PERSON.search(question)),
         wants_it=bool(_WANTS_IT.search(question)),
+        alerted=find_wish(question)[0] is Wish.YES,
     )
 
 

@@ -213,8 +213,7 @@ async def test_the_webhook_starts_egress_only_in_the_other_modes(
 ) -> None:
     monkeypatch.setattr(settings, "recorder_mode", mode)
     session, lk = await _get_session(await _session()), _Lk()
-    request = type("R", (), {"app": type("A", (), {"state": type("S", (), {"lkapi": lk})})})
-    await webhooks._ensure_participant_egress(request, session, CALLER, "caller-1")
+    await webhooks._ensure_participant_egress(lk, session, CALLER, "caller-1")
     assert lk.egress.started == started
 
 

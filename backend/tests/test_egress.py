@@ -22,6 +22,8 @@ from app.services import egress
 from app.services.consent import CONSENT_TEXT_VERSION
 from app.services.livekit_tokens import room_name_for
 
+from .conftest import recordings_started
+
 # Real EgressInfo timestamps are Unix nanoseconds (seen from list_egress).
 STARTED_NS = 1793375717320593000
 ENDED_NS = 1793375728550359000
@@ -314,6 +316,9 @@ class _FakeEgress:
         self.composite_requests.append(request)
         return type("Info", (), {"egress_id": f"EG_comp_{uuid.uuid4().hex[:8]}"})()
 
+    async def list_egress(self, request: api.ListEgressRequest):
+        return api.ListEgressResponse()
+
     async def start_track_egress(self, request: api.TrackEgressRequest):
         self.track_requests.append(request)
         raise AssertionError("support sessions must not start Track Egress")
@@ -370,6 +375,7 @@ async def test_one_participant_egress_per_person_across_join_and_tracks(app) -> 
             await _handle_track_published(
                 request, _event("track_published", session_id, identity, track)
             )
+    await recordings_started()
 
     assert sorted(r.identity for r in fake.participant_requests) == ["caller-1", "support-1"]
     assert fake.track_requests == []
@@ -405,6 +411,7 @@ async def test_participant_egress_role_mapping(app) -> None:
     for identity in ("agent", "stranger", "caller-1", "support-1"):
         joined = _event("participant_joined", session_id, identity)
         await _handle_participant_joined(request, joined)
+        await recordings_started()
 
     assert [r.identity for r in fake.participant_requests] == ["caller-1", "support-1"]
     roles = {r.role for r in await _session_recordings(session_id)}
@@ -431,6 +438,7 @@ async def test_participant_egress_skipped_when_recording_disabled(app) -> None:
         request,
         _event("track_published", session_id, "caller-1", _track("TR_a", api.TrackType.AUDIO)),
     )
+    await recordings_started()
     assert fake.participant_requests == []
     assert await _session_recordings(session_id) == []
 
@@ -564,6 +572,7 @@ async def test_participant_joined_429_schedules_background_retry(app, monkeypatc
     request = type("Req", (), {"app": app})()
 
     await _handle_participant_joined(request, _event("participant_joined", session_id, "caller-1"))
+    await recordings_started()
     assert fake.participant_requests == []
     assert (session_id, ParticipantRole.CALLER) in webhooks._pending_participant_retries
     assert webhooks._background_tasks
@@ -593,11 +602,13 @@ async def test_one_retry_loop_per_person_while_429(app, monkeypatch) -> None:
 
     before = len(webhooks._background_tasks)
     await _handle_participant_joined(request, _event("participant_joined", session_id, "caller-1"))
+    await recordings_started()
     for sid in ("TR_a", "TR_v"):
         await _handle_track_published(
             request,
             _event("track_published", session_id, "caller-1", _track(sid, api.TrackType.AUDIO)),
         )
+        await recordings_started()
     assert fake.attempts == 3  # every webhook tried once
     assert len(webhooks._background_tasks) == before + 1  # but one retry loop
     gate.set()
@@ -694,6 +705,7 @@ async def test_track_published_counts_its_own_role_for_composite(app) -> None:
         request,
         _event("track_published", session_id, "support-1", _track("TR_s", api.TrackType.AUDIO)),
     )
+    await recordings_started()
 
     assert len(fake_egress.composite_requests) == 1
     async with egress_module.AsyncSessionLocal() as db:

@@ -25,6 +25,7 @@ from app.services import join_guard
 from app.services.consent import CONSENT_TEXT_VERSION
 from app.services.names import clean_name
 
+from .conftest import recordings_started
 from .test_sessions import _fake_support_verifier
 
 YES = {"accepted": True, "consent_text_version": CONSENT_TEXT_VERSION}
@@ -702,14 +703,16 @@ async def test_recording_of_a_silent_supporter_starts_with_the_first_track(
 
     started: list[str] = []
 
-    async def start(_request, _session, _role, identity):
+    async def start(_lkapi, _session, _role, identity):
         started.append(identity)
+        return True
 
     monkeypatch.setattr(webhooks, "_ensure_participant_egress", start)
     call = await _call(client)
     identity = (await _join(client, call["join_code"])).json()["livekit"]["identity"]
     await _webhook(app, "participant_joined", call, call["caller_livekit"]["identity"])
     await _webhook(app, "participant_joined", call, identity)
+    await recordings_started()
     assert started == [call["caller_livekit"]["identity"]]
 
 

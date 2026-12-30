@@ -91,6 +91,7 @@ After 2 stops, or 20 s after the join, the text plays to its end, so that a tele
 cannot keep the supporter out. The SDK drops a caller turn in that time. So after the
 complete text, `_answer_open_words` waits a short time for the last words of the caller and
 gives the open ones to the AI. The supporter can speak after this answer.
+If one text has an echo and one more "end the call", it is not sure who said it: the agent asks.
 `SessionState.supporter_waits` is true until then: no support person leads yet, so the AI
 answers without the wake phrase and with its own prompt (`UNVERIFIED_WAITS`). With the AI
 off, nothing stops the text, and no LLM request goes out.
@@ -341,6 +342,12 @@ The caller says "feedback" in a support session and leaves a comment (#2617,
   close of the session waits up to 15 s for the last transcript
   (`SupportAgent.on_exit`), because livekit-agents cancels it.
 - With the AI off, the agent turns its audio on only for the fixed prompts.
+- A request for a person and nothing else ("I want to talk to a person") is no comment:
+  the dialog keeps the comment of before and ends, and the alert goes out (#2742).
+- Words about a danger (the patterns of `outage.py`), and a clear request for a person
+  with other words around it, also end the dialog. The AI gets them, and a request sends
+  the alert. Some of them are normal comments ("When there was a fire, you were slow"), so
+  the feedback is saved with these words, as `partial`.
 - `StopResponse` keeps the turns of the dialog away from the LLM context.
   `FeedbackFlow.claims` keeps them out of the early LLM request too, and
   `replay.py` out of the context after a restart (#2684).

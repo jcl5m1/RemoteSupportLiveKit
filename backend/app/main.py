@@ -148,15 +148,20 @@ async def lifespan(app: FastAPI):
     watch_task = asyncio.create_task(recorder_service.watch(app.state.lkapi))
     agent_task = asyncio.create_task(agent_watch.watch(app.state.lkapi))
     guard_task = asyncio.create_task(agent_watch.guard(app.state.lkapi))
+    resume_task = asyncio.create_task(webhooks.resume_recordings(app.state.lkapi))
 
     yield
 
-    for task in (sweep_task, watch_task, agent_task, guard_task):
+    for task in (sweep_task, watch_task, agent_task, guard_task, resume_task):
         task.cancel()
         try:
             await task
         except asyncio.CancelledError:
             pass
+        except Exception:  # noqa: BLE001 -- the other tasks and the starts must still end
+            logger.exception("a background task failed")
+    # Docker kills the process 10 s after the stop signal.
+    await webhooks.finish_starts(8.0)
     await app.state.lkapi.aclose()
 
 

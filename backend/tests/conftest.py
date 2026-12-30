@@ -41,6 +41,15 @@ def support_user(app):
     app.dependency_overrides.pop(require_support_user, None)
 
 
+async def recordings_started() -> None:
+    """The webhooks start the recordings in the background: wait for these starts, but
+    not for the slow retries after the limit of LiveKit."""
+    from app.routers import webhooks
+
+    while tasks := [s.task for s in webhooks._starting.values()]:
+        await asyncio.wait(tasks)
+
+
 event_loop_policy = asyncio.DefaultEventLoopPolicy()
 
 
@@ -79,6 +88,13 @@ async def db() -> AsyncGenerator[AsyncSession, None]:
     async with _TestSessionLocal() as session:
         yield session
         await session.rollback()
+
+
+@pytest.fixture(autouse=True)
+def _no_wait_for_a_new_start(monkeypatch) -> None:
+    from app.routers import webhooks
+
+    monkeypatch.setattr(webhooks, "START_AGAIN_DELAYS", (0.0, 0.0))
 
 
 @pytest_asyncio.fixture(autouse=True)

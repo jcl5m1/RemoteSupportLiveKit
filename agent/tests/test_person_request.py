@@ -250,6 +250,49 @@ def test_the_texts_of_gemma_are_no_request():
     assert find_wish("to get a person say ask for a person")[0] is Wish.NO
     assert find_wish(f"{outage.UNAVAILABLE} Ask for a person.")[0] is Wish.YES  # the caller
     assert find_wish("I want to get a person")[0] is Wish.YES
+    # Speech recognition writes the echo with other punctuation or without "say" (#2742).
+    for echo in (
+        "To get a person, ask for a person.", "to get a person ask for a person",
+        "To get a person. Ask for a person.", "To get a person, say, ask for person.",
+        "To send an alert again, say, ask for a person.",
+        "To send an alert again. Say ask for a person.",
+        "Nobody has joined yet. To send an alert again, ask for a person.",
+        "The AI assistant is not available. To get a person, says ask for a person.",
+    ):
+        assert find_wish(echo)[0] is Wish.NO, echo
+    for request in (
+        "I want to get a person. Ask for a person.", "I'm trying to get a person, ask for a person",
+        "How to get a person? Ask for a person.", "Ask for a person.", "To get a person.  I need a human.",
+        "To send an alert again, ask for a person. Ask for a person.",
+    ):
+        assert find_wish(request)[0] is Wish.YES, request
+
+
+def test_no_instruction_after_the_request():
+    """Gemma says how to ask for a person, but the caller asked in this turn (#2742)."""
+    advice, how = "Unplug it now.", "To get a person, say: ask for a person."
+    for question, reply, spoken in (
+        ("There is a loose wire, I need a human.", f"{advice} {how}", advice),
+        ("There is a loose wire, I need a human.", f"{advice} {how} Do not touch it.",
+         f"{advice} Do not touch it."),
+        ("There is a loose wire.", f"{advice} {how}", f"{advice} {how}"),
+        # The sentence has something else: it stays, all of it.
+        *(("There is a loose wire, I need a human.", reply, reply) for reply in (
+            f"{advice} Call the emergency number now, and to get a person, say: ask for a person.",
+            f"{advice} {how[:-1]}, or call 911 if it gets worse.",
+            "Leave now. Do not go back in; to get a person, say: ask for a person.",
+            "Stay calm. If you cannot breathe, call 911 - to get a person, say: ask for a person!",
+            "I see. Leave the house, to get a person, say: ask for a person",
+        )),
+        ("How do I get help?", how, how),
+        ("There is a loose wire, I need a human.", how, how),  # never an empty reply
+    ):
+        for size in (1, 7, 500):
+            ctx = agents.llm.ChatContext.empty()
+            ctx.add_message(role="user", content=question)
+            words = gemma.reply_filter(ctx)
+            out = "".join(words.feed(reply[i : i + size]) for i in range(0, len(reply), size))
+            assert " ".join((out + words.flush()).split()) == spoken, (question, size)
 
 
 def test_gemma_can_still_offer_a_person_who_looks():

@@ -2022,3 +2022,74 @@ async def test_a_join_and_a_leave_at_the_same_moment(quick, notice_first):
         await call.settle()
         await asyncio.sleep(0.05)
         assert call.state.mode is AgentMode.SOLO and not call.state.supporter_waits
+
+
+@pytest.mark.parametrize("ai_enabled", [True, False])
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"{ECHO_2} End the call!", f"{ECHO_1} End the call!", f"End the call! {ECHO_1}",
+        f"{ECHO_1} Please end the call now!", f"{ECHO_1} Hang up and end the call!",
+        f"{ECHO_1} I do not know them, hang up!", f"{ECHO_2} I do not know them. Hang up!",
+        "a person without sign in joined the call end the call",
+        # What speech-to-text wrote in local calls with an echo (#2712).
+        *(
+            "Not verified. A person without sign-in joined the call as your supporter. The name "
+            f"they typed is Dana Fox. {end}"
+            for end in (
+                (
+                    "End the call. This name is not verified. If you do not know them, say, Hang up "
+                    "and I will end the call."
+                ),
+                (
+                    "This name is not- End the call. If you do not know them, say, Hang up, and I "
+                    "will end the call."
+                ),
+                (
+                    "This name is not verified. End the call. If you don't know them, say, Hang up "
+                    "and I will end the call."
+                ),
+                (
+                    "This name is not verified. If you do not know them, say here. End the call, and "
+                    "I will end the call."
+                ),
+            )
+        ),
+    ],
+)
+async def test_an_echo_with_one_more_end_request_gets_the_question(quick, monkeypatch, text, ai_enabled):
+    """The words are in the notice too: ask, and never end the call directly."""
+    async with _Call(ai_enabled=ai_enabled) as call:
+        await _start(call)
+        _final(call, text)
+        await asyncio.sleep(0.02)
+        assert call.requests == [] and call.notice.question_open()
+        if ai_enabled:
+            await _playing(call, CONFIRM_TEXT)
+        call.speaker.release()
+        call.speaker.hold = False
+        await asyncio.sleep(0.1)
+        _final(call, "Yes.")
+        await call.settle()
+        assert len(call.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"{ECHO_1} {ECHO_2}", ECHO_2, "If you do not know them, say hang up and end the call.",
+        "This name is not verified. If you do not know them, say hang up and I well end the call.",
+        "This name is not verified. If you do not know them, hang up", f"{ECHO_1} Don't end the call!",
+        "This name is not verified. If you don't know them, say, Hang up and I will end the call.",
+        "This name is not- If you don\u2019t know them, say, Hang up, and I will end the call.",
+        "This name is not verified. Do not end the call. If you don't know them, say hang up",
+    ],
+)
+async def test_an_echo_alone_gets_no_question(quick, text):
+    async with _Call() as call:
+        await _start(call)
+        _final(call, text)
+        assert not call.notice.question_open() and call.requests == []
+        call.speaker.release()
+        call.speaker.hold = False
+        await call.settle()
