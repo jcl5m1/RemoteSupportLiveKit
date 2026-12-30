@@ -569,6 +569,20 @@ def _without_notice(text: str, name: str = "") -> str:
     return ". ".join(parts)
 
 
+# "Say hang up, and I will end the call", also with a wrong word.
+_NOTICE_END_WORDS = re.compile(
+    r"\bsay hang up(?: and (?:i )?(?:\w+ )?end the call)?\b|\bi \w+ end the call\b"
+    r"|\byou (?:do not|don't) know them hang up\b"
+)
+
+
+def _end_words_in_echo(text: str) -> bool:
+    """An echo of the notice, and one more "end the call". It is not sure who said it, so
+    this is only a reason to ask."""
+    words = _NOTICE_END_WORDS.sub(" ", _words(text))
+    return _DIRECT.search(words) is not None and not _HAS_NEGATED_END.search(words)
+
+
 # --- the notice ---------------------------------------------------------
 
 
@@ -810,7 +824,10 @@ class JoinNotice:
             self._notice_speech is not None or now - self._notice_ended_at < NOTICE_ECHO_SECONDS
         )
         if notice_echo and not (rest := _without_notice(text, self._notice_name)):
-            self._claim_echo(now)
+            if self._ending or self._questions >= MAX_QUESTIONS or not _end_words_in_echo(text):
+                self._claim_echo(now)
+            else:
+                self._ask_caller(now)
             return
         if notice_echo:
             text = more = rest
@@ -888,14 +905,17 @@ class JoinNotice:
             self._end_is_sure = not confirming or clear is EndRequest.YES
             self._spawn_answer(self._end_call())
         elif request is EndRequest.ASK:
-            self._claimed_until = now + 5
-            self._questions += 1
-            self._confirm_until = now + CONFIRM_SECONDS
-            self._asking = question = object()
-            self._stop_notice()
-            self._spawn_answer(self._ask(question))
+            self._ask_caller(now)
         else:
             self._say_goes_on(now)
+
+    def _ask_caller(self, now: float) -> None:
+        self._claimed_until = now + 5
+        self._questions += 1
+        self._confirm_until = now + CONFIRM_SECONDS
+        self._asking = question = object()
+        self._stop_notice()
+        self._spawn_answer(self._ask(question))
 
     def _claim_echo(self, now: float) -> None:
         """Not a turn, but the caller's own words in the same turn count more."""

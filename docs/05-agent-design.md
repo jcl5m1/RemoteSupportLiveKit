@@ -91,6 +91,7 @@ After 2 stops, or 20 s after the join, the text plays to its end, so that a tele
 cannot keep the supporter out. The SDK drops a caller turn in that time. So after the
 complete text, `_answer_open_words` waits a short time for the last words of the caller and
 gives the open ones to the AI. The supporter can speak after this answer.
+If one text has an echo and one more "end the call", it is not sure who said it: the agent asks.
 `SessionState.supporter_waits` is true until then: no support person leads yet, so the AI
 answers without the wake phrase and with its own prompt (`UNVERIFIED_WAITS`). With the AI
 off, nothing stops the text, and no LLM request goes out.
