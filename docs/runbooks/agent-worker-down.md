@@ -97,6 +97,13 @@ than the image. Its log then says "the database is newer than this image". **So 
 migration must only add things that older code does not need.** Do a migration that
 removes or renames something in two releases.
 
+**Never delete the file of a released migration**, also not in a revert. If the database
+has a revision that the image does not know, no migration runs, also no later one. The
+backend then compares its models with the database. If something is missing or different,
+it stops with "it does not fit the models" and the names. Put the file back and deploy
+again. The compare does not see a migration that changes only data, a check constraint,
+a default or the values of an enum.
+
 An image from before this check stops at each start with "Can't locate revision". Then
 undo the migration first, with the newer image, which knows it. `$OLD` is the last
 revision of the older image. The tables that the migration added are lost.
@@ -105,7 +112,7 @@ revision of the older image. The tables that the migration added are lost.
 C="sudo docker compose -f docker-compose.prod.yml"
 $C stop backend
 $C run --rm --no-deps -T backend alembic downgrade $OLD
-sudo docker tag $R/backend:rollback $R/backend:latest   # or backend:before-gemma
+sudo docker tag $R/backend:rollback $R/backend:latest
 $C up -d --no-deps --force-recreate backend
 ```
 
