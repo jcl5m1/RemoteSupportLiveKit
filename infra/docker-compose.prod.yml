@@ -78,6 +78,11 @@ services:
       - ./assetlinks.json:/srv/assetlinks.json:ro
       - caddy_data:/data
       - caddy_config:/config
+      # Access log; stays when the container is replaced (#2643).
+      - access_logs:/var/log/caddy
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
     depends_on:
       - backend
     restart: unless-stopped
@@ -86,4 +91,5 @@ volumes:
   pgdata:
   caddy_data:
   caddy_config:
+  access_logs:
   agent_voice:

@@ -1,4 +1,41 @@
+# Log entries must not hold a secret (#2643). Tokens, signatures and call codes
+# occur in the query, and a call or join code also occurs in the path. The
+# headers can hold them too (Referer, Location), so no header is logged.
+(redact) {
+	format filter {
+		wrap json
+		fields {
+			request>uri multi_regexp {
+				regexp "[?].*$" "?REDACTED"
+				regexp "/(calls?|j)/[^/?]+" "/$1/REDACTED"
+			}
+			request>headers delete
+			resp_headers delete
+		}
+	}
+}
+
+{
+	# Errors and certificate events: the container log.
+	log default {
+		output stderr
+		import redact
+	}
+}
+
 remotesupport.lgitech.net {
+	# Access log on the volume access_logs: a new file each day or at 20 MiB,
+	# 30 days, at most 31 old files.
+	log {
+		output file /var/log/caddy/access.log {
+			roll_size 20MiB
+			roll_interval 24h
+			roll_keep 31
+			roll_keep_for 720h
+		}
+		import redact
+	}
+
 	# Android App Links verification file
 	handle /.well-known/assetlinks.json {
 		root /srv

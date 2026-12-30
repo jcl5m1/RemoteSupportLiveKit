@@ -133,6 +133,25 @@ before launch.
 | Secrets | Secret Manager (or equivalent); never in the repo, never in client bundles |
 | Logs | `session_id` is fine to log; **never log transcript text, tokens, or join codes** |
 
+### Access logs
+
+| Log | Place | Retention |
+|---|---|---|
+| Who opened recordings, photos or transcripts | Table `media_access` in Postgres | No automatic deletion |
+| Each HTTP request: time, IP address, method, path, status | Volume `access_logs` of the Caddy container | 30 days, at most 31 files of 20 MiB before compression |
+
+The two logs stay when a container is replaced. The request log holds no query,
+no headers, and no call code or join code (`infra/Caddyfile.prod`). To read it on
+the VM:
+
+```bash
+sudo docker exec remote-support-caddy-1 sh -c 'cd /var/log/caddy && zcat -f access*'
+```
+
+`scripts/deploy-backend-gcp.sh` does not copy `infra/Caddyfile.prod` or
+`infra/docker-compose.prod.yml` to the VM. Copy a change by hand, then recreate
+only the `caddy` container.
+
 ## Retention & deletion
 
 - **Automatic:** a GCS lifecycle rule deletes objects under `sessions/` after
