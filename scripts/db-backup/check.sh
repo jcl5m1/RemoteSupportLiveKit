@@ -2,7 +2,7 @@
 # Alarm when the newest production database backup is too old (#2633).
 # Runs on gx10 from a systemd user timer (install.sh check). The alarm is a
 # worklog message (`wl send`); it repeats at most once per day.
-#   MAX_AGE_HOURS (26), ALARM_TO (ci-remotesupportlivekit@gx10-645d), ALARM_CMD (wl send)
+#   MAX_AGE_HOURS (26), ALARM_TO (ci-remotesupportlivekit@gx10-645d), ALARM_CMD (wl send --as rs-db-backup@gx10-645d)
 set -uo pipefail
 HOST=${DEPLOY_USER:-johnny_lgitech_net}@${DEPLOY_HOST:-35.253.224.64}
 KEY=${DEPLOY_KEY:-$HOME/.ssh/google_compute_engine}
@@ -31,7 +31,7 @@ if [ -z "$problem" ]; then
 fi
 echo "ALARM: $problem" >&2
 if [ -n "$(find "$STATE" -mmin -1440 2>/dev/null)" ]; then exit 1; fi
-if ${ALARM_CMD:-wl send} "${ALARM_TO:-ci-remotesupportlivekit@gx10-645d}" \
+if ${ALARM_CMD:-wl send --as rs-db-backup@gx10-645d} "${ALARM_TO:-ci-remotesupportlivekit@gx10-645d}" \
   "Alarm: production database backup (#2633). ${problem}Runbook: docs/runbooks/database-backup.md"; then
   mkdir -p "$(dirname "$STATE")"; touch "$STATE"
 fi
