@@ -100,8 +100,8 @@ def show(folder, clip):
     check("question 3: no request to go nearer", not re.search(r"\b(closer|nearer)\b", replies[3], re.IGNORECASE))
     check("no promise that a person is being connected", not re.search(r"connect(ing)? you|transferr?ing you|on the way", everything, re.IGNORECASE))
     check("Gemma answered all the time", "not available" not in everything and "lost the connection" not in everything)
-    providers = re.findall(r'"llm": \{"provider": "([^"]*)"', json.dumps(result.get("model_usage")))
-    check("only the local model was used", providers and all(p.startswith("127.0.0.1:") for p in providers), providers)
+    # sim_call.py also reads the settings of the running agent and refuses others.
+    check("only local models were used", str(result["models"]["llm"]).startswith("local:"), result["models"]["llm"])
     if args.log:
         bad = [m for m in re.findall(r"session failure: (\w+ \{[^}]*\})", args.log.read_text()) if "slow_answer" not in m]
         check("no error in the agent log", not bad, bad[:3] if bad else "")

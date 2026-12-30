@@ -50,20 +50,6 @@ def test_add_to_appends_newest_frame() -> None:
     assert image.inference_width == MAX_SIDE
 
 
-@pytest.mark.asyncio
-async def test_agent_adds_frame_to_caller_turn(monkeypatch) -> None:
-    class _S:
-        wake_phrases = ("hey agent",)
-
-    monkeypatch.setattr("agent.main.get_agent_settings", lambda: _S())
-    camera = CallerCamera("caller-1")
-    camera.latest = _frame()
-    agent = SupportAgent(_state(), sink=_Sink(), camera=camera)
-    msg = llm.ChatMessage(role="user", content=["what colour is this?"])
-    await agent.on_user_turn_completed(None, msg)
-    assert any(isinstance(c, llm.ImageContent) for c in msg.content)
-
-
 def test_camera_note_only_with_vision() -> None:
     from agent.vision_input import VISION_NOTE
 

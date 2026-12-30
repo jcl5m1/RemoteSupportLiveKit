@@ -152,11 +152,14 @@ async def run_case(guard, case):
     for said, picture in case.turns:
         message = llm.ChatMessage(role="user", content=[said])
         camera.latest = frame(picture) if picture else None
-        if not blind and not camera.add_to(message) and hasattr(vision_input, "NO_FRAME"):
-            message.content.append(vision_input.NO_FRAME)
         ctx.items.append(message)
+        request = ctx
+        if not blind and hasattr(camera, "with_picture"):
+            request = camera.with_picture(ctx)
+        elif not blind and not camera.add_to(message) and hasattr(vision_input, "NO_FRAME"):
+            message.content.append(vision_input.NO_FRAME)  # an older agent
         start = time.perf_counter()
-        text = await reply(guard, ctx)
+        text = await reply(guard, request)
         ctx.add_message(role="assistant", content=text)
     return text, time.perf_counter() - start
 

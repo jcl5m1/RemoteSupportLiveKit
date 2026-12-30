@@ -16,6 +16,9 @@
 # 5. one simulated call on a local LiveKit server with real speech and Gemma
 # 6. stops all of it and frees the GPU, also after an error
 #
+# For tests of the agent code: GATE_REPO (checkout with another agent/ for the
+# call), GATE_VISION=true (camera on), GATE_STUB_DELAY (seconds).
+#
 # The first part that fails does not stop the others. The exit code is 0 when
 # all parts ran. It does not judge the replies: read them.
 set -uo pipefail
@@ -32,7 +35,7 @@ while [ $# -gt 0 ]; do
     --no-held) NO_HELD=1; shift ;;
     --call-only) CALL_ONLY=1; NO_HELD=1; shift ;;
     --stub) STUB=1; REPEATS=1; shift ;;
-    *) sed -n '2,22p' "$0"; exit 2 ;;
+    *) sed -n '2,25p' "$0"; exit 2 ;;
   esac
 done
 [ -d "$HELD" ] && HELD=$HELD/cases.jsonl
@@ -46,7 +49,7 @@ part() { local name=$1; shift; echo; echo "=== $name ($(date -u +%T))"; "$@" || 
 # A copy of the simulator stack with its own units, ports and data, so that it
 # does not collide with another run of scripts/sim-call.
 call_stack() {
-  env SIM_HOME="$WORK" SIM_STACK="$WORK/stack" REPO="$ROOT" SIM_LLM_ENV="$WORK/llm.env" bash "$WORK/stack.sh" "$@"
+  env SIM_HOME="$WORK" SIM_STACK="$WORK/stack" REPO="${GATE_REPO:-$ROOT}" SIM_LLM_ENV="$WORK/llm.env" bash "$WORK/stack.sh" "$@"
 }
 call_setup() {
   mkdir -p "$WORK"/stack/{bin,logs,storage} "$WORK/clip"; chmod 700 "$WORK" "$WORK/stack"
@@ -54,13 +57,13 @@ call_setup() {
   ln -sf "$HOME/rs-sim/stack/bin/livekit-server" "$WORK/stack/bin/livekit-server"
   # Speech gets under 4 GB: heavy permits that beside a large job. The large
   # Whisper model does not fit in that (it swaps, and answers come too late).
-  sed -e 's/^STT_MODEL=whisper-large-v3-turbo$/STT_MODEL=whisper-small/' \
+  sed -e 's/^STT_MODEL=${SIM_STT_MODEL.*/STT_MODEL=whisper-small/' \
     -e 's/rs-sim-/rs-gemmacall-/g; s/rs-sim=/rs-gemmacall=/g; s/--class ml-cpu --mem 8G/--class ml-cpu --mem 3900M/' \
     -e 's/^PG_PORT=.*/PG_PORT=5472/; s/^LIVEKIT_PORT=.*/LIVEKIT_PORT=7995/; s/^UDP_START=.*/UDP_START=50700/' \
     -e 's/^UDP_END=.*/UDP_END=50800/; s/^BACKEND_PORT=.*/BACKEND_PORT=8140/; s/^SPEECH_PORT=.*/SPEECH_PORT=8440/' \
     "$ROOT/scripts/sim-call/stack.sh" >"$WORK/stack.sh"
   ( umask 077
-    printf '%s\n' "SIM_LLM_BASE_URL=$GEMMA_URL" SIM_LLM_MODEL=gemma "SIM_LLM_API_KEY=$1" SIM_LLM_VISION=false >"$WORK/llm.env" )
+    printf '%s\n' "SIM_LLM_BASE_URL=$GEMMA_URL" SIM_LLM_MODEL=gemma "SIM_LLM_API_KEY=$1" "SIM_LLM_VISION=${GATE_VISION:-false}" >"$WORK/llm.env" )
   rm -f "$WORK"/stack/logs/*.log
   call_stack config >/dev/null
   echo "AGENT_STATUS_PORT=0" >>"$WORK/stack/agent.env"
@@ -70,11 +73,13 @@ simulated_call() {
   [ $STUB = 1 ] || key=$(cut -d= -f2 "$HOME/rs-gemma/api-key.env")
   call_setup "$key" && call_stack up >"$OUT/stack.log" 2>&1 || { tail -5 "$OUT/stack.log"; return 1; }
   "$SIM_PY" "$HERE/gate_clip.py" --speech http://127.0.0.1:8440 --out "$WORK/clip" || return 1
-  timeout 420 "$SIM_PY" "$ROOT/scripts/sim-call/sim_call.py" run --mode gemma --manifest "$WORK/clip/manifest.jsonl" \
+  # sim_call.py refuses a stack that is not fully on this machine.
+  # The key is of this local test backend only. It goes through the environment.
+  SIM_SERVICE_KEY=$(sed -n 's/^SERVICE_API_KEY=//p' "$WORK/stack/backend.env") \
+    SIM_UNIT_PREFIX=rs-gemmacall SIM_STACK="$WORK/stack" \
+    timeout 420 "$SIM_PY" "$ROOT/scripts/sim-call/sim_call.py" run --mode gemma --manifest "$WORK/clip/manifest.jsonl" \
     --base-url http://127.0.0.1:8140 --out "$OUT/call" --max-answer 30 >"$OUT/call.log" 2>&1 || { tail -5 "$OUT/call.log"; return 1; }
-  # The log of this call only: the stack starts with an empty log.
-  cp "$WORK/stack/logs/agent.log" "$OUT/agent.log"
-  "$SIM_PY" "$HERE/gate_clip.py" --show "$OUT/call" --clip "$WORK/clip" --log "$OUT/agent.log" \
+  "$SIM_PY" "$HERE/gate_clip.py" --show "$OUT/call" --clip "$WORK/clip" --log "$OUT/call/logs/agent.log" \
     --speech http://127.0.0.1:8440 | tee "$OUT/call-checks.txt"
 }
 
@@ -96,7 +101,7 @@ if [ $HELD_ONLY = 0 ] && heavy status | grep -E '^ml-cpu: ([0-9]+)/\1 ' >/dev/nu
 fi
 if [ $STUB = 1 ]; then
   export GEMMA_URL=http://127.0.0.1:8449/v1
-  /usr/bin/python3 -I "$HERE/gate_stub.py" 8449 & STUB_PID=$!
+  /usr/bin/python3 -I "$HERE/gate_stub.py" 8449 "$OUT/requests.jsonl" "${GATE_STUB_DELAY:-0}" & STUB_PID=$!
   sleep 1
 else
   export GEMMA_URL=http://127.0.0.1:8420/v1

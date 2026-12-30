@@ -38,7 +38,7 @@ from .prompts import compose_instructions, is_direct_address
 from .state import AgentMode, SessionState
 from .support_transcriber import SupportTranscriber
 from .transcript_sink import TranscriptSink
-from .vision_input import NO_CAMERA_NOTE, NO_FRAME, VISION_NOTE, CallerCamera
+from .vision_input import NO_CAMERA_NOTE, VISION_NOTE, CallerCamera
 from .voice_upload import VoiceUploader
 
 logger = logging.getLogger("support-agent")
@@ -79,6 +79,38 @@ class SupportAgent(Agent):
         if self.feedback is not None:
             await self.feedback.before_close()
 
+    def _may_answer(self, text: str) -> bool:
+        if not self._state.ai_enabled:
+            return False
+        return self._state.mode is not AgentMode.ASSISTED or is_direct_address(
+            text, wake_phrases=get_agent_settings().wake_phrases
+        )
+
+    async def llm_node(self, chat_ctx, tools, model_settings):
+        """The gate and the picture, at the time of the LLM request.
+
+        The SDK can start the request before ``on_user_turn_completed`` (early
+        answer generation, #2668). Without the gate here, the words of a caller
+        go to the LLM also when the AI is off or a support person leads, and a
+        picture that is added in the hook comes too late.
+        """
+        last = next(
+            (
+                i
+                for i in reversed(chat_ctx.items)
+                if isinstance(i, llm.ChatMessage) and i.role in ("user", "assistant")
+            ),
+            None,
+        )
+        # Without a caller turn that waits (the greeting), there is nothing to check.
+        if last is not None and last.role == "user":
+            if not self._may_answer(last.text_content or ""):
+                return
+            if self._camera is not None:
+                chat_ctx = self._camera.with_picture(chat_ctx)
+        async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
+            yield chunk
+
     async def on_user_turn_completed(self, turn_ctx, new_message) -> None:
         """The direct-address gate (FR-3.5, docs/05 § direct address).
 
@@ -98,16 +130,8 @@ class SupportAgent(Agent):
         if self.feedback is not None and self.feedback.on_turn(new_message):
             raise agents.StopResponse()
 
-        text = new_message.text_content or ""
-        if not self._state.ai_enabled:
+        if not self._may_answer(new_message.text_content or ""):
             raise agents.StopResponse()
-        if self._state.mode is AgentMode.ASSISTED and not is_direct_address(
-            text, wake_phrases=get_agent_settings().wake_phrases
-        ):
-            raise agents.StopResponse()
-        if self._camera is not None and not self._camera.add_to(new_message):
-            logger.info("vision on, but no caller camera frame for this turn")
-            new_message.content.append(NO_FRAME)
         if self._watch is not None:
             self._watch.expect_answer()
 

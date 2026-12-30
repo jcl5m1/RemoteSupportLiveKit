@@ -16,7 +16,9 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-PG_CONTAINER = "rs-sim-pg"
+# A second stack with other unit names sets SIM_UNIT_PREFIX (scripts/gemma/gate.sh).
+UNIT_PREFIX = os.environ.get("SIM_UNIT_PREFIX", "rs-sim")
+PG_CONTAINER = f"{UNIT_PREFIX}-pg"
 LLM_CONTAINER = "rs-sim-gemma"
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 MODEL_KEYS = ("STT_MODEL", "SUPPORT_STT_MODEL", "LLM_MODEL", "TTS_MODEL")
@@ -89,7 +91,7 @@ def livekit_problems(text: str, where: str) -> list[str]:
 def _running_env(service: str) -> dict[str, str] | None:
     """The environment of a running unit: it can be older than the config file."""
     pid = subprocess.run(
-        ["systemctl", "--user", "show", "-P", "MainPID", f"rs-sim-{service}"],
+        ["systemctl", "--user", "show", "-P", "MainPID", f"{UNIT_PREFIX}-{service}"],
         capture_output=True, text=True, check=False).stdout.strip()
     if not pid or pid == "0":
         return None
@@ -121,7 +123,7 @@ def check_local_stack(stack: Path, *, agent: bool, running_env=_running_env) -> 
         bad += _cwd_env_file(service)
         env = running_env(service)
         if env is None:
-            bad.append(f"rs-sim-{service} does not run (stack.sh up)")
+            bad.append(f"{UNIT_PREFIX}-{service} does not run (stack.sh up)")
         else:
             bad += problems(env, f"running {service}")
     if bad:

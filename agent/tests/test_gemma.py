@@ -296,9 +296,6 @@ async def test_camera_notes_of_the_agent() -> None:
     assert NO_CAMERA_NOTE in SupportAgent(state, sink=Sink()).instructions
     agent = SupportAgent(state, sink=Sink(), camera=CallerCamera("c"))
     assert VISION_NOTE in agent.instructions and NO_CAMERA_NOTE not in agent.instructions
-    message = llm.ChatMessage(role="user", content=["What do you see?"])
-    await agent.on_user_turn_completed(llm.ChatContext.empty(), message)
-    assert message.content[-1] == NO_FRAME
 
 
 def _filter(text: str) -> str:
