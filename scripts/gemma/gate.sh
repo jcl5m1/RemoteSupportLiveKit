@@ -52,13 +52,16 @@ call_setup() {
   mkdir -p "$WORK"/stack/{bin,logs,storage} "$WORK/clip"; chmod 700 "$WORK" "$WORK/stack"
   ln -sfn "$HOME/rs-sim/stack/envs" "$WORK/stack/envs"
   ln -sf "$HOME/rs-sim/stack/bin/livekit-server" "$WORK/stack/bin/livekit-server"
-  # Speech gets under 4 GB: heavy permits that beside a large job.
-  sed -e 's/rs-sim-/rs-gemmacall-/g; s/rs-sim=/rs-gemmacall=/g; s/--class ml-cpu --mem 8G/--class ml-cpu --mem 3900M/' \
+  # Speech gets under 4 GB: heavy permits that beside a large job. The large
+  # Whisper model does not fit in that (it swaps, and answers come too late).
+  sed -e 's/^STT_MODEL=whisper-large-v3-turbo$/STT_MODEL=whisper-small/' \
+    -e 's/rs-sim-/rs-gemmacall-/g; s/rs-sim=/rs-gemmacall=/g; s/--class ml-cpu --mem 8G/--class ml-cpu --mem 3900M/' \
     -e 's/^PG_PORT=.*/PG_PORT=5472/; s/^LIVEKIT_PORT=.*/LIVEKIT_PORT=7995/; s/^UDP_START=.*/UDP_START=50700/' \
     -e 's/^UDP_END=.*/UDP_END=50800/; s/^BACKEND_PORT=.*/BACKEND_PORT=8140/; s/^SPEECH_PORT=.*/SPEECH_PORT=8440/' \
     "$ROOT/scripts/sim-call/stack.sh" >"$WORK/stack.sh"
   ( umask 077
     printf '%s\n' "SIM_LLM_BASE_URL=$GEMMA_URL" SIM_LLM_MODEL=gemma "SIM_LLM_API_KEY=$1" SIM_LLM_VISION=false >"$WORK/llm.env" )
+  rm -f "$WORK"/stack/logs/*.log
   call_stack config >/dev/null
   echo "AGENT_STATUS_PORT=0" >>"$WORK/stack/agent.env"
 }
@@ -69,7 +72,10 @@ simulated_call() {
   "$SIM_PY" "$HERE/gate_clip.py" --speech http://127.0.0.1:8440 --out "$WORK/clip" || return 1
   timeout 420 "$SIM_PY" "$ROOT/scripts/sim-call/sim_call.py" run --mode gemma --manifest "$WORK/clip/manifest.jsonl" \
     --base-url http://127.0.0.1:8140 --out "$OUT/call" --max-answer 30 >"$OUT/call.log" 2>&1 || { tail -5 "$OUT/call.log"; return 1; }
-  "$SIM_PY" "$HERE/gate_clip.py" --show "$OUT/call"
+  # The log of this call only: the stack starts with an empty log.
+  cp "$WORK/stack/logs/agent.log" "$OUT/agent.log"
+  "$SIM_PY" "$HERE/gate_clip.py" --show "$OUT/call" --clip "$WORK/clip" --log "$OUT/agent.log" \
+    --speech http://127.0.0.1:8440 | tee "$OUT/call-checks.txt"
 }
 
 # shellcheck disable=SC2317,SC2329  # called by the trap
@@ -85,6 +91,9 @@ finish() {
   echo "all parts ran"
 }
 
+if [ $HELD_ONLY = 0 ] && heavy status | grep -E '^ml-cpu: ([0-9]+)/\1 ' >/dev/null; then
+  echo "both ml-cpu slots are in use; the simulated call needs one. Not started." >&2; exit 1
+fi
 if [ $STUB = 1 ]; then
   export GEMMA_URL=http://127.0.0.1:8449/v1
   /usr/bin/python3 -I "$HERE/gate_stub.py" 8449 & STUB_PID=$!
