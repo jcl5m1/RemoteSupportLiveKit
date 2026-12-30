@@ -45,8 +45,17 @@ sentence with two messages:
 | The request and other words | The alert goes out at once, without a word. The LLM answers the caller. Then comes the fixed text, when nobody speaks. After 60 s without such a moment, it does not come |
 | Possibly a request: "support for my phone" | The LLM answers. Then: "Do you want me to alert a support person?" |
 
-"Cut the call and get me a person" is a request for a person. Only a clear "Hang up"
-wins over it. While the question "Do you want to end the call?" is open, the agent does
+Two turns count as one: "My chest hurts." and then "I need a human", before an answer
+came. The LLM then answers too, and its answer comes first.
+
+While Gemma does not answer, the fixed advice of `agent/agent/outage.py` comes first, then
+the text about the alert. Without a request, the outage message says: "To get a person,
+say: ask for a person." It does not say that a person can help: nobody has an alert yet.
+
+"Hang up and get me a person" is a request for a person: the alert goes out, and the call
+goes on. Only words that say nothing else end the call (#2751). While a supporter without
+a sign-in is there, the end of the call is more important than the request. A request for
+a person also closes the question "Do you want to end the call?". While the question is open, the agent does
 not ask about the alert: a "yes" must have one meaning.
 
 There is no list of emergency words, because such a list always has gaps. The texts are
@@ -112,6 +121,15 @@ The merge to main changes `mobile/`, so GitHub builds the app at once, as a prer
 This is before the backend deploy. Phones do not get it by themselves, but do the deploy
 soon after the merge.
 
+Give the live images fixed names, because the next deploy moves `:rollback`. On the VM:
+
+```bash
+R=us-central1-docker.pkg.dev/hermes-458420/remote-support
+cat deployed-backend.txt deployed-agent.txt   # expected: a8543cb and 59504b2
+sudo docker tag $R/backend:latest $R/backend:before-2666
+sudo docker tag $R/agent:latest $R/agent:before-2666
+```
+
 **1. The key for web push**, one time, on the VM, before the deploy. It goes into
 `backend.env`, and nobody sees it. If a key is there already, the command changes nothing.
 
@@ -168,24 +186,40 @@ me" with the page closed.
 
 | Goal | How |
 |---|---|
-| Undo only this change | Revert its commit on main, but **keep the file** `backend/alembic/versions/20261230_0011_support_requests.py`. Deploy the agent, then the backend, with the deploy script |
-| The agent before Gemma | **Only `scripts/gemma/golive.sh rollback`.** The image `agent:rollback` finds no AI. It uses an outside LLM: the project owner must approve it |
-| Only the backend | The commands of the [runbook](runbooks/agent-worker-down.md) |
+| Undo this release at once, keep Gemma | The commands below: agent, then backend |
+| Undo it in the code | Revert its merge on main (`git revert -m 1`), but **keep the file** `backend/alembic/versions/20261230_0011_support_requests.py`. Deploy the agent, then the backend, with the deploy script. This also removes the changes of #2748 |
+| The AI before Gemma (Kimi) | **Only `scripts/gemma/golive.sh rollback --keep-backend`**, on gx10. It is an outside LLM: the project owner must approve it |
+
+On the VM, with no active call:
+
+```bash
+R=us-central1-docker.pkg.dev/hermes-458420/remote-support
+for c in agent backend; do
+  sudo docker tag $R/$c:before-2666 $R/$c:latest
+  sudo docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate $c
+  sleep 30; sudo docker compose -f docker-compose.prod.yml ps $c
+done
+```
+
+Then run `scripts/gemma/golive.sh answer` on gx10. The agent `59504b2` has Gemma and the
+heartbeat of #2716. The backend `a8543cb` starts with the newer database, with no downgrade.
+To undo only the agent, do only `agent`: it works with the new backend.
 
 - **Keep the migration file.** The database stays at `0011`. Without the file, the backend
   does not know this revision and runs no migration, also no later one. The start then
   stops if the database does not fit the models. To remove the tables, make a new
   migration.
-- **An older backend and the database.** The image `backend:before-gemma` is from commit
-  `a8543cb` since 2026-12-30 and has the check of step 0: it starts with the newer
-  database, with no downgrade. `backend:rollback` has the check too, if the backend before
-  the deploy was `a8543cb` or newer. An image from before it, for example
-  `backend:1aadc56`, stops at each start: do the downgrade in the runbook first, with
+- **Which images start with the newer database:** `backend:before-2666` and
+  `backend:before-gemma` (both `a8543cb`). `backend:rollback` is the same image directly
+  after this release; each later deploy moves it. `backend:1aadc56` does not start: do the
+  downgrade in the [runbook](runbooks/agent-worker-down.md) first, with
   `OLD=20261230_0010_join_guard`. It removes the duty and the browsers of the supporters.
-- After this release, the backend is newer than `backend:before-gemma`. So
-  `golive.sh rollback` stops, and shows how to roll back the backend first. The one command
-  that keeps the backend of this release is `golive.sh rollback --keep-backend`. The saved
-  agent works with it, because it already sends the heartbeat of #2716.
+- **`agent:rollback`** is `59504b2` directly after this release, and is valid then.
+  `agent:before-gemma` is not valid with the settings of Gemma: only `golive.sh rollback`
+  uses it.
+- **Why `--keep-backend`:** after this release, the backend is newer than
+  `backend:before-gemma`, so `golive.sh rollback` alone stops. The saved agent (`ffe4429`)
+  works with the new backend, because it sends the heartbeat of #2716.
 - With a new agent and an old backend, the caller hears "I do not know if the alert went
   out". The app shows the same. To take the app back, run
   `gh workflow run android-build.yml -f commit=<old commit> -f release=true`.
