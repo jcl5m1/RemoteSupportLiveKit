@@ -24,7 +24,7 @@ from ..deps import (
     require_support_user,
 )
 from ..models import ConsentEvent, DataPurge, Recording, Session, SessionParticipant, SessionState
-from ..services import dispatch, storage
+from ..services import agent_voice, dispatch, storage
 from ..services.livekit_tokens import (
     ParticipantRole,
     build_token,
@@ -486,6 +486,8 @@ async def get_session(
             ai_enabled=session.ai_enabled,
             agent_mode=session.agent_mode,
             recording_enabled=session.recording_enabled,
+            recording_allowed=session.recording_enabled
+            and await agent_voice.caller_agreed(db, session.id),
             metadata_version=session.metadata_version,
             participants=[
                 schemas.ParticipantInfo(
@@ -557,7 +559,8 @@ async def purge_session_data(
     gcs_client = request.app.state.gcs_client
 
     async with AsyncSessionLocal() as db:
-        session = await db.get(Session, session_id)
+        # The lock makes a late agent voice upload wait, and then refuses it.
+        session = await db.get(Session, session_id, with_for_update=True)
         if session is None:
             _error("not_found", "Session not found", status.HTTP_404_NOT_FOUND)
         assert session is not None

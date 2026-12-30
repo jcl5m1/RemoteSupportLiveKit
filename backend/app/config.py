@@ -64,6 +64,16 @@ class Settings(BaseSettings):
     # The log stops at this number of failures for one session.
     failure_max_per_session: int = 100
 
+    # --- Recording files (docs/06) ---------------------------------------
+    # The file with both people and the agent. False: no composite; the person
+    # files and the agent voice file (#2632) stay. Only switch it off after a
+    # production call proved the agent voice file.
+    room_composite_enabled: bool = True
+    # Largest agent voice file. Two hours are about 43 MB.
+    agent_voice_max_bytes: int = 64 * 1024 * 1024
+    # The agent sends its voice after the call. Later than this, it is missing.
+    agent_voice_grace_seconds: int = 900
+
     # --- Consent & retention -------------------------------------------
     consent_text_version: str = "v1.0"
     allow_unrecorded_fallback: bool = False

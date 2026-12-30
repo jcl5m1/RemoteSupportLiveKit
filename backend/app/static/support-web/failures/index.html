@@ -75,9 +75,11 @@
            the same "Play" control. Fill it from the detail response in
            failures.js showDetail(). -->
       <h2>Recording</h2>
-      <div class="filters"><label>File <select id="recordingSelect"></select></label></div>
+      <div class="filters"><label>File <select id="recordingSelect"></select></label>
+        <label id="aiVoiceLabel" hidden><input type="checkbox" id="aiVoiceOn" checked> Play the AI voice too</label></div>
       <p id="noRecording" class="muted" hidden>This session has no file to play.</p>
       <video id="player" controls preload="metadata"></video>
+      <audio id="aiVoice" preload="auto"></audio>
       <h2>Transcript</h2>
       <div id="transcript"></div>
     </section>

@@ -47,6 +47,10 @@ services:
       - agent.env
     environment:
       BACKEND_URL: http://backend:8000
+      AGENT_VOICE_DIR: /data/agent-voice
+    volumes:
+      # The agent's voice of live calls, until the upload (#2632).
+      - agent_voice:/data/agent-voice
     depends_on:
       - backend
     restart: unless-stopped
@@ -82,3 +86,4 @@ volumes:
   pgdata:
   caddy_data:
   caddy_config:
+  agent_voice:

@@ -14,7 +14,7 @@ Every failure is one ``session_failures`` row. Rules:
 |---|---|---|
 | recording_refused | backend | LiveKit refused to start an egress, also after the retries |
 | recording_failed | backend | an egress started and then failed or was aborted |
-| recording_missing | backend | the session ended and an expected egress has no row |
+| recording_missing | backend | the session ended and an expected recording has no row |
 | dropped_connection | backend | a person left without a hang-up |
 | unclean_end | backend | the sweeper closed the session, or the caller never joined |
 | agent_missing | backend | the session ended and the agent never joined |
@@ -270,7 +270,7 @@ async def check_finished_session(session_id: uuid.UUID) -> None:
                 max(caller.joined_at, support.joined_at),
                 min(caller.left_at or ended, support.left_at or ended),
             )
-            if together >= minimum:
+            if together >= minimum and settings.room_composite_enabled:
                 expected.append((RecordingKind.ROOM_COMPOSITE, None))
         for kind, role in expected:
             # A refused start already says why the file is missing.

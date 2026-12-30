@@ -61,6 +61,9 @@ class RecordingKind(str, enum.Enum):
     ROOM_COMPOSITE = "room_composite"
     # One Participant Egress per human: camera + mic in one MP4.
     PARTICIPANT = "participant"
+    # The agent's own voice, saved by the agent worker (#2632). No egress: its
+    # ``egress_id`` is ``agent-voice:<recording id>``.
+    AGENT_VOICE = "agent_voice"
 
 
 class RecordingState(str, enum.Enum):

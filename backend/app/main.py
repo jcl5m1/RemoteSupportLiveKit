@@ -26,7 +26,17 @@ from .db import engine
 from .degraded_clients import DegradedGCSClient, DegradedLiveKitAPI
 from .deps import require_service_key
 from .local_storage import LocalStorageClient
-from .routers import agent, calls, failures, recordings, sessions, transcripts, webhooks
+from .routers import (
+    agent,
+    agent_voice,
+    calls,
+    failures,
+    recordings,
+    sessions,
+    transcripts,
+    webhooks,
+)
+from .services import agent_voice as agent_voice_service
 from .services import egress, idle_sweeper
 
 logger = logging.getLogger("remote-support-backend")
@@ -73,6 +83,7 @@ async def _sweep_idle_sessions(app: FastAPI, interval_seconds: int) -> None:
             await egress.reconcile_recordings(app.state.lkapi)
         except Exception:  # noqa: BLE001
             logger.exception("recording reconcile failed")
+        await agent_voice_service.check_missing()
 
 
 @asynccontextmanager
@@ -170,6 +181,7 @@ def create_app() -> FastAPI:
     app.include_router(sessions.router)
     app.include_router(local_storage.router)
     app.include_router(agent.router)
+    app.include_router(agent_voice.router)
     app.include_router(transcripts.router)
     app.include_router(recordings.router)
     app.include_router(failures.router)

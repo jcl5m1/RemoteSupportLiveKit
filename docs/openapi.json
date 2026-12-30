@@ -473,6 +473,97 @@
         }
       }
     },
+    "/v1/sessions/{session_id}/agent-voice/{recording_id}": {
+      "put": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Upload Agent Voice",
+        "description": "The body is one MP4 (AAC) file. Auth: service. Idempotent.\n\n409, 410, 413 and 422 are final. The worker tries again after all others.",
+        "operationId": "upload_agent_voice_v1_sessions__session_id__agent_voice__recording_id__put",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "recording_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "title": "Recording Id"
+            }
+          },
+          {
+            "name": "started_at",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "title": "Started At"
+            }
+          },
+          {
+            "name": "duration_ms",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 86400000,
+              "minimum": 1,
+              "title": "Duration Ms"
+            }
+          },
+          {
+            "name": "x-service-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Service-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentVoiceResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/sessions/{session_id}/utterances": {
       "post": {
         "tags": [
@@ -1862,7 +1953,8 @@
             "enum": [
               "agent_error",
               "agent_no_answer",
-              "agent_slow_answer"
+              "agent_slow_answer",
+              "recording_failed"
             ],
             "title": "Type"
           },
@@ -1981,6 +2073,24 @@
           "applied_at"
         ],
         "title": "AgentToggleResponse"
+      },
+      "AgentVoiceResponse": {
+        "properties": {
+          "recording_id": {
+            "type": "string",
+            "title": "Recording Id"
+          },
+          "created": {
+            "type": "boolean",
+            "title": "Created"
+          }
+        },
+        "type": "object",
+        "required": [
+          "recording_id",
+          "created"
+        ],
+        "title": "AgentVoiceResponse"
       },
       "CallEventBatch": {
         "properties": {
@@ -3183,7 +3293,8 @@
           "track_video",
           "track_audio",
           "room_composite",
-          "participant"
+          "participant",
+          "agent_voice"
         ],
         "title": "RecordingKind"
       },
@@ -3272,6 +3383,11 @@
           "recording_enabled": {
             "type": "boolean",
             "title": "Recording Enabled"
+          },
+          "recording_allowed": {
+            "type": "boolean",
+            "title": "Recording Allowed",
+            "default": false
           },
           "metadata_version": {
             "type": "integer",

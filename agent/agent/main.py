@@ -29,7 +29,7 @@ import sys
 from livekit import agents, rtc
 from livekit.agents import Agent, AgentSession, llm, room_io
 
-from . import models
+from . import models, voice_tap
 from .config import get_agent_settings
 from .control import ControlPlane
 from .failures import AnswerWatch, FailureReporter, wire_failure_sources
@@ -38,6 +38,7 @@ from .state import AgentMode, SessionState
 from .support_transcriber import SupportTranscriber
 from .transcript_sink import TranscriptSink
 from .vision_input import VISION_NOTE, CallerCamera
+from .voice_upload import VoiceUploader
 
 logger = logging.getLogger("support-agent")
 
@@ -181,7 +182,14 @@ async def _run_session(
             text_output=False,        # still crashes if true before connected
             close_on_disconnect=False,  # survive a mobile reconnect blip
         ),
+        # We save the agent's voice ourselves (voice_tap.py). A dashboard switch
+        # must not send calls to LiveKit Cloud observability.
+        record=False,
     )
+    # Before the first word. The tap writes only with the caller's stored consent.
+    voice = voice_tap.attach(session, state, settings, reporter)
+    if voice is not None:
+        ctx.add_shutdown_callback(voice.aclose)
     logger.info("session started for %s, mode=%s", state.session_id, state.mode.value)
 
     # Wire transcript capture and control plane BEFORE prompting the agent to
@@ -318,6 +326,8 @@ def _run_worker() -> None:
         os.environ.setdefault("LIVEKIT_URL", settings.livekit_url)
         os.environ.setdefault("LIVEKIT_API_KEY", settings.livekit_api_key)
         os.environ.setdefault("LIVEKIT_API_SECRET", settings.livekit_api_secret)
+        if settings.agent_voice_dir and "start" in sys.argv:
+            VoiceUploader(settings).start()
         agents.cli.run_app(server)
 
 

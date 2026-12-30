@@ -23,7 +23,8 @@ CREATE TYPE recording_kind AS ENUM (
   'track_video',     -- legacy: one Track Egress per track (before #2318)
   'track_audio',     -- legacy
   'room_composite',
-  'participant'      -- one Participant Egress per person (#2318)
+  'participant',     -- one Participant Egress per person (#2318)
+  'agent_voice'      -- the agent's own voice, saved by the worker (#2632)
 );
 
 CREATE TYPE recording_state AS ENUM (
@@ -90,8 +91,9 @@ CREATE UNIQUE INDEX ux_participants_session_role
 
 ### `recordings`
 
-One row per egress. Three rows in the happy path: one `participant` row per
-human (caller, support) and one `room_composite` row. A rejoin adds a
+One row per egress, plus one `agent_voice` row (no egress, `egress_id` =
+`agent-voice:<recording id>`). In the happy path: one `participant` row per
+human (caller, support), one `room_composite` row and one `agent_voice` row. A rejoin adds a
 `participant` row. Sessions recorded before #2318 have four `track_*` rows
 plus the composite instead.
 

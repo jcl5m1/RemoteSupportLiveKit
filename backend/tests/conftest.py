@@ -144,11 +144,13 @@ def app():
     # Point all DB-using modules at the test session factory.
     import app.db as db_module
     import app.routers.agent as agent_module
+    import app.routers.agent_voice as agent_voice_router_module
     import app.routers.failures as failures_router_module
     import app.routers.recordings as recordings_module
     import app.routers.sessions as sessions_module
     import app.routers.transcripts as transcripts_module
     import app.routers.webhooks as webhooks_module
+    import app.services.agent_voice as agent_voice_module
     import app.services.call_events as call_events_module
     import app.services.egress as egress_module
     import app.services.failures as failures_module
@@ -160,6 +162,8 @@ def app():
         db_module,
         sessions_module,
         agent_module,
+        agent_voice_module,
+        agent_voice_router_module,
         transcripts_module,
         recordings_module,
         webhooks_module,

@@ -196,6 +196,8 @@ class SessionDetail(BaseModel):
     ai_enabled: bool
     agent_mode: AgentMode
     recording_enabled: bool
+    # Recording is on and the caller's consent is stored.
+    recording_allowed: bool = False
     metadata_version: int
     participants: list[ParticipantInfo]
     recordings: list[RecordingInfo]
@@ -286,7 +288,7 @@ class FailureDetail(BaseModel):
 
 class AgentFailureIn(BaseModel):
     client_failure_id: str = Field(pattern=FAILURE_CODE_PATTERN)
-    type: Literal["agent_error", "agent_no_answer", "agent_slow_answer"]
+    type: Literal["agent_error", "agent_no_answer", "agent_slow_answer", "recording_failed"]
     occurred_at: datetime
     detail: FailureDetail = Field(default_factory=FailureDetail)
 
@@ -337,6 +339,11 @@ class FailureRecording(BaseModel):
     duration_ms: int | None = None
     mime_type: str | None = None
     download_url: str | None = None
+
+
+class AgentVoiceResponse(BaseModel):
+    recording_id: str
+    created: bool
 
 
 class FailureUtterance(BaseModel):

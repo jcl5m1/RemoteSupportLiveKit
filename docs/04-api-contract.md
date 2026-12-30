@@ -269,6 +269,8 @@ Auth: support user (or caller session if `ALLOW_CALLER_DOWNLOAD=true`).
   session has one per human (`role` = `caller` or `support`); a rejoin adds
   another. Sessions since #2318 (2026-12-27).
 - `room_composite` — the whole room in one MP4, `role` = `null`.
+- `agent_voice` — what the agent said (M4A, audio only), `role` = `agent`. It
+  arrives after the call. A worker restart in the call gives more than one.
 - `track_audio`, `track_video` — legacy, one file per track. Only sessions
   recorded before #2318 have them. Clients must accept unknown kinds.
 
@@ -294,6 +296,15 @@ Auth: service key (agent worker). Body: `{"failures": [{"client_failure_id",
 or `agent_slow_answer`. `detail` accepts only `code`, `component`, `kind`,
 `role`, `elapsed_ms` and `limit_ms`; other fields and free text give `422`.
 Idempotent on `client_failure_id`. Response: `{"accepted": n}` (new rows).
+
+### `PUT /v1/sessions/{id}/agent-voice/{recording_id}`
+
+Auth: service key (agent worker), and only without the public proxy: a request
+with `X-Forwarded-For` gets `404`. Query: `started_at`, `duration_ms`. Body: one
+MP4 (AAC) file, at most `AGENT_VOICE_MAX_BYTES`. Idempotent for `recording_id`
+(a ULID). Final answers: `409` recording not allowed (no consent, or recording
+off), `410` session purged or unknown, `413` too large, `422` not a valid file.
+The worker tries again after all others. See [06](06-recording-transcripts.md).
 
 ### `GET /v1/admin/failures`
 

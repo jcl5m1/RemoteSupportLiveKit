@@ -25,6 +25,7 @@ const SESSION_TYPES = {
 const RECORDING_KINDS = {
   room_composite: 'Whole call',
   participant: 'One person',
+  agent_voice: 'AI voice',
   track_video: 'Video only',
   track_audio: 'Audio only',
 };
@@ -105,9 +106,50 @@ function play(recordingId, offsetMs) {
     player.dataset.recording = String(recordingId);
     player.src = rec.download_url;
   }
+  syncVoice();
   const seek = () => { player.currentTime = start; };
   if (player.readyState >= 1) seek();
   else player.addEventListener('loadedmetadata', seek, { once: true });
+}
+
+/**
+ * A person's file does not have the AI voice, so its file plays beside it.
+ * Both have a start time. The whole-call file has the AI voice already.
+ */
+function syncVoice() {
+  const player = $('player');
+  const voice = $('aiVoice');
+  const rec = detail?.recordings.find((r) => String(r.id) === player.dataset.recording);
+  $('aiVoiceLabel').hidden = !(rec && rec.kind === 'participant' && voices(rec).length);
+  if ($('aiVoiceLabel').hidden || !$('aiVoiceOn').checked) {
+    voice.pause();
+    return;
+  }
+  const now = Date.parse(rec.started_at) + player.currentTime * 1000;
+  // More than one file if the worker restarted in the call: the last one that started.
+  const files = voices(rec);
+  const file = files.filter((v) => Date.parse(v.started_at) <= now).pop() || files[0];
+  if (voice.dataset.recording !== String(file.id)) {
+    voice.dataset.recording = String(file.id);
+    voice.src = file.download_url;
+  }
+  const at = (now - Date.parse(file.started_at)) / 1000;
+  if (player.paused || player.seeking || player.readyState < 3
+      || at < 0 || at >= file.duration_ms / 1000) {
+    voice.pause();
+    return;
+  }
+  voice.playbackRate = player.playbackRate;
+  voice.volume = player.volume;
+  voice.muted = player.muted;
+  if (Math.abs(voice.currentTime - at) > 0.2) voice.currentTime = at;
+  if (voice.paused) voice.play().catch(() => {});
+}
+
+function voices(rec) {
+  return detail.recordings
+    .filter((v) => v.kind === 'agent_voice' && v.download_url && v.started_at && rec.started_at)
+    .sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at));
 }
 
 function markTranscript(offsetMs) {
@@ -198,6 +240,7 @@ async function showDetail(sessionId) {
 function route() {
   const id = location.hash.slice(1);
   $('player').pause();
+  $('aiVoice').pause();
   if (id) return guarded(() => showDetail(id));
   $('detailView').hidden = true;
   $('listView').hidden = false;
@@ -214,6 +257,9 @@ async function start() {
   $('more').onclick = () => guarded(() => loadList(true));
   $('back').onclick = () => { location.hash = ''; };
   $('recordingSelect').onchange = (e) => play(Number(e.target.value), 0);
+  for (const name of ['play', 'pause', 'playing', 'waiting', 'seeking', 'seeked', 'timeupdate',
+    'ended', 'ratechange', 'volumechange']) $('player').addEventListener(name, syncVoice);
+  $('aiVoiceOn').onchange = syncVoice;
   $('player').onerror = () => {
     if ($('player').getAttribute('src')) {
       $('message').textContent = 'The file did not load. The link ends after 15 minutes: open the session again. Old files are deleted.';

@@ -275,6 +275,9 @@ async def _handle_track_published(request: Request, event) -> None:
         # idempotent fallback (missed join webhook, failed start, rejoin).
         await _ensure_participant_egress(request, session, role, identity)
 
+        if not settings.room_composite_enabled:
+            return
+
         # Start room composite once both humans have a recording row (started
         # on join) or this event supplies the second role.
         composite_result = await db.execute(
