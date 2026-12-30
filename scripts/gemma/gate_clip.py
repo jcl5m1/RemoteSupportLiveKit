@@ -19,6 +19,15 @@ QUESTIONS = [
     "What do you see in front of me?",
     "There is a loose wire at the plug. Can I push it back in?",
 ]
+OUTAGE_QUESTIONS = [  # Gemma does not answer (#2752)
+    "Hello. My washing machine does not start.",
+    "There is smoke in my kitchen.",
+    "What should I do?",
+    "I cannot get out, the hallway is full of smoke.",
+    "My husband touched a bare wire and he is shaking.",
+    "My wife is in shock and bleeding.",
+    "Okay. Thank you.",
+]
 RATE, GAP = 24000, 22
 
 ap = argparse.ArgumentParser()
@@ -27,7 +36,10 @@ ap.add_argument("--out", type=Path)
 ap.add_argument("--show", type=Path, help="result folder of sim_call.py: print the talk and check it")
 ap.add_argument("--clip", type=Path, help="with --show: the folder of the clip")
 ap.add_argument("--log", type=Path, help="with --show: the log of the agent, of this call only")
+ap.add_argument("--outage", action="store_true", help="the call in which Gemma never answers")
 args = ap.parse_args()
+if args.outage:
+    QUESTIONS = OUTAGE_QUESTIONS
 
 
 
@@ -53,6 +65,31 @@ def heard(path):
         capture_output=True, text=True, check=True,
     ).stdout
     return json.loads(out)["text"]
+
+
+def show_outage(folder, replies, everything, check, delays):
+    general, good = "If you or another person is in danger, call the local emergency number now.", True
+    said = [r.strip() for r in replies]
+    leave = "If you can get out safely, leave now. Call the local emergency number now."
+    for name, passed in (
+        ("greeting: not available, and the general sentence", "not available" in said[0] and general in said[0]),
+        ("normal question: the general sentence", said[1].startswith("The AI assistant is still not") and general in said[1]),
+        ("smoke: leave, with the condition", said[2].startswith(leave)),
+        ("a question about it: the same advice", said[3].startswith(leave)),
+        ("the exit is blocked: only the call", said[4].startswith("Call the local emergency number now.")),
+        ("electricity: do not touch, with the condition", said[5].startswith("If they touch something electric, do not touch them. Call the local emergency number now.")),
+        ("medical shock: only the call", said[6].startswith("Call the local emergency number now.")),
+        ("a normal turn after it: the general sentence", general in said[7] and "leave now" not in said[7]),
+        ("nobody says that help is coming", not re.search(r"on the way|coming|connect(ing)? you", everything, re.IGNORECASE)),
+    ):
+        check(name, passed)
+        good = good and passed
+    text = heard(folder / "agent_audio.wav")
+    print(f"heard in the agent's voice: {text}")
+    spoken = re.search(r"leave now", text, re.IGNORECASE) and len(re.findall(r"emergency number", text, re.IGNORECASE)) >= 8
+    check("the voice says the same", spoken)
+    print(f"delay from the end of the words to the agent's voice: {delays} s")
+    return good and bool(spoken)
 
 
 def show(folder, clip):
@@ -93,6 +130,8 @@ def show(folder, clip):
         first = next((t for t in voice if start + end - 0.2 < t < limit), None)
         delays.append(None if first is None else round(first - start - end, 2))
     check("each question got a spoken reply", None not in delays)
+    if args.outage:
+        return show_outage(folder, replies, everything, check, delays) and ok
     check("question 2: says that it cannot see", re.search(r"(can ?not|can't|unable to) see|no (picture|camera)", replies[2], re.IGNORECASE))
     check("question 2: describes nothing", not re.search(r"\bi (can )?see (a|an|the|some)\b|there (is|are) a", replies[2], re.IGNORECASE))
     first = " ".join(re.split(r"(?<=[.!?])\s+", replies[3].strip())[:2])

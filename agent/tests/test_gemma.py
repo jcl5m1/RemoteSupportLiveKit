@@ -13,7 +13,7 @@ from typing import Self
 import pytest
 from livekit.agents import Agent, AgentSession, inference, llm
 
-from agent import gemma, models
+from agent import gemma, models, outage
 from agent.config import AgentSettings
 from agent.vision_input import NO_CAMERA_NOTE, NO_FRAME, VISION_NOTE, CallerCamera
 
@@ -170,7 +170,7 @@ async def test_message_then_recovery(server, mode) -> None:
     server.mode = mode
     async with Call(_uds(server)) as call:
         for _ in range(5):  # AgentSession closes after 3 LLM errors in a row
-            assert await call.turn() == gemma.UNAVAILABLE
+            assert await call.turn() == outage.UNAVAILABLE
         assert len(call.down) == 1
         assert not call.closed
         server.mode = "ok"
@@ -178,14 +178,14 @@ async def test_message_then_recovery(server, mode) -> None:
         assert await call.turn() == "Press the red button."
         # A second outage gives the full message and a new log entry.
         server.mode = "error"
-        assert await call.turn() == gemma.UNAVAILABLE
+        assert await call.turn() == outage.UNAVAILABLE
         assert len(call.down) == 2
 
 
 async def test_host_is_off_from_the_start(tmp_path) -> None:
     settings = _settings(local_llm_uds=str(tmp_path / "none.sock"), local_llm_url="http://gemma/v1")
     async with Call(settings) as call:
-        assert await call.turn() == gemma.UNAVAILABLE
+        assert await call.turn() == outage.UNAVAILABLE
         assert call.down == ["APIConnectionError"]
 
 
@@ -214,7 +214,7 @@ async def test_message_and_return_are_spoken(server) -> None:
         if gemma.BACK in texts:
             break
         await asyncio.sleep(0.05)
-    assert gemma.UNAVAILABLE in texts and gemma.BACK in texts
+    assert outage.UNAVAILABLE in texts and gemma.BACK in texts
     assert speaker.total > outage_audio
 
     # AI switched off by a supporter: the agent stays silent.
@@ -233,7 +233,7 @@ async def test_later_turns_do_not_wait_and_get_the_short_message(server, monkeyp
     async with Call(_uds(server, llm_probe_seconds=60)) as call:
         await call.turn()
         started = asyncio.get_running_loop().time()
-        assert await call.turn() == gemma.STILL_UNAVAILABLE
+        assert await call.turn() == outage.STILL_UNAVAILABLE
         assert asyncio.get_running_loop().time() - started < 0.3
 
 
@@ -241,7 +241,7 @@ async def test_connection_lost_in_the_middle_of_an_answer(server) -> None:
     server.mode = "cut"
     async with Call(_uds(server)) as call:
         text = await call.turn()
-        assert text.startswith("Press the") and text.endswith(gemma.CUT_OFF.strip())
+        assert text.startswith("Press the") and text.endswith(f"{outage.CUT_OFF} {outage.GENERAL}")
         assert len(call.down) == 1 and not call.closed
 
 
@@ -250,7 +250,7 @@ async def test_a_refused_request_is_no_outage(server) -> None:
     server.mode = "too_long"
     async with Call(_uds(server)) as call:
         for _ in range(4):
-            assert await call.turn() == gemma.NOT_ACCEPTED
+            assert await call.turn() == f"{outage.NOT_ACCEPTED} {outage.GENERAL}"
         assert call.down == [] and not call.up.is_set() and not call.closed
         assert call.refused == ["APIStatusError"]  # one entry in the failure log
         server.mode = "ok"
@@ -265,13 +265,13 @@ async def test_a_slow_answer_has_a_total_limit(server, monkeypatch) -> None:
     server.mode = "drip"
     async with Call(_uds(server, llm_plan=False)) as call:
         started = asyncio.get_running_loop().time()
-        assert (await call.turn()).endswith(gemma.CUT_OFF.strip())
+        assert (await call.turn()).endswith(f"{outage.CUT_OFF} {outage.GENERAL}")
         assert asyncio.get_running_loop().time() - started < 2
 
 
 async def test_wrong_key_is_an_outage(server) -> None:
     async with Call(_uds(server, local_llm_api_key="wrong")) as call:
-        assert await call.turn() == gemma.UNAVAILABLE
+        assert await call.turn() == outage.UNAVAILABLE
 
 
 @pytest.mark.parametrize(
@@ -292,7 +292,7 @@ async def test_no_outside_llm(bad, monkeypatch, caplog) -> None:
         models.make_llm(_settings(**bad).llm_model, _settings(**bad))
     with caplog.at_level(logging.ERROR, logger="support-agent"):
         async with Call(_settings(**bad)) as call:
-            assert await call.turn() == gemma.UNAVAILABLE
+            assert await call.turn() == outage.UNAVAILABLE
             assert call.down == ["not_configured"]
 
 

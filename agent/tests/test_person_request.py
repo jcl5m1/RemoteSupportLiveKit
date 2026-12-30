@@ -14,7 +14,7 @@ import pytest
 from livekit import agents
 from livekit.agents import Agent, AgentSession
 
-from agent import gemma, person_request
+from agent import gemma, outage, person_request
 from agent.join_notice import EndRequest, JoinNotice, end_request
 from agent.main import SupportAgent, _wire_transcript_sources
 from agent.person_request import (
@@ -244,7 +244,7 @@ def test_the_agents_own_voice_is_no_request(state):
 
 
 def test_the_texts_of_gemma_are_no_request():
-    for text in (gemma.UNAVAILABLE, gemma.STILL_UNAVAILABLE, gemma.NOT_ACCEPTED, gemma.BACK):
+    for text in (outage.UNAVAILABLE, outage.STILL_UNAVAILABLE, outage.NOT_ACCEPTED, gemma.BACK):
         assert find_wish(text)[0] is Wish.NO and not is_own_text(text)
 
 

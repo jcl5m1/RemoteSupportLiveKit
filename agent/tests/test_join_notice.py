@@ -17,6 +17,7 @@ from livekit.agents import Agent, AgentSession, APIConnectionError, tts
 from livekit.agents.voice.io import AudioOutput
 
 from agent import join_notice
+from agent.config import get_agent_settings
 from agent.control import CONTROL_TOPIC, ControlPlane
 from agent.dummy_tts import ToneTTS
 from agent.join_notice import (
@@ -135,6 +136,7 @@ def test_other_speech_does_not_end_the_call(text):
 async def test_words_about_the_end_are_never_ignored_with_an_unverified_supporter():
     async with _Call(UNVERIFIED) as call:
         request = call.notice._request
+        call.notice._answers = lambda text: False  # the supporter leads
         assert [t for t in (*END, *MAYBE) if request(t) is EndRequest.NO] == []
         assert [t for t in OTHER if request(t) is EndRequest.YES] == []
         for text in (
@@ -603,7 +605,8 @@ async def test_the_caller_ends_the_call_by_voice(ai_enabled):
     [("Yes.", True), ("End call.", True), ("Hang up.", True), ("No.", False),
      ("Hang up? No.", False), ("End the call? No, thanks.", False), ("No! Hang up!", True),
      ("No, don't hang up.", False), ("Please don't end the call", False), ("Don't.", False),
-     ("No, I know him.", False), ("No thank you.", False), ("No, I don't.", False),
+     ("No, I know him.", False), ("No, okay.", False), ("No, right.", False), ("No, sure.", False),
+     ("No thanks, okay.", False), ("No thank you.", False), ("No, I don't.", False),
      ("I don't want to.", False), ("Sure, end the call.", True), ("Yes, you can end the call.", True), ("Absolutely not.", False)],
 )
 async def test_an_unclear_request_needs_an_answer(answer, ends):
@@ -629,8 +632,14 @@ async def test_an_unclear_request_needs_an_answer(answer, ends):
      "Say yes. Yes.", "Do you want to end the call? Say yes. Yes, I don't know him.",
      # A "no" before the word turns it around.
      "Yes, I don't really know her.", "Yes, I don't think I know him.", "Yes, he's not my son.",
-     "Yes, don't wait.", "Yes, I don't want to keep talking.", "Yes, I never trust them.",
-     "Yes, hang up, I know him."],
+     "Yes, I don't want to keep talking.", "Yes, I never trust them.",
+     "Yes, I'm sure.", "Yes, that's right.", "Yes, just end it.", "Yes, I would.", "Yes ma'am.",
+     "Yes, all right.", "Yes, I don't know this man at all.", "I do want to end the call.",
+     "Yes, that's what I want.", "Yes, let's do that.", "Yes, go ahead and end it.",
+     "Yes, I have no clue who he is.", "Okay, okay.", "Sure, please.",
+     "Hang up already!", "Yes, end the call right away.", "Just hang up already",
+     "Yes, and the call right away.",  # as speech-to-text writes it
+     "Hang up, please, I don't know him."],
 )
 async def test_each_answer_that_starts_with_yes_ends_the_call(answer):
     async with _Call(UNVERIFIED) as call:
@@ -652,7 +661,13 @@ async def test_each_answer_that_starts_with_yes_ends_the_call(answer):
      "Yes, please don't end it.", "Yes, I want to keep talking", "Yes, what did you say?",
      "Yes, let him talk.", "Yes, go on.", "I know him", "I do know him", "I don't know",
      "What did you say?", "Can you repeat that?", "Pardon?", "Maybe.", "Wait.", "Sorry?",
-     "Thank you.", "Uh-huh.", "Bye."],
+     "Thank you.", "Uh-huh.", "Bye.", "Hello?",
+     "Wait, okay.", "Wait, right.", "No, do it.", "No, go ahead.", "No, end it.",
+     # Cut off, or with two meanings.
+     "Yes, but", "Yes, because", "Yes, and then", "Yes, stop it!", "Yes, don't wait!",
+     "Yes, I don't want it.", "Yes, I don't believe it.", "Yes, I can't believe it.",
+     "Alright.", "All right.", "Yes, that's fine.", "Yes, right away!", "Yes, just",
+     "Yes, disconnect it.", "Disconnect it.", "Yes, hang up, I know him."],
 )
 async def test_an_unclear_answer_gets_the_question_again(answer):
     async with _Call(UNVERIFIED) as call:
@@ -671,7 +686,7 @@ OTHER_WORDS = [
     "He is in my house", "Yes, he is in my house.", "Call the police!", "Call an ambulance",
     "Yes, call the police", "Do you want to call the police?", "I can't", "Yes, I can't",
     "I feel dizzy", "Yes, it smells like gas", "No, it smells like gas", "Okay, it is burning",
-    "I don't want to live", "I don't want to go on", "Yes, I don't want to go on.",
+    "I don't want to live", "I want to end it all", "Yes, I want to end my life", "I don't want to go on", "Yes, I don't want to go on.",
     "Yes, he won't let me go", "Yes, don't let him in!", "I don't know what to do",
     "What do I do?", "What is burning?", "No, the red one", "Wait, there is smoke",
     "I don't know him and he has a knife", "Yes, I don't know him, he has a knife",
@@ -680,6 +695,8 @@ OTHER_WORDS = [
     "How do I open the box?", "Yes, what is in the box?", "I need a human", "It hurts",
     # Other languages: the question is only in English.
     "Hay un incendio en mi cocina", "No puedo respirar", "Sí, hay fuego", "¡Ayuda!",
+    "911", "Yes, 911.", "9 1 1", "Call 911!", "No, 112", "Yes, I took 20 pills",
+    "Stop, okay.", "Can you do that?",
     "Es brennt!", "No, je ne peux pas respirer", "着火了", "Не могу дышать",
 ]
 
@@ -726,6 +743,240 @@ async def test_other_words_stop_the_question_while_it_plays(words):
         call.speaker.hold = False
         await call.hear("Yes.")
         assert call.requests == []
+
+
+DANGER = [
+    "The cable burns, please disconnect it!", "He has a knife, get rid of him!",
+    "He told me, hang up, he has a knife", "He scares me, hang up.", "Yes, hang up, he wants money.",
+    "He is a scammer, disconnect him", "I am scared, please end this call", "Cut the line, it burns!",
+    "There are 2 men here, hang up", "Hang up, he is a scammer!", "Fire! Hang up!",
+    "Help! There is blood, hang up!", "Help, my chest hurts, hang up", "Help! Hang up! 911!",
+    "Hang up! Помогите!", "Hang up, there is a fire", "Help him, hang up", "He helped hang up my coat",
+    "I'm scared of the fire, hang up", "Help! Don't hang up!", "If he is a scammer, hang up",
+    "Stop it! The cable burns, disconnect it!", "Help, get rid of him!",
+]
+# A frightened caller with a supporter without sign-in: these words change nothing.
+FEAR = [
+    "He scares me, hang up.", "I am scared, please end this call", "Hang up, he is a scammer!",
+    "Help! Hang up!", "Helped Hang Up", "Helps hang up.", "Help me hang up please", "Hang up, quick!", "Oh my God, hang up!",
+    "Goodbye, hang up.", "Stop it! Hang up!", "He’s scaring me! End the call!",
+    "Hang up! Hang up! They are scammers! Help!", "Help! I don't know him, hang up!",
+]
+SIGNED_IN = _person("support-abc", "Kim", "true")
+
+
+@pytest.mark.parametrize("words", FEAR)
+@pytest.mark.parametrize("asked", [True, False])
+async def test_a_frightened_caller_ends_the_call(words, asked):
+    async with _Call(UNVERIFIED) as call:
+        await call.settle()
+        call.notice._answers = lambda text: False
+        if asked:
+            await call.hear("Disconnect.")
+        await call.hear(words)
+        assert len(call.requests) == 1
+
+
+@pytest.mark.parametrize("words", ["Help! Hang up!", *FEAR[:3]])
+@pytest.mark.parametrize("people", [(), (SIGNED_IN,)])
+async def test_the_words_of_fear_change_nothing_without_an_unverified_supporter(words, people):
+    async with _Call(*people) as call:
+        await call.settle()
+        for _ in range(4):
+            await call.hear(words)
+            assert call.requests == []
+
+
+@pytest.mark.parametrize("words", ["Help!", "He scares me.", "Stop it!", "Quick, he is a scammer!"])
+async def test_the_words_of_fear_alone_are_no_request(words):
+    async with _Call(UNVERIFIED) as call:
+        await call.settle()
+        for _ in range(3):
+            await call.hear(words)
+        assert call.requests == [] and "Ending the call." not in call.said
+
+
+@pytest.mark.parametrize("words", ["Hang up! 911!", "End the call 911", "Yes, 2", "Okay, 5.", "Hang up! Помогите!", "Yes, 火事"])
+@pytest.mark.parametrize("asked", [True, False])
+async def test_digits_and_other_letters_never_end_the_call(words, asked):
+    async with _Call() as call:
+        if asked:
+            await call.hear("Disconnect.")
+        await call.hear(words)
+        assert call.requests == []
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["Do you want to end the call? Yes.", "Do you want to end the call? Yes, please.",
+     "You want to end the call, yes", "Do you want to end the call? So yes."],
+)
+async def test_our_question_with_a_yes_asks_again(words):
+    """Possibly only the echo: speech-to-text lost the "say"."""
+    async with _Call() as call:
+        await call.hear("Disconnect.")
+        await call.hear(words)
+        assert call.requests == [] and call.said == [CONFIRM_TEXT] * 2
+        await call.hear("Yes.")
+        assert len(call.requests) == 1
+
+
+@pytest.mark.parametrize("danger", ["there is a fire.", "911"])
+async def test_our_question_with_a_yes_and_a_danger_is_for_the_ai(danger):
+    async with _Call() as call:
+        await call.hear("Disconnect.")
+        await call.hear(f"Do you want to end the call? Yes, {danger}")
+        assert call.requests == [] and call.said == [CONFIRM_TEXT]
+        assert not call.notice.claims("There is a fire.")
+
+
+@pytest.mark.parametrize("answers", [True, False])
+@pytest.mark.parametrize(
+    ("words", "people"),
+    [(w, ()) for w in DANGER] + [(w, (UNVERIFIED,)) for w in DANGER if w not in FEAR],
+)
+async def test_a_sentence_with_other_words_never_ends_the_call(words, people, answers):
+    """However many times it comes, and whoever answers it."""
+    async with _Call(*people) as call:
+        await call.settle()
+        call.notice._answers = lambda text: answers
+        for _ in range(5):  # as the first words
+            await call.hear(words)
+            assert call.requests == []
+        call.notice._stop_answers()
+        await call.hear("Disconnect.")  # and as the answer
+        for _ in range(5):
+            await call.hear(words)
+            assert call.requests == []
+
+
+@pytest.mark.parametrize("words", ["He told me he is ill, hang up.", "There are 2 men here, hang up"])
+async def test_hang_up_with_other_words_during_the_question(words):
+    async with _Call(UNVERIFIED) as call:
+        await call.settle()
+        call.notice._answers = lambda text: False
+        await call.hear("Disconnect.")
+        for said in (CONFIRM_TEXT, "The call goes on."):  # asked one more time
+            await call.hear(words)
+            assert call.said[-1] == said and call.requests == []
+        call.notice._answers = lambda text: True  # the AI answers: no question
+        await call.hear("Disconnect.")
+        count = len(call.said)
+        await call.hear(words)
+        assert len(call.said) == count
+        await call.hear("Disconnect.", "Yes.")
+        assert len(call.requests) == 1
+
+
+@pytest.mark.parametrize("people", [(), (UNVERIFIED,)])
+@pytest.mark.parametrize("words", ["The cable burns, please disconnect it!", "He has a knife, get rid of him!",
+                                   "Assistant, I cut my arm, call an ambulance!", "Get out of my house!"])
+async def test_the_ai_gets_words_without_a_direct_request(words, people):
+    async with _Call(*people) as call:
+        await call.settle()
+        said = list(call.said)
+        await call.hear(words)
+        assert call.said == said and not call.notice.claims(words)
+
+
+@pytest.mark.parametrize("answer", ["End the call.", "Stop the call.", "Leave the call.", "Close the call."])
+@pytest.mark.parametrize("first", ["Disconnect.", "What?"])
+async def test_a_clear_request_is_no_echo(answer, first):
+    async with _Call() as call:
+        await call.hear("Disconnect.")
+        await call.hear(first if first == "What?" else "No.")  # our text was just spoken
+        await call.hear("Disconnect.")
+        if not call.requests:
+            await call.hear(answer)
+        assert len(call.requests) == 1
+
+
+@pytest.mark.parametrize("more", ["Fire!", "There is a fire."])
+@pytest.mark.parametrize("people", [(), (UNVERIFIED,)])
+async def test_an_echo_with_other_words_counts_as_other_words(more, people):
+    async with _Call(*people) as call:
+        await call.settle()
+        await call.hear("Disconnect.")
+        call.speaker.hold = True
+        _final(call, "Yes.")
+        await _playing(call, "Ending the call.")
+        _final(call, f"Ending the call. {more}")
+        call.speaker.hold = False
+        await call.settle()
+        assert call.requests == []
+        await call.hear("Disconnect.")
+        await call.hear(f"Do you want to end the call? {more}")
+        await call.hear("Yes.")
+        assert call.requests == []
+
+
+@pytest.mark.parametrize("ai_enabled", [True, False])
+@pytest.mark.parametrize("mode", [AgentMode.SOLO, AgentMode.ASSISTED])
+async def test_the_question_never_closes_without_a_sound(ai_enabled, mode):
+    async with _Call(ai_enabled=ai_enabled) as call:
+        call.state.mode = mode
+        llm_answers = ai_enabled and mode is AgentMode.SOLO
+        call.notice._answers = lambda text: llm_answers
+        await call.hear("Disconnect.")
+        await call.hear("The lamp is red.")
+        assert (call.said[-1] == "The call goes on.") is not llm_answers
+        assert call.requests == []
+
+
+@pytest.mark.parametrize("first", ["What?", "No.", "Hang up?"])
+async def test_other_words_stop_each_text_of_the_question(first):
+    """The question plays, and the next text waits behind it."""
+    async with _Call() as call:
+        call.speaker.hold = True
+        _final(call, "Disconnect.")
+        await _playing(call, CONFIRM_TEXT)
+        speeches = [call.session.current_speech]
+        _final(call, first)
+        while len(call.said) < 2:
+            await asyncio.sleep(0.01)
+        speeches += call.notice._answer_speeches
+        _final(call, "There is a fire.")
+        assert len(set(speeches)) == 2
+        assert all(s.interrupted for s in speeches) and speeches[-1].allow_interruptions
+        call.speaker.hold = False
+        await call.settle()
+        assert call.requests == [] and not call.notice.claims_turn()
+
+
+@pytest.mark.parametrize("first", ["No.", "Disconnect."])
+async def test_other_words_later_in_the_same_turn(first, agent_settings):
+    """The text after "No." is over, but the turn is not."""
+    async with _Call() as call:
+        replies = await _with_agent(call)
+        if first == "No.":
+            await call.hear("Disconnect.")
+            call.notice.claims_turn()
+        await call.hear(first)
+        _final(call, "There is a fire.")
+        await _turn_through_the_sdk(call, f"{first} There is a fire.")
+        await asyncio.sleep(0.3)
+        assert [i.role for i in replies] == ["user", "assistant"]
+
+
+async def test_the_echo_of_our_text_after_a_no_is_no_turn():
+    async with _Call() as call:
+        await call.hear("Disconnect.")
+        await call.hear("No.")
+        await call.hear("The call goes on.")
+        assert call.said[-1] == "The call goes on." and call.notice.claims_turn()
+
+
+@pytest.mark.parametrize("echo", ["Ending the call.", "Ending the cold.", "the call"])
+async def test_the_echo_of_our_text_after_a_yes_stops_nothing(echo):
+    async with _Call() as call:
+        await call.hear("Disconnect.")
+        call.speaker.hold = True
+        _final(call, "Yes.")
+        await _playing(call, "Ending the call.")
+        _final(call, echo)
+        call.speaker.release()
+        await call.settle()
+        assert len(call.requests) == 1
 
 
 async def test_other_words_leave_a_notice_alone():
@@ -834,35 +1085,58 @@ async def _turn_through_the_sdk(call, text: str) -> None:
     await activity._user_turn_completed_atask
 
 
+async def _with_agent(call) -> list:
+    """The real agent with its gate. Returns the messages of the conversation."""
+    agent = SupportAgent(call.state, sink=_FakeSink())
+    agent.join_notice = call.notice
+    call.notice._answers = agent._may_answer
+    call.session.update_agent(agent)
+    await asyncio.sleep(0.05)
+    replies: list = []
+    call.session.on("conversation_item_added", lambda ev: replies.append(ev.item))
+    return replies
+
+
+@pytest.fixture
+def agent_settings(monkeypatch):
+    for name in ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "SERVICE_API_KEY"):
+        monkeypatch.setenv(name, "x")
+    get_agent_settings.cache_clear()
+    yield
+    get_agent_settings.cache_clear()
+
+
+@pytest.mark.parametrize("wake", ["", "Hey assistant, "])
 @pytest.mark.parametrize("plays", [True, False])
 @pytest.mark.parametrize(
     ("mode", "ai_enabled", "answered"),
     [(AgentMode.SOLO, True, True), (AgentMode.SOLO, False, False), (AgentMode.ASSISTED, True, False)],
 )
-async def test_the_llm_gets_the_words(plays, mode, ai_enabled, answered):
-    """With the AI off or a support person there, the old rule holds: no request."""
+async def test_the_llm_gets_the_words(
+    plays, mode, ai_enabled, answered, wake, agent_settings, caplog
+):
+    """With the AI off or a support person there, the old rule holds: no request
+    without the wake phrase."""
     async with _Call(ai_enabled=ai_enabled) as call:
         call.state.mode = mode
-        agent = SupportAgent(call.state, sink=_FakeSink())
-        agent.join_notice = call.notice
-        call.session.update_agent(agent)
-        await asyncio.sleep(0.05)
-        replies = []
-        call.session.on("conversation_item_added", lambda ev: replies.append(ev.item))
+        replies = await _with_agent(call)
         call.speaker.hold = plays
         _final(call, "Disconnect.")
         if plays:
             await _playing(call, CONFIRM_TEXT)
         else:
             await call.settle()
-        text = "Yes, there is a fire in my kitchen."
+        text = f"{wake}Yes, there is a fire in my kitchen."
+        answered = answered or (bool(wake) and ai_enabled)
         _final(call, text)
         call.speaker.hold = False
         await _turn_through_the_sdk(call, text)
         await asyncio.sleep(0.3)
         assert [i.text_content for i in replies if i.role == "user"] == [text] * answered
         assert any(i.role == "assistant" for i in replies) is answered
+        assert (call.said[-1] == "The call goes on.") is not answered
         assert call.requests == []
+        assert not [r for r in caplog.records if r.levelname == "ERROR"]
 
 
 async def test_the_question_does_not_repeat_without_end():
@@ -912,7 +1186,8 @@ async def test_a_coat_does_not_answer_the_question():
         said = list(call.said)
         await call.hear("I hang up my coat.")
         assert call.requests == [] and call.said == said  # the LLM gets it
-        await call.hear("Disconnect.", "No, don't hang up.")
+        await call.hear("Disconnect.")
+        await call.hear("No, don't hang up.")
         assert call.requests == [] and call.said[-1] == "The call goes on."
 
 

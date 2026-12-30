@@ -97,15 +97,24 @@ The answer to that question (`answer_to_question`, #2751):
 | a clear yes: "Yes", "Yes, I don't know him" | the call ends |
 | a clear no: "No", "Don't hang up" | "The call goes on." |
 | not clear: "Yes, I know him", "What?" | the question again, at most 3 times |
+| the question and a "yes" in one text (possibly only the speaker of the phone) | the question again |
 | noise, or the question itself from the speaker of the phone | the question stays open |
-| all other words: "There is a fire", "Yes, he is in my house", another language | the question stops, and the words are a normal turn for the AI |
+| "hang up" or "end the call" next to other words: "My lamp is red, hang up" | a normal turn for the AI; if the AI does not answer, the question one more time |
+| all other words: "There is a fire", "Yes, 911", another language | the question stops, and the words are a normal turn for the AI |
 
-An answer must consist only of phrases about the question. So there is no list of
+**Only words that say nothing except "end the call" can end the call**, also before the
+question. A sentence with other words never does, however many times it comes. A digit or a
+letter that is not ASCII counts as other words. One exception: while a supporter without
+sign-in is in the call, a short fixed list of words of fear next to a direct "hang up" or
+"end the call" changes nothing (`_FEAR`: "Help! Hang up!", "He scares me, hang up"). Never
+add fire, blood, numbers or medical words to this list. An answer
+must consist only of phrases about the question. So there is no list of
 emergencies, and a sentence that no rule knows goes to the AI. The question plays without
 interruption, and the SDK drops a turn in that time, so these words stop it at once. This
 is also true for "Ending the call." after a yes: "Yes ... there is a fire" does not end
 the call. With the AI off, or while a support person leads, the AI gets no request, as for
-each other turn.
+each other turn. The agent then says "The call goes on.", so the question never closes
+without a sound.
 
 `start_options` in `agent/main.py` makes the caller's audio the only input.
 

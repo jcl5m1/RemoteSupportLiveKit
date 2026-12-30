@@ -10,6 +10,8 @@ goes on. There is no fallback to an outside LLM.
   reply is a fixed sentence. It goes through the normal reply path, so it is
   spoken and it is in the transcript. ``AgentSession`` sees no error (three LLM
   errors in a row would close the session).
+- When the caller tells about a danger, the advice for it comes first
+  (agent/outage.py, #2752).
 - While Gemma is down, each turn gets the sentence at once, without a new wait.
   A background check asks for one token until Gemma answers again.
 - ``on_down`` and ``on_up`` let the worker log the failure and tell the caller
@@ -31,24 +33,13 @@ import httpx
 import openai as openai_sdk
 from livekit.agents import DEFAULT_API_CONNECT_OPTIONS, APIConnectOptions, llm
 
-from . import hints, plan
+from . import hints, outage, plan
 from .fit import SMALL_TOKENS, fit
 from .hints import with_rule
 from .person_request import is_own_text
 
 logger = logging.getLogger("support-agent.gemma")
 
-UNAVAILABLE = (
-    "The AI assistant is not available right now. "
-    "A support person can still help you when they join this call. "
-    "I will tell you when the assistant is back."
-)
-STILL_UNAVAILABLE = (
-    "The AI assistant is still not available. "
-    "A support person can still help you when they join this call."
-)
-NOT_ACCEPTED = "Sorry, I could not work with that. Please say it again in a few words."
-CUT_OFF = " Sorry, I lost the connection to the AI assistant."
 BACK = "The AI assistant is back. How can I help you?"
 BACK_ASSISTED = "The AI assistant is back."  # a support person leads the call
 
@@ -297,13 +288,11 @@ class GuardedLLM(llm.LLM):
             self, chat_ctx=chat_ctx, tools=tools or [], conn_options=conn_options, extra=kwargs
         )
 
-    def message(self) -> str:
+    def message(self, chat_ctx: llm.ChatContext) -> str:
         now = asyncio.get_running_loop().time()
         if self._message_since is None:
             self._message_since = now
-        if now - self._message_since > _REPEAT_AFTER_S:
-            return STILL_UNAVAILABLE
-        return UNAVAILABLE
+        return outage.unavailable(chat_ctx, still=now - self._message_since > _REPEAT_AFTER_S)
 
     def mark_down(self, code: str) -> None:
         if self._down:
@@ -415,7 +404,7 @@ class _GuardedStream(llm.LLMStream):
         if guard._inner is None:
             guard.mark_down("not_configured")
         if not guard.available:
-            self._say(guard.message())
+            self._say(guard.message(self._chat_ctx))
             return
 
         self._sent = False
@@ -434,7 +423,8 @@ class _GuardedStream(llm.LLMStream):
                         logger.error("llm_refused model=%s code=%s", guard.model, code)
                 else:
                     guard.mark_refused(code)
-                    self._say(NOT_ACCEPTED)  # no outage: the next turn is tried again
+                    # No outage: the next turn is tried again.
+                    self._say(outage.with_advice(self._chat_ctx, outage.NOT_ACCEPTED))
                     return
             if done:
                 guard._refused = False
@@ -444,7 +434,10 @@ class _GuardedStream(llm.LLMStream):
             # Class name only: an error text can hold the caller's words.
             code = type(exc).__name__
         guard.mark_down(code)
-        self._say(CUT_OFF if self._sent else guard.message())
+        if self._sent:
+            self._say(" " + outage.with_advice(self._chat_ctx, outage.CUT_OFF))
+        else:
+            self._say(guard.message(self._chat_ctx))
 
     async def _answer(self, ctx: llm.ChatContext) -> bool:
         """One request to Gemma. False: it gave no text."""
