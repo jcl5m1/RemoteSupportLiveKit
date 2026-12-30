@@ -175,8 +175,8 @@ only the `caddy` container.
 | Call | Kept for |
 |---|---|
 | Every person accepted text v2.0 | 5 years (1,826 days) after the call |
-| A person accepted only text v1.0, or gave no stored answer | Not decided. The job lists the call after 30 days and does not delete it. Never use it for training |
-| Unknown consent version or age, files without a row | Never deleted by the job; the list names them |
+| A person accepted only text v1.0, or gave no stored answer | Kept for now: at least 5 years, and no deletion without a new decision of the owner. Never use it for training |
+| Unknown consent version or age, no stored answer while `RETENTION_V2_START` is not set, files without a row | Never deleted by the job; the list names them |
 
 - **One job:** `scripts/retention.py` covers the bucket (`sessions/` and `calls/`),
   the database rows and the mirror on gx10. The timer `rs-retention.timer` on gx10
@@ -189,18 +189,20 @@ only the `caddy` container.
   than `RETENTION_MAX_DELETIONS` deletes nothing.
 - **Exception for one call:** `scripts/retention.py hold call CODE --reason "..."
   --until 2027-06-30` (or `hold session ID`). `unhold` ends it.
-- **Bucket rule:** the bucket still deletes all files under `sessions/` after 30
-  days (`infra/gcs-lifecycle.json`). A rule cannot see the consent text. Replace it
-  at least 2 days before the first v2.0 session file is 30 days old, because a
-  change can take 24 hours. The job prints this date. An owner of the Google Cloud
-  project first saves the present rules, then sets the new ones:
+- **Bucket rule: none.** The bucket had a rule that deleted all files under
+  `sessions/` after 30 days. It was removed on 2026-12-30, because a rule cannot
+  see the consent text. **Do not add a lifecycle rule to this bucket.** Only
+  `scripts/retention.py` may delete by age. `RETENTION_BUCKET_RULE_DAYS=0` tells
+  the job that there is no rule. To check (the answer must be `null`):
   ```bash
   gcloud storage buckets describe gs://$GCS_BUCKET --format="json(lifecycle_config)"
-  gcloud storage buckets update gs://$GCS_BUCKET --lifecycle-file=infra/gcs-lifecycle-2642.json
   ```
-  The new rule deletes only session files from before 2026-12-30. Then set
-  `RETENTION_BUCKET_RULE_DAYS=0`. To keep the older files too, use
-  `--clear-lifecycle` instead of the file.
+- **Soft delete:** the bucket keeps each deleted or replaced file for 7 more days,
+  and a project owner can get it back. Thus a deletion on request is complete in
+  the bucket only after 7 days. This setting never deletes a live file.
+- **Files that wait for the upload** are on the production server only: the agent
+  voice for at most 7 days, our recorder's files for at most 48 hours. If the
+  upload does not work for that long, they are lost. The failure log shows it.
 - **One call, everywhere:** `scripts/delete-call-data.py --session ID` or
   `--call CODE` (#2628), at any age: bucket, rows and mirror. To find a call of one
   person, search `consent_events.display_name`. The deletion removes the call for
@@ -217,6 +219,22 @@ only the `caddy` container.
 The tombstone is deliberate. Deleting the session row entirely would make the
 audit log lie by omission — you could not distinguish "never existed" from
 "deleted on request." Keep the skeleton, drop the content.
+
+### Who can open the bucket
+
+Checked on 2026-12-30 (#2645). The bucket has no public access: public access
+prevention is enforced, and no `allUsers` or `allAuthenticatedUsers` has a role.
+
+| Who | Right |
+|---|---|
+| The two owners of the Google Cloud project | All rights |
+| One storage administrator | All rights on every bucket of the project |
+| Service accounts of our services | Files of the bucket. #2700 reviews each right |
+| Users with a verified account of our domain | No right on the bucket. They open recordings through the app, with links that end after 15 minutes. `media_access` logs it |
+
+To list the rights, a project owner runs
+`gcloud storage buckets get-iam-policy gs://$GCS_BUCKET` and
+`gcloud projects get-iam-policy $PROJECT`. Project roles also count.
 
 ## Rate limits
 

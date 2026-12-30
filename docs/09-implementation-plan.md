@@ -196,7 +196,7 @@ The foundation. No AI, no recording.
 - [ ] `ALLOW_UNRECORDED_FALLBACK` behavior. [FR-7.3]
 - [ ] `ConsentSheet` in Flutter, non-dismissible, server-supplied text.
 - [ ] Rate limits on every endpoint in [08](08-security-compliance.md) § rate limits.
-- [ ] `infra/gcs-lifecycle.json` applied. [FR-7.4]
+- [x] Retention by `scripts/retention.py`; no lifecycle rule on the bucket (#2642). [FR-7.4]
 - [ ] `DELETE /v1/sessions/{id}/data` + `data_purges` tombstone. [FR-7.5]
 - [ ] Idle-session sweeper; room `max_duration` and `empty_timeout`.
 - [ ] Structured JSON logging with `session_id`; assert no transcript text, tokens, or codes are logged. [NFR-7]
@@ -205,7 +205,7 @@ The foundation. No AI, no recording.
 1. A client that never calls `/consent` cannot obtain a LiveKit token by any route.
 2. Declining ends the session, or proceeds with zero egresses under the fallback flag.
 3. `consent_events` has a row with the exact displayed text version.
-4. The lifecycle rule deletes a test object after its horizon.
+4. The retention job lists a call after its period, and deletes it only when deletion is on.
 5. `DELETE .../data` removes all 5 objects, all transcript rows, and all 4 export files, and leaves a tombstone.
 6. Rate limits return `429` under load.
 7. A `@gmail.com` Google account is rejected with `domain_not_allowed`.

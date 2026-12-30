@@ -83,7 +83,7 @@ AgentSession audio output ─► VoiceTap ─► speaker track in the room
 - **Retry:** the worker tries again for 7 days, then it deletes the file and logs
   `upload_expired`. The backend's answers 409, 410, 413 and 422 are final.
 - **Deletion:** the file is in the session's folder, so the purge and the
-  retention rule delete it. The backend refuses a file for a purged session, and
+  retention job delete it. The backend refuses a file for a purged session, and
   the worker then deletes its copy.
 - **LiveKit Cloud:** the session starts with `record=False`, so a dashboard
   switch cannot send the audio to LiveKit observability.
