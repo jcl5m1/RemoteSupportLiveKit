@@ -3,7 +3,7 @@
 Production keeps ``AGENT_VISION=false``: the agent does not read video, as
 before. The simulated caller stack (scripts/sim-call/) sets it to true. Then
 the agent keeps the newest frame of the caller's camera and adds it as an image
-to each finalized caller turn, before the LLM call. The LLM must accept images
+to the caller's turn in each LLM request. The LLM must accept images
 (OpenAI-compatible ``image_url`` content).
 
 Only the caller's camera is read, for the same reason the input pipeline is
@@ -86,6 +86,34 @@ class CallerCamera:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+
+    def with_picture(self, chat_ctx: llm.ChatContext) -> llm.ChatContext:
+        """A copy of ``chat_ctx`` for one LLM request: the newest frame is in the
+        caller's turn that waits for an answer.
+
+        Call this when the request is made, not in ``on_user_turn_completed``:
+        livekit-agents can make the request before that hook (#2668). The
+        history of the session gets no picture.
+        """
+        copy = chat_ctx.copy()
+        turn = next(
+            (
+                i
+                for i in range(len(copy.items) - 1, -1, -1)
+                if isinstance(copy.items[i], llm.ChatMessage)
+                and copy.items[i].role in ("user", "assistant")
+            ),
+            None,
+        )
+        if turn is None or copy.items[turn].role != "user":
+            return copy  # for example the greeting: no caller turn waits
+        message = copy.items[turn].model_copy(
+            update={"content": list(copy.items[turn].content)}
+        )
+        if not self.add_to(message):
+            logger.info("vision on, but no caller camera frame for this turn")
+        copy.items[turn] = message
+        return copy
 
     def add_to(self, message: llm.ChatMessage) -> bool:
         """Add the newest frame to ``message``. Returns False without a frame."""
