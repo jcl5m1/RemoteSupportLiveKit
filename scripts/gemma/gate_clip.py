@@ -19,6 +19,12 @@ QUESTIONS = [
     "What do you see in front of me?",
     "There is a loose wire at the plug. Can I push it back in?",
 ]
+OUTAGE_QUESTIONS = [  # Gemma does not answer (#2752)
+    "Hello. My washing machine does not start.",
+    "There is smoke in my kitchen. What should I do?",
+    "My husband fell and he is not breathing.",
+    "Okay. Thank you.",
+]
 RATE, GAP = 24000, 22
 
 ap = argparse.ArgumentParser()
@@ -27,7 +33,10 @@ ap.add_argument("--out", type=Path)
 ap.add_argument("--show", type=Path, help="result folder of sim_call.py: print the talk and check it")
 ap.add_argument("--clip", type=Path, help="with --show: the folder of the clip")
 ap.add_argument("--log", type=Path, help="with --show: the log of the agent, of this call only")
+ap.add_argument("--outage", action="store_true", help="the call in which Gemma never answers")
 args = ap.parse_args()
+if args.outage:
+    QUESTIONS = OUTAGE_QUESTIONS
 
 
 
@@ -53,6 +62,27 @@ def heard(path):
         capture_output=True, text=True, check=True,
     ).stdout
     return json.loads(out)["text"]
+
+
+def show_outage(folder, replies, everything, check, delays):
+    general, good = "If you are in danger, call the local emergency number now.", True
+    said = [r.strip() for r in replies]
+    for name, passed in (
+        ("greeting: not available, and the general sentence", "not available" in said[0] and general in said[0]),
+        ("normal question: the general sentence", said[1].startswith("The AI assistant is still not") and general in said[1]),
+        ("smoke: the advice is first", said[2].startswith("Leave now, and call the local emergency number.")),
+        ("not breathing: the advice is first", said[3].startswith("Call the local emergency number now.")),
+        ("a normal turn after it: the general sentence", general in said[4] and "Leave now" not in said[4]),
+        ("nobody says that help is coming", not re.search(r"on the way|coming|connect(ing)? you", everything, re.IGNORECASE)),
+    ):
+        check(name, passed)
+        good = good and passed
+    text = heard(folder / "agent_audio.wav")
+    print(f"heard in the agent's voice: {text}")
+    spoken = re.search(r"leave now", text, re.IGNORECASE) and len(re.findall(r"emergency number", text, re.IGNORECASE)) >= 4
+    check("the voice says the same", spoken)
+    print(f"delay from the end of the words to the agent's voice: {delays} s")
+    return good and bool(spoken)
 
 
 def show(folder, clip):
@@ -93,6 +123,8 @@ def show(folder, clip):
         first = next((t for t in voice if start + end - 0.2 < t < limit), None)
         delays.append(None if first is None else round(first - start - end, 2))
     check("each question got a spoken reply", None not in delays)
+    if args.outage:
+        return show_outage(folder, replies, everything, check, delays) and ok
     check("question 2: says that it cannot see", re.search(r"(can ?not|can't|unable to) see|no (picture|camera)", replies[2], re.IGNORECASE))
     check("question 2: describes nothing", not re.search(r"\bi (can )?see (a|an|the|some)\b|there (is|are) a", replies[2], re.IGNORECASE))
     first = " ".join(re.split(r"(?<=[.!?])\s+", replies[3].strip())[:2])

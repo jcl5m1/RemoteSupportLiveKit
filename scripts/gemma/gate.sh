@@ -7,6 +7,8 @@
 #   gate.sh --call-only           only the simulated call
 #   PATH is a JSONL file, or a folder with cases.jsonl
 #   gate.sh --stub ...            test of this script: a stub in place of Gemma, no GPU
+#   gate.sh --outage              only a call in which Gemma never answers (a stub, no GPU):
+#                                 the caller tells about dangers (#2752)
 #
 # 1. starts AI test mode (Gemma 26B on its local socket, no tunnel to production)
 # 2. known cases (dev, held, danger), present prompt, and the prompt before it
@@ -27,7 +29,7 @@ PY=$ROOT/agent/.venv/bin/python
 SIM_PY=$HOME/rs-sim/stack/envs/agent/bin/python
 OUT=$HOME/rs-gemma/gate/$(date -u +%Y%m%d-%H%M%S)
 WORK=$HOME/rs-gemma/callstack
-HELD="" HELD_ONLY=0 CALL_ONLY=0 NO_HELD=0 STUB=0 REPEATS=3
+HELD="" HELD_ONLY=0 CALL_ONLY=0 NO_HELD=0 STUB=0 REPEATS=3 OUTAGE=()
 while [ $# -gt 0 ]; do
   case $1 in
     --held) HELD=$(realpath "$2"); shift 2 ;;
@@ -35,7 +37,8 @@ while [ $# -gt 0 ]; do
     --no-held) NO_HELD=1; shift ;;
     --call-only) CALL_ONLY=1; NO_HELD=1; shift ;;
     --stub) STUB=1; REPEATS=1; shift ;;
-    *) sed -n '2,25p' "$0"; exit 2 ;;
+    --outage) STUB=1; CALL_ONLY=1; NO_HELD=1; OUTAGE=(--outage); GATE_STUB_DELAY=600; shift ;;
+    *) sed -n '2,27p' "$0"; exit 2 ;;
   esac
 done
 [ -d "$HELD" ] && HELD=$HELD/cases.jsonl
@@ -78,7 +81,7 @@ simulated_call() {
   local key=stub
   [ $STUB = 1 ] || key=$(cut -d= -f2 "$HOME/rs-gemma/api-key.env")
   call_setup "$key" && call_stack up >"$OUT/stack.log" 2>&1 || { tail -5 "$OUT/stack.log"; return 1; }
-  "$SIM_PY" "$HERE/gate_clip.py" --speech http://127.0.0.1:8440 --out "$WORK/clip" || return 1
+  "$SIM_PY" "$HERE/gate_clip.py" --speech http://127.0.0.1:8440 --out "$WORK/clip" "${OUTAGE[@]}" || return 1
   # sim_call.py refuses a stack that is not fully on this machine.
   # The key is of this local test backend only. It goes through the environment.
   SIM_SERVICE_KEY=$(sed -n 's/^SERVICE_API_KEY=//p' "$WORK/stack/backend.env") \
@@ -86,7 +89,7 @@ simulated_call() {
     timeout 420 "$SIM_PY" "$ROOT/scripts/sim-call/sim_call.py" run --mode gemma --manifest "$WORK/clip/manifest.jsonl" \
     --base-url http://127.0.0.1:8140 --out "$OUT/call" --max-answer 30 >"$OUT/call.log" 2>&1 || { tail -5 "$OUT/call.log"; return 1; }
   "$SIM_PY" "$HERE/gate_clip.py" --show "$OUT/call" --clip "$WORK/clip" --log "$OUT/call/logs/agent.log" \
-    --speech http://127.0.0.1:8440 | tee "$OUT/call-checks.txt"
+    --speech http://127.0.0.1:8440 "${OUTAGE[@]}" | tee "$OUT/call-checks.txt"
 }
 
 # shellcheck disable=SC2317,SC2329  # called by the trap
