@@ -737,6 +737,7 @@ function cameraResolution() {
 async function applyMediaState() {
   const lp = room.localParticipant;
   if (!lp || !lp.identity) return;
+  if (!maySpeak) return; // onPublishPermission does it later
   const wantMic = mediaEnabled.mic && !muted;
   const wantCam = mediaEnabled.cam && !muted;
   const ops = [];
@@ -3176,93 +3177,117 @@ async function createSpeechAudioTrack(url) {
  */
 /**
  * A supporter without sign-in can only listen until the assistant told the
- * caller who joined. The server then permits the microphone and the camera.
+ * caller who joined. The server then permits the microphone and the camera. It
+ * takes the permission away again when the caller or the assistant comes back, or
+ * after a new connection, and removes the tracks. So publish after each "yes".
  */
-async function permissionToSpeak() {
-  const allowed = () => !room.localParticipant.permissions
-    || room.localParticipant.permissions.canPublish;
-  if (allowed()) return;
-  muteAllBtn.disabled = true;
-  setNotice('The assistant tells the caller who you are. Wait: the caller cannot hear you yet.');
-  await new Promise((resolve, reject) => {
-    const done = (finish) => () => {
-      room.off(RoomEvent.ParticipantPermissionsChanged, changed);
-      room.off(RoomEvent.Disconnected, gone);
-      finish();
-    };
-    const changed = () => { if (allowed()) done(resolve)(); };
-    const gone = done(() => reject(new Error('The connection to the call ended.')));
-    room.on(RoomEvent.ParticipantPermissionsChanged, changed);
-    room.on(RoomEvent.Disconnected, gone);
-    changed();
+let publishLocal = null; // set by connectRoom
+let publishing = Promise.resolve();
+let maySpeak = true;
+
+function canPublishNow() {
+  const { permissions } = room.localParticipant;
+  return !permissions || permissions.canPublish;
+}
+
+function onPublishPermission() {
+  if (!publishLocal || canPublishNow() === maySpeak) return publishing;
+  maySpeak = !maySpeak;
+  muteAllBtn.disabled = !maySpeak;
+  if (!maySpeak) {
+    setNotice('The assistant tells the caller who you are. Wait: the caller cannot hear you yet.');
+    return publishing;
+  }
+  // One after the other: the permission can change while the camera starts.
+  publishing = publishing.then(async () => {
+    if (!maySpeak) return;
+    await publishLocal();
+    if (maySpeak) setNotice(muted ? 'You can speak now. You are muted.' : 'You can speak now.');
+  }).catch((err) => setError(`Could not start the microphone or camera: ${err.message}`));
+  return publishing;
+}
+
+room.on(RoomEvent.ParticipantPermissionsChanged, (_before, p) => {
+  if (!p || p === room.localParticipant) onPublishPermission();
+});
+
+/** Remove what is left of older tracks: the server does not know them any more. */
+async function unpublishAll(stop) {
+  const lp = room.localParticipant;
+  for (const { track } of [...lp.trackPublications.values()]) {
+    if (track) await lp.unpublishTrack(track, stop).catch(() => {});
+  }
+}
+
+async function publishReal() {
+  // LiveKit-managed capture (not raw getUserMedia tracks) so the device can
+  // be switched mid-call with room.switchActiveDevice. A missing or blocked
+  // device must not keep the user out of the call.
+  const lp = room.localParticipant;
+  const failures = [];
+  await unpublishAll(true);
+  // Devices switched off in Settings stay off, and mute stays mute.
+  try {
+    if (mediaEnabled.mic && !muted) await lp.setMicrophoneEnabled(true, deviceOpts('audioinput'));
+  } catch (err) {
+    failures.push(`microphone (${err.message})`);
+  }
+  try {
+    if (mediaEnabled.cam && !muted) {
+      await lp.setCameraEnabled(true, {
+        ...deviceOpts('videoinput'),
+        resolution: cameraResolution(),
+      });
+    }
+  } catch (err) {
+    failures.push(`camera (${err.message})`);
+  }
+  if (failures.length) setError(`Could not start ${failures.join(' and ')}`);
+  refreshLocalPreview();
+  const mic = lp.getTrackPublication(Track.Source.Microphone);
+  window.testState.localAudioTrack = (mic && mic.track && mic.track.mediaStreamTrack) || null;
+}
+
+async function publishSynthetic(label) {
+  const lp = room.localParticipant;
+  if (!window.testState.localVideoTrack) {
+    const video = createClockVideoTrack(label);
+    const audio = audioUrl
+      ? await createSpeechAudioTrack(audioUrl)
+      : createToneAudioTrack(audioToneHz);
+    await ensureAudioContextRunning(audio.audioCtx);
+    window.testState.localVideoTrack = video;
+    window.testState.localAudioTrack = audio;
+    const localTile = tiles.get(localTileKey);
+    if (video.track && localTile) {
+      localTile.videoEl.srcObject = new MediaStream([video.track.clone()]);
+    }
+  }
+  await unpublishAll(false);
+  await lp.publishTrack(window.testState.localVideoTrack.track, {
+    name: 'camera',
+    source: Track.Source.Camera,
+    simulcast: false,
   });
-  muteAllBtn.disabled = false;
-  setNotice('You can speak now.');
+  await lp.publishTrack(window.testState.localAudioTrack.track, {
+    name: 'microphone',
+    source: Track.Source.Microphone,
+  });
+  if (muted) await applyMediaState();
 }
 
 async function connectRoom(wsUrl, roomToken, { mode, label }) {
   setStatus('Connecting…');
   await room.connect(wsUrl, roomToken);
 
-  const localTile = tiles.get(localTileKey);
-
-  await permissionToSpeak();
   setStatus('Publishing tracks…');
-  if (mode === 'real') {
-    // LiveKit-managed capture (not raw getUserMedia tracks) so the device can
-    // be switched mid-call with room.switchActiveDevice. A missing or blocked
-    // device must not keep the user out of the call.
-    const lp = room.localParticipant;
-    const failures = [];
-    // Devices switched off in Settings stay off when joining.
-    try {
-      if (mediaEnabled.mic) await lp.setMicrophoneEnabled(true, deviceOpts('audioinput'));
-    } catch (err) {
-      failures.push(`microphone (${err.message})`);
-    }
-    try {
-      if (mediaEnabled.cam) {
-        await lp.setCameraEnabled(true, {
-          ...deviceOpts('videoinput'),
-          resolution: cameraResolution(),
-        });
-      }
-    } catch (err) {
-      failures.push(`camera (${err.message})`);
-    }
-    if (failures.length) setError(`Could not start ${failures.join(' and ')}`);
-    if (devicePrefs.audiooutput && supportsOutputSelection()) {
-      await room.switchActiveDevice('audiooutput', devicePrefs.audiooutput).catch(() => {});
-    }
-    refreshLocalPreview();
-    const mic = lp.getTrackPublication(Track.Source.Microphone);
-    window.testState.localAudioTrack = (mic && mic.track && mic.track.mediaStreamTrack) || null;
-  } else {
-    const video = createClockVideoTrack(label);
-    const audio = audioUrl
-      ? await createSpeechAudioTrack(audioUrl)
-      : createToneAudioTrack(audioToneHz);
-
-    await ensureAudioContextRunning(audio.audioCtx);
-
-    window.testState.localVideoTrack = video;
-    window.testState.localAudioTrack = audio;
-
-    if (video.track && localTile) {
-      const previewStream = new MediaStream([video.track.clone()]);
-      localTile.videoEl.srcObject = previewStream;
-    }
-
-    await room.localParticipant.publishTrack(video.track, {
-      name: 'camera',
-      source: Track.Source.Camera,
-      simulcast: false,
-    });
-    await room.localParticipant.publishTrack(audio.track, {
-      name: 'microphone',
-      source: Track.Source.Microphone,
-    });
+  publishLocal = mode === 'real' ? publishReal : () => publishSynthetic(label);
+  if (canPublishNow()) await publishLocal();
+  else onPublishPermission(); // publishes later
+  if (mode === 'real' && devicePrefs.audiooutput && supportsOutputSelection()) {
+    await room.switchActiveDevice('audiooutput', devicePrefs.audiooutput).catch(() => {});
   }
+  if (!maySpeak) return;
 
   if (localTileKey && mode !== 'real') {
     const t = tiles.get(localTileKey);

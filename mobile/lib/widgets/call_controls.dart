@@ -19,9 +19,8 @@ class _CallControlsWidgetState extends State<CallControlsWidget> {
 
   @override
   Widget build(BuildContext context) {
-    final local = widget.controller.room?.localParticipant;
-    final micEnabled = local?.isMicrophoneEnabled() ?? false;
-    final camEnabled = local?.isCameraEnabled() ?? false;
+    final micEnabled = widget.controller.microphoneOn;
+    final camEnabled = widget.controller.cameraOn;
 
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceEvenly,

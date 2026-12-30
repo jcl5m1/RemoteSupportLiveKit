@@ -44,7 +44,10 @@ class _CallScreenState extends ConsumerState<CallScreen> {
 
   /// A supporter who joins or comes back while this screen is open.
   void _onState(CallState? before, CallState now) {
-    if ((before?.waitsForNotice ?? false) && !now.waitsForNotice) _announce(canSpeakText);
+    if (before != null && before.waitsForNotice != now.waitsForNotice) {
+      final muted = !ref.read(callControllerProvider.notifier).microphoneOn;
+      _announce(now.waitsForNotice ? waitForNoticeText : '$canSpeakText${muted ? ' You are muted.' : ''}');
+    }
     if (before?.remoteHuman?.sid == now.remoteHuman?.sid) return;
     final supporter = _supporterIn(now);
     setState(() => _supporter = supporter);

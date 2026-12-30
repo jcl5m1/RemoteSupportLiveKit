@@ -174,7 +174,6 @@ class _LobbyScreenState extends State<LobbyScreen> {
   @override
   Widget build(BuildContext context) {
     final starting = _fresh && !_codeEdited;
-    const label = TextStyle(fontSize: 12, color: Color(0xFF9AA0A6));
     return Scaffold(
       backgroundColor: const Color(0xFF202124),
       body: SafeArea(
@@ -210,9 +209,9 @@ class _LobbyScreenState extends State<LobbyScreen> {
                       ),
                     ),
                     const SizedBox(height: 16),
-                    const Text('Name', key: Key('nameField'), style: label),
+                    const _FieldLabel('Name', key: Key('nameField')),
                     const SizedBox(height: 4),
-                    TextField(
+                    _Labelled('Name', TextField(
                       key: const Key('nameInput'),
                       controller: _name,
                       focusNode: _nameFocus,
@@ -228,13 +227,13 @@ class _LobbyScreenState extends State<LobbyScreen> {
                           counterText: '',
                           isDense: true,
                           border: const OutlineInputBorder()),
-                    ),
+                    )),
                     const SizedBox(height: 12),
-                    const Text('Meeting code', key: Key('codeField'), style: label),
+                    const _FieldLabel('Meeting code', key: Key('codeField')),
                     const SizedBox(height: 4),
                     Row(children: [
                       Expanded(
-                        child: TextField(
+                        child: _Labelled('Meeting code', TextField(
                           key: const Key('callCodeInput'),
                           controller: _code,
                           maxLength: 64,
@@ -260,7 +259,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                             setState(() => _codeEdited = true);
                             _refreshInfo();
                           },
-                        ),
+                        )),
                       ),
                       const SizedBox(width: 8),
                       IconButton.outlined(
@@ -316,4 +315,25 @@ class _LobbyScreenState extends State<LobbyScreen> {
       ),
     );
   }
+}
+
+/// The visible label above a field. A screen reader gets it with the field.
+class _FieldLabel extends StatelessWidget {
+  final String text;
+  const _FieldLabel(this.text, {super.key});
+
+  @override
+  Widget build(BuildContext context) => ExcludeSemantics(
+        child: Text(text, style: const TextStyle(fontSize: 12, color: Color(0xFF9AA0A6))),
+      );
+}
+
+class _Labelled extends StatelessWidget {
+  final String label;
+  final Widget field;
+  const _Labelled(this.label, this.field);
+
+  @override
+  Widget build(BuildContext context) =>
+      MergeSemantics(child: Semantics(label: label, child: field));
 }

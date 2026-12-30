@@ -115,7 +115,7 @@ _ENDS_NEGATED = re.compile(rf"\b{_NEGATION}$")
 _ONLY_NEGATED = re.compile(_NEGATION)
 # The word before the phrase gives it another meaning: "he had to hang up".
 _OTHER_MEANING = re.compile(
-    rf"\b(?:{_NEGATION}|to|if|when|will|would|did|does|do|should|must|may|might|always|say|said"
+    rf"\b(?:{_NEGATION}|to|if|when|will|would|did|does|do|should|must|may|might|always|say|said|can|could"
     r"|says|i|you|they|we|he|she|people|who|the|a|my)$"
 )
 # "The name is hang up", but also "I don't know who that is hang up".
@@ -198,6 +198,28 @@ def end_request(text: str) -> EndRequest:
             stranger = stranger or bool(_STRANGER.search(words))
             before = words
     return found
+
+
+# Any words about the end of a call. While a supporter without sign-in is there,
+# the agent asks about each sentence with such words that is not a clear request: a
+# question too much is fine, silence is not. So the rules above need no more cases.
+_END_WORDS = re.compile(
+    r"\b(?:hang(?:s|ing)? (?:\w+ ){0,2}up|hung up|hangup|hang app|disconnect\w*"
+    r"|(?:end|stop|leave|finish|close|cut|drop|terminate|quit)(?:ing)?(?: off)?"
+    r"(?: (?:the|this|that|my))?(?: phone)? call(?:ing)?|(?:and|in the) call$|^end (?:it|this|that)$"
+    r"|(?:end|stop) (?:it|this|that) (?:now|please)|(?:want|like) to (?:end|stop) (?:it|this|that)"
+    r"|get rid of|go away|get out|(?:kick|remove|throw|send|make|get) (?:him|her|them|that|this)\b"
+    r"|(?:don't|do not) (?:know|trust|want) (?:him|her|them)\b)"
+)
+
+
+def has_end_words(text: str) -> bool:
+    words = _words(text)
+    # Not the agent's own words from the speaker of the phone.
+    own = "say hang up and i will end the call" in words or (
+        len(words.split()) >= 4 and any(words in _words(t) for t in (CLIP_TEXT, CONFIRM_TEXT))
+    )
+    return bool(_END_WORDS.search(words)) and not own
 
 
 # --- the notice ---------------------------------------------------------
@@ -287,7 +309,7 @@ class JoinNotice:
         self._claimed_until = 0.0
         self._last_words = ("", 0.0)
         self._tasks: set[asyncio.Task] = set()
-        self._notices: dict[str, asyncio.Task] = {}  # by identity
+        self._notices: dict[str, tuple[str, asyncio.Task]] = {}  # sid, task; by identity
         self._joins: dict[str, list[float]] = {}  # by identity
         self._permissions: dict[str, asyncio.Lock] = {}  # by identity
         self._audio: dict[str, asyncio.Task[tuple[str, list[rtc.AudioFrame]]]] = {}  # by name
@@ -298,15 +320,19 @@ class JoinNotice:
             if p.identity.startswith("support-"):
                 now = time.monotonic()
                 joins = [t for t in self._joins.get(p.identity, []) if now - t < 60]
-                self._joins[p.identity] = [*joins, now]
-                self._start_notice(p, too_often=len(joins) >= MAX_JOINS_PER_MINUTE)
+                too_often = len(joins) >= MAX_JOINS_PER_MINUTE
+                # A refused join does not count, so the person can soon come back.
+                self._joins[p.identity] = joins if too_often else [*joins, now]
+                self._start_notice(p, too_often=too_often)
             elif p.identity == self._state.caller_identity:
                 # The caller was away and could have missed it.
                 self._announce_present()
 
         @self._room.on("participant_disconnected")
         def _on_disconnect(p: rtc.RemoteParticipant) -> None:
-            if (notice := self._notices.pop(p.identity, None)) is not None:
+            sid, notice = self._notices.get(p.identity, ("", None))
+            if notice is not None and sid == p.sid:  # not the notice of a newer connection
+                del self._notices[p.identity]
                 notice.cancel()
 
         @self._session.on("user_input_transcribed")
@@ -319,7 +345,18 @@ class JoinNotice:
     def claims(self, text: str) -> bool:
         """These words can be for this class: do not send them to the LLM. Without
         a side effect, because the LLM request can start before the end of the turn."""
-        return time.monotonic() < self._confirm_until or end_request(text) is not EndRequest.NO
+        return time.monotonic() < self._confirm_until or self._request(text) is not EndRequest.NO
+
+    def _request(self, text: str) -> EndRequest:
+        request = end_request(text)
+        if request is EndRequest.NO and self._unverified_here() and has_end_words(text):
+            return EndRequest.ASK
+        return request
+
+    def _unverified_here(self) -> bool:
+        return any(
+            i.startswith(UNVERIFIED_SUPPORT_PREFIX) for i in self._room.remote_participants
+        )
 
     def claims_turn(self) -> bool:
         """The last words of the caller were for this class: no reply to them."""
@@ -334,14 +371,20 @@ class JoinNotice:
         if not words:
             return
         self._last_words = (words, now)
-        request = end_request(text)
+        clear = end_request(text)
+        request = self._request(text)
         if now - at < 4 and _ENDS_NEGATED.search(before):
-            request = EndRequest.NO  # "Do not ... hang up", with a pause
+            # "Do not ... hang up", with a pause
+            clear = EndRequest.NO
+            request = min(request, EndRequest.ASK) if self._unverified_here() else clear
         confirming = now < self._confirm_until
         self._confirm_until = 0.0
-        if confirming and words in _YES_WORDS or confirming and request is EndRequest.ASK:
-            request = EndRequest.YES
-        if request is EndRequest.NO and not (confirming and words.startswith("no")):
+        if confirming:
+            if re.match(rf"no\b|(?:.* )?{_NEGATION}\b", words) and clear is not EndRequest.YES:
+                request = EndRequest.NO  # "No, don't hang up"
+            elif words in _YES_WORDS or clear is not EndRequest.NO:
+                request = EndRequest.YES
+        if request is EndRequest.NO and not confirming:
             return
         self._claimed_until = now + 5
         logger.info("the caller possibly asked to end the call: %s", request.name)
@@ -361,8 +404,8 @@ class JoinNotice:
     def _start_notice(self, p: rtc.RemoteParticipant, *, too_often: bool = False) -> None:
         """One notice for each person: a new join replaces the old one."""
         if (old := self._notices.get(p.identity)) is not None:
-            old.cancel()
-        self._notices[p.identity] = self._spawn(self._announce(p, too_often))
+            old[1].cancel()
+        self._notices[p.identity] = (p.sid, self._spawn(self._announce(p, too_often)))
 
     def _caller_here(self) -> rtc.RemoteParticipant | None:
         return self._room.remote_participants.get(self._state.caller_identity)
@@ -400,10 +443,9 @@ class JoinNotice:
         verified = p.attributes.get("verified") == "true" and not p.identity.startswith(
             UNVERIFIED_SUPPORT_PREFIX
         )
-        if verified and too_often:
-            return
         if verified:
-            await asyncio.sleep(self._delay)
+            # A bad connection: wait until it is quiet, but always say who is there.
+            await asyncio.sleep(self._delay * (5 if too_often else 1))
             await self._say(notice_text(p.name or "", verified=True))
             self._log_notice(VERIFIED_LOG)
             return

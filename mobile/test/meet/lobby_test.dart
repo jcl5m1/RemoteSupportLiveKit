@@ -85,6 +85,15 @@ void main() {
     expect(find.text('Ready to join?'), findsOneWidget);
   });
 
+  testWidgets('a screen reader says the label of each field, also with a text in it', (t) async {
+    final handle = t.ensureSemantics();
+    await t.pumpWidget(lobby(code: 'team-standup'));
+    await t.pumpAndSettle();
+    expect(t.getSemantics(find.byKey(const Key('nameInput'))).label, startsWith('Name'));
+    expect(t.getSemantics(find.byKey(const Key('callCodeInput'))).label, startsWith('Meeting code'));
+    handle.dispose();
+  });
+
   testWidgets('a name is necessary to join', (t) async {
     SharedPreferences.setMockInitialValues({});
     await t.pumpWidget(lobby(code: 'team-standup'));

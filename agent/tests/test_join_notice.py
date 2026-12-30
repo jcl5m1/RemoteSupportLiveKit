@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Self
@@ -39,6 +40,7 @@ from agent.replay import build_context
 from agent.state import AgentMode, SessionState
 from agent.support_transcriber import SupportTranscriber
 
+from .end_phrases import END, MAYBE, OTHER
 from .test_agent_core import _FakeSink, _turn
 from .test_agent_tts import _ReplyLLM
 from .test_agent_tts import _Speaker as _FastSpeaker
@@ -125,6 +127,26 @@ def test_unclear_end_requests_need_a_yes(text):
 )
 def test_other_speech_does_not_end_the_call(text):
     assert end_request(text) is EndRequest.NO
+
+
+async def test_words_about_the_end_are_never_ignored_with_an_unverified_supporter():
+    async with _Call(UNVERIFIED) as call:
+        request = call.notice._request
+        assert [t for t in (*END, *MAYBE) if request(t) is EndRequest.NO] == []
+        assert [t for t in OTHER if request(t) is EndRequest.YES] == []
+        assert request("I hang up my coat") is EndRequest.ASK  # better than silence
+        assert request("What is this button?") is EndRequest.NO
+        for own in (CLIP_TEXT, CONFIRM_TEXT, notice_text("Dana", verified=False)):
+            assert request(own) is EndRequest.NO
+        await call.settle()
+
+
+async def test_without_such_a_supporter_only_the_rules_count():
+    async with _Call(_person("support-abc", "Ann", "true")) as call:
+        await call.settle()
+        assert call.notice._request("Hang up.") is EndRequest.YES
+        assert call.notice._request("I hang up my coat") is EndRequest.NO
+        assert [t for t in OTHER if call.notice._request(t) is EndRequest.YES] == []
 
 
 class _Room(rtc.EventEmitter):
@@ -427,6 +449,39 @@ async def test_a_slow_voice_makes_the_audio_once_for_many_joins():
         assert len(call.voice.texts) == 1 and len(call.permitted) == 1
 
 
+async def test_a_supporter_with_sign_in_and_many_joins_is_announced_and_stays():
+    async with _Call() as call:
+        for _ in range(8):
+            person = _person("support-abc", "Ann", "true")
+            call.room.join(person)
+            await asyncio.sleep(0)
+            call.room.leave(person)
+        await call.join(_person("support-abc", "Ann", "true"))
+        assert call.said[-1] == notice_text("Ann", verified=True) and call.removed == []
+
+
+async def test_a_late_leave_of_the_old_connection_keeps_the_new_notice():
+    async with _Call() as call:
+        old = _person("support-guest-1", "Dana", "false")
+        call.room.join(old)
+        call.room.join(_person("support-guest-1", "Dana", "false"))
+        call.room.emit("participant_disconnected", old)
+        await call.settle()
+        assert len(call.permitted) == 1
+
+
+async def test_refused_joins_do_not_extend_the_pause(monkeypatch):
+    async with _Call() as call:
+        for _ in range(join_notice.MAX_JOINS_PER_MINUTE + 3):
+            person = _person("support-guest-1", "Dana", "false")
+            call.room.join(person)
+            call.room.leave(person)
+        now = time.monotonic()
+        monkeypatch.setattr(join_notice.time, "monotonic", lambda: now + 61)
+        await call.join()
+        assert len(call.permitted) == 1
+
+
 async def test_the_right_to_speak_ends_with_each_connection():
     """LiveKit gives the client a token that still has the right."""
     async with _Call() as call:
@@ -530,7 +585,9 @@ async def test_the_caller_ends_the_call_by_voice(ai_enabled):
 
 
 @pytest.mark.parametrize(
-    ("answer", "ends"), [("Yes.", True), ("End call.", True), ("No.", False), ("What?", False)]
+    ("answer", "ends"),
+    [("Yes.", True), ("End call.", True), ("Hang up.", True), ("No.", False), ("What?", False),
+     ("No, don't hang up.", False), ("Please don't end the call", False), ("Don't.", False)],
 )
 async def test_an_unclear_request_needs_an_answer(answer, ends):
     async with _Call() as call:
@@ -542,6 +599,16 @@ async def test_an_unclear_request_needs_an_answer(answer, ends):
         if not ends:
             await call.hear("Yes.")  # the question is over
             assert call.requests == []
+
+
+async def test_a_coat_does_not_answer_the_question():
+    async with _Call(UNVERIFIED) as call:
+        await call.settle()
+        await call.hear("Disconnect.")
+        await call.hear("I hang up my coat.")
+        assert call.requests == [] and call.said[-1] == CONFIRM_TEXT  # asked again
+        await call.hear("No, don't hang up.")
+        assert call.requests == [] and call.said[-1] == "The call goes on."
 
 
 async def test_a_negation_before_a_pause():

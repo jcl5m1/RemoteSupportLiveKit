@@ -45,6 +45,9 @@ class CallController extends StateNotifier<CallState> {
   String? _sessionId;
   String? _lastWsUrl;
   String? _supportToken;
+  // What the person wants; without the permission to speak, nothing is sent.
+  bool _micOn = true, _cameraOn = true;
+  Future<void> _publishing = Future.value();
 
   CallController(this._apiClient) : super(const CallState(myRole: Role.caller));
 
@@ -64,6 +67,7 @@ class CallController extends StateNotifier<CallState> {
     bool signedIn = false,
   }) async {
     _supportToken = supportToken;
+    _micOn = _cameraOn = true;
     _sessionId = sessionId;
     _lastWsUrl = wsUrl;
     // A new state: nothing of an earlier call stays.
@@ -118,9 +122,38 @@ class CallController extends StateNotifier<CallState> {
     }
   }
 
+  /// A camera or a microphone that is missing or not permitted must not end the
+  /// call: the person can still hear, and the buttons show what is off.
   Future<void> _publish() async {
-    await _room?.localParticipant?.setCameraEnabled(true);
-    await _room?.localParticipant?.setMicrophoneEnabled(true);
+    final local = _room?.localParticipant;
+    try {
+      // The server removed the older tracks with the permission to speak.
+      if (local != null && local.trackPublications.isNotEmpty) await local.unpublishAllTracks();
+    } catch (e) {
+      debugPrint('Old tracks not removed: $e');
+    }
+    try {
+      if (_micOn) await local?.setMicrophoneEnabled(true);
+    } catch (e) {
+      debugPrint('Microphone not started: $e');
+    }
+    try {
+      if (_cameraOn) await local?.setCameraEnabled(true);
+    } catch (e) {
+      debugPrint('Camera not started: $e');
+    }
+  }
+
+  void _onPermission(bool canPublish) {
+    if (canPublish != state.waitsForNotice) return; // no change
+    state = state.copyWith(waitsForNotice: !canPublish);
+    if (!canPublish) return;
+    // One after the other: the permission can change while the camera starts.
+    _publishing = _publishing.then((_) async {
+      if (state.waitsForNotice) return;
+      await _publish();
+      if (mounted) state = state.copyWith();
+    });
   }
 
   void _listen() {
@@ -136,13 +169,9 @@ class CallController extends StateNotifier<CallState> {
         } else if (event is ParticipantDisconnectedEvent) {
           _onParticipantDisconnected(event.participant);
         } else if (event is ParticipantPermissionsUpdatedEvent) {
-          if (state.waitsForNotice &&
-              event.participant is LocalParticipant &&
-              event.permissions.canPublish) {
-            state = state.copyWith(waitsForNotice: false);
-            await _publish();
-            state = state.copyWith();
-          }
+          // The assistant takes the permission away when it repeats the notice
+          // (the caller or the assistant came back, or a new connection).
+          if (event.participant is LocalParticipant) _onPermission(event.permissions.canPublish);
         } else if (event is TrackSubscribedEvent) {
           // Force a rebuild so new renderers attach.
           state = state.copyWith();
@@ -421,17 +450,24 @@ class CallController extends StateNotifier<CallState> {
 
   // Shared in-call controls.
 
+  bool get microphoneOn =>
+      state.waitsForNotice ? _micOn : _room?.localParticipant?.isMicrophoneEnabled() ?? false;
+  bool get cameraOn =>
+      state.waitsForNotice ? _cameraOn : _room?.localParticipant?.isCameraEnabled() ?? false;
+
   Future<void> toggleMicrophone() async {
     final local = _room?.localParticipant;
     if (local == null) return;
-    await local.setMicrophoneEnabled(!local.isMicrophoneEnabled());
+    _micOn = !microphoneOn;
+    if (!state.waitsForNotice) await local.setMicrophoneEnabled(_micOn);
     state = state.copyWith();
   }
 
   Future<void> toggleCamera() async {
     final local = _room?.localParticipant;
     if (local == null) return;
-    await local.setCameraEnabled(!local.isCameraEnabled());
+    _cameraOn = !cameraOn;
+    if (!state.waitsForNotice) await local.setCameraEnabled(_cameraOn);
     state = state.copyWith();
   }
 

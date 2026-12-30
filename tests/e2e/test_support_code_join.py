@@ -126,6 +126,49 @@ def test_code_and_name_then_reconnect(browser: Browser) -> None:
     expect(page.get_by_role("button", name="Reconnect to your last call")).to_be_hidden()
 
 
+SENDS = """() => [...window.testState.room.remoteParticipants.values()]
+    .filter(p => p.identity.startsWith('support-'))
+    .some(p => [...p.trackPublications.values()].filter(
+        t => t.isSubscribed && t.track && !t.isMuted).length === %d)"""
+
+
+def _spoken(page: Page, count: int) -> None:
+    """The supporter's page said "You can speak now" so many times."""
+    page.wait_for_function(
+        "n => (window.testState.notices || []).filter(t => t.startsWith('You can speak')).length === n",
+        arg=count,
+        timeout=90_000,
+    )
+
+
+def test_supporter_is_heard_again_after_each_repeated_notice(browser: Browser) -> None:
+    """The permission to speak goes away and comes back; the tracks must too."""
+    call, caller = _caller(browser)
+    page = _support_page(browser, call["join_code"])
+    _join(page, "Dana")
+    page.get_by_role("button", name="Agree and join").click()
+    _spoken(page, 1)
+    caller.wait_for_function(SENDS % 2, timeout=20_000)
+
+    caller.reload()  # the caller comes back
+    page.wait_for_function("(window.testState.notices || []).length === 3", timeout=30_000)
+    assert "cannot hear you yet" in page.evaluate("window.testState.notices[2]")
+    expect(page.locator("#muteAllBtn")).to_be_disabled()
+    _spoken(page, 2)
+    caller.wait_for_function(SENDS % 2, timeout=20_000)
+
+    # A new connection of the supporter, muted: it stays muted.
+    page.locator("#muteAllBtn").click()
+    caller.wait_for_function(SENDS % 0, timeout=20_000)
+    page.evaluate("window.testState.room.simulateScenario('full-reconnect')")
+    _spoken(page, 3)
+    page.wait_for_timeout(2000)
+    assert caller.evaluate(SENDS % 0)
+    page.locator("#muteAllBtn").click()
+    caller.wait_for_function(SENDS % 2, timeout=20_000)
+    _end(call)
+
+
 def test_wrong_code_and_refused_consent(browser: Browser) -> None:
     call, _caller_page = _caller(browser)
     page = _support_page(browser, "")
