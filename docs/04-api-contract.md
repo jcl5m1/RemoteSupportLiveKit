@@ -562,7 +562,7 @@ handler idempotent, because LiveKit retries.
 | `participant_joined` | upsert `session_participants`; set `started_at` if null (caller or support only); if support → notify agent of mode change; if caller or support and `recording_enabled` → **start Participant Egress** for that person (idempotent: one live egress per role; 429 → background retry) |
 | `track_published` | same idempotent Participant Egress start as a fallback (skip agent, skip if `recording_enabled=false`); when both humans have a recording row or this event supplies the second role, start Room Composite Egress |
 | `track_unpublished` | no-op (egress ends on its own) |
-| `participant_left` | set `left_at`; if a human left → mode `WRAP_UP`; log a dropped connection |
+| `participant_left` | set `left_at`; the mode follows the people who stay: caller alone `SOLO`, no caller `WRAP_UP` (it ends when the caller is back); log a dropped connection |
 | `participant_connection_aborted` | log a dropped connection |
 | `egress_started` | `recordings.state = active` |
 | `egress_updated` | mirror state |

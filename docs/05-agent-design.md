@@ -117,7 +117,7 @@ does not get it, and the prompt has other fixed rules. They also cannot switch t
 |---|---|---|---|---|
 | `SOLO` | caller present, support absent | **Active** — greets, triages, asks clarifying questions | caller | The agent is the front line |
 | `ASSISTED` | support present | **Silent by default.** Speaks only on direct address | caller + support | Handoff behavior |
-| `WRAP_UP` | a human leaves, or `/agent/mode` forced | Text-only summary; spoken only if still in a 1:1 with the caller | both | Writes a summary utterance |
+| `WRAP_UP` | the caller leaves (until they are back), or `/agent/mode` forced | Text-only summary; spoken only if still in a 1:1 with the caller | both | Writes a summary utterance |
 
 Transitions are driven by `ctx.room.on("participant_connected" / "participant_disconnected")`
 filtered on the role prefix, and reported to the backend via

@@ -890,3 +890,20 @@ async def test_the_audio_stays_on_while_another_text_waits():
         call.speaker.release()
         await asyncio.wait_for(second, 10)
         assert not call.session.output.audio_enabled
+
+
+@pytest.mark.parametrize("supporter", [True, False])
+async def test_the_mode_when_the_caller_comes_back(supporter):
+    """Not the prompt for the end of the call (#2718)."""
+    state = SessionState(session_id="s", caller_identity="caller-1")
+    agent = SupportAgent(state, sink=_FakeSink())
+    room = _Room(*([UNVERIFIED] if supporter else []))
+    set_mode = _wire_mode_transitions(SimpleNamespace(room=room), None, agent, state, None)
+    await set_mode(_mode_at_start(room, state))
+    room.leave(CALLER)
+    await asyncio.sleep(0.01)
+    assert state.mode is AgentMode.WRAP_UP
+    room.join(_person("caller-1", "Sam"))
+    await asyncio.sleep(0.01)
+    assert state.mode is (AgentMode.ASSISTED if supporter else AgentMode.SOLO)
+    assert agent.instructions == compose_instructions(state.mode, support_unverified=supporter)
