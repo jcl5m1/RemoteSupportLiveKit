@@ -26,6 +26,8 @@ from app.models import (
 from app.services import egress, failures, idle_sweeper
 from app.services.livekit_tokens import role_from_identity, room_name_for
 
+from .conftest import recordings_started
+
 NOW = datetime.now(UTC)
 SERVICE = {"X-Service-Key": get_settings().service_api_key}
 AGENT_ID = "agent-AJ_u3kFjLPVhJ"  # the SDK's form: "agent-" + job id
@@ -154,6 +156,7 @@ async def test_agent_join_is_saved_and_is_not_a_human(app) -> None:
         event = _event("track_published", sid, identity)
         event.track.type = api.TrackType.AUDIO
         await _handle_track_published(_request(app), event)
+        await recordings_started()
 
     assert calls == ["caller-1"]  # no agent egress, no composite for one human
     async with failures.AsyncSessionLocal() as db:
@@ -278,6 +281,7 @@ async def test_refused_recording_is_cleared_when_a_later_start_works(app) -> Non
     sid = await _session()
     joined = _event("participant_joined", sid, "caller-1")
     await _handle_participant_joined(_request(app), joined)
+    await recordings_started()
     [row] = await _rows(sid)
     assert row.failure_type == "recording_refused"
     assert row.detail == {
@@ -285,6 +289,7 @@ async def test_refused_recording_is_cleared_when_a_later_start_works(app) -> Non
     }
     Egress.fail = False
     await _handle_participant_joined(_request(app), joined)
+    await recordings_started()
     assert await _rows(sid) == []
 
 

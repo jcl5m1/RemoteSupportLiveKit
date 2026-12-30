@@ -4,7 +4,8 @@ Two non-negotiables:
   * Verify the signature before parsing the body.
   * Return 200 fast and make every handler idempotent -- LiveKit retries, and a
     duplicate ``participant_joined`` or ``track_published`` must not start a
-    second egress.
+    second egress. A recording starts in the background: LiveKit repeats an event
+    that got no answer, and holds the later events of the room (#2756).
 
 Event -> action table is in docs/04-api-contract.md § webhooks.
 """
@@ -15,12 +16,14 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Request, Response
 from livekit import api
 from livekit.api.access_token import TokenVerifier
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from ..config import get_settings
 from ..db import AsyncSessionLocal
@@ -50,12 +53,26 @@ _background_tasks: set[asyncio.Task[None]] = set()
 _pending_participant_retries: set[tuple[uuid.UUID, ParticipantRole]] = set()
 
 
-def _spawn(coro, on_done: Callable[[], None] | None = None) -> None:
+@dataclass
+class _Start:
+    """The start of one person's recording that runs now."""
+
+    identity: str
+    published: bool  # the person sends a track: the composite can start
+    again: bool = False  # an event came during the start: look one time more
+    task: asyncio.Task[None] | None = None
+
+
+_starting: dict[tuple[uuid.UUID, ParticipantRole], _Start] = {}
+
+
+def _spawn(coro, on_done: Callable[[], None] | None = None) -> asyncio.Task[None]:
     task = asyncio.create_task(coro)
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
     if on_done is not None:
         task.add_done_callback(lambda _t: on_done())
+    return task
 
 
 @router.post("/livekit")
@@ -147,8 +164,110 @@ def _event_time(event) -> datetime:
     return datetime.fromtimestamp(created, UTC) if created else datetime.now(UTC)
 
 
+def _start_recording(
+    lkapi: api.LiveKitAPI,
+    session_id: uuid.UUID,
+    role: ParticipantRole,
+    identity: str,
+    *,
+    published: bool,
+) -> None:
+    """Start the recording in the background. One start at a time for each person: an
+    event during a start is not lost, it makes the start look again."""
+    key = (session_id, role)
+    start = _starting.get(key)
+    if start is not None:
+        start.identity = identity
+        start.published = start.published or published
+        start.again = True
+        return
+    start = _starting[key] = _Start(identity, published)
+    start.task = _spawn(_run_start(lkapi, session_id, role, start))
+
+
+async def _run_start(
+    lkapi: api.LiveKitAPI, session_id: uuid.UUID, role: ParticipantRole, start: _Start
+) -> None:
+    try:
+        while True:
+            start.again = False
+            try:
+                async with AsyncSessionLocal() as db:
+                    session = await db.get(Session, session_id)
+                if session is None or not session.recording_enabled:
+                    return
+                await _ensure_participant_egress(lkapi, session, role, start.identity)
+                if start.published:
+                    await _ensure_composite(lkapi, session, role)
+            except Exception:  # noqa: BLE001
+                logger.exception("start of the recording failed for %s", role.value)
+            if not start.again:
+                return
+    finally:  # no await since the check of ``again``: no event gets lost
+        del _starting[(session_id, role)]
+
+
+async def finish_starts(seconds: float) -> None:
+    """Before the backend stops: let the starts that run now save their rows."""
+    if tasks := [start.task for start in _starting.values() if start.task is not None]:
+        _, late = await asyncio.wait(tasks, timeout=seconds)
+        if late:
+            logger.error("%d start(s) of a recording did not finish before the stop", len(late))
+
+
+async def resume_recordings(lkapi: api.LiveKitAPI) -> None:
+    """After a start of the backend: record the people whose start got lost with the
+    old process. LiveKit does not send their events again."""
+    async with AsyncSessionLocal() as db:
+        rows = (
+            await db.execute(
+                select(Session.id, Session.room_name)
+                .join(SessionParticipant, SessionParticipant.session_id == Session.id)
+                .where(
+                    Session.state == SessionState.ACTIVE,
+                    Session.ended_at.is_(None),
+                    Session.recording_enabled.is_(True),
+                    SessionParticipant.role.in_(egress.HUMAN_ROLES),
+                    SessionParticipant.left_at.is_(None),
+                )
+                .distinct()
+            )
+        ).all()
+    for session_id, room_name in rows:
+        try:
+            await _resume_room(lkapi, session_id, room_name)
+        except Exception as exc:  # noqa: BLE001 -- the room can be gone
+            logger.warning("no check of the recordings of %s: %s", session_id, exc)
+
+
+async def _resume_room(lkapi: api.LiveKitAPI, session_id: uuid.UUID, room_name: str) -> None:
+    people = await lkapi.room.list_participants(api.ListParticipantsRequest(room=room_name))
+    # The old process can stop between LiveKit's yes and the row. Without this, the
+    # person gets two recordings.
+    running = await lkapi.egress.list_egress(
+        api.ListEgressRequest(room_name=room_name, active=True)
+    )
+    async with AsyncSessionLocal() as db:
+        for info in running.items:
+            await egress.apply_egress_info(db, session_id, info)
+        try:
+            await db.commit()
+        except IntegrityError:  # a webhook made the same row at this moment
+            await db.rollback()
+    session = await _session_by_room(room_name)
+    if session is None:
+        return
+    for person in people.participants:
+        role = _role_for_identity(session, person.identity)
+        if role not in egress.HUMAN_ROLES:
+            continue
+        published = any(track.type != api.TrackType.DATA for track in person.tracks)
+        if published or not person.identity.startswith(UNVERIFIED_SUPPORT_PREFIX):
+            _start_recording(lkapi, session_id, role, person.identity, published=published)
+
+
 async def _ensure_participant_egress(
-    request: Request, session: Session, role: ParticipantRole, identity: str
+    lkapi: api.LiveKitAPI, session: Session, role: ParticipantRole, identity: str
 ) -> None:
     """Start the person's Participant Egress if it is not running yet.
 
@@ -158,7 +277,6 @@ async def _ensure_participant_egress(
     """
     if settings.recorder_mode == "own":
         return  # our recorder; recorder.watch starts the egress if it fails
-    lkapi = request.app.state.lkapi
     try:
         await egress.start_participant_egress(lkapi, session, role, identity)
     except Exception as exc:  # noqa: BLE001
@@ -174,6 +292,37 @@ async def _ensure_participant_egress(
         else:
             logger.exception("start_participant_egress failed for %s", role.value)
             await failures.recording_refused(session.id, RecordingKind.PARTICIPANT, role, exc)
+
+
+async def _ensure_composite(
+    lkapi: api.LiveKitAPI, session: Session, role: ParticipantRole
+) -> None:
+    """Start the room composite once both humans have a recording row (started on
+    join). ``role`` sends a track, so it counts also without a row: an early egress
+    webhook can make the row without a role, and a start can still be retried."""
+    if not failures.egress_makes_composite():
+        return
+    async with AsyncSessionLocal() as db:
+        roles = set(
+            await db.scalars(
+                select(Recording.role)
+                .where(
+                    Recording.session_id == session.id,
+                    Recording.role.in_(egress.HUMAN_ROLES),
+                )
+                .distinct()
+            )
+        )
+    if not roles | {role} >= set(egress.HUMAN_ROLES):
+        return
+    try:
+        await egress.start_room_composite_egress(lkapi, session)
+    except Exception as exc:  # noqa: BLE001
+        if egress.is_concurrency_limit(exc):
+            _spawn(egress.start_room_composite_egress_with_retry(lkapi, session.id))
+        else:
+            logger.exception("start_room_composite_egress failed")
+            await failures.recording_refused(session.id, RecordingKind.ROOM_COMPOSITE, None, exc)
 
 
 async def _handle_room_started(request: Request, event) -> None:
@@ -297,7 +446,9 @@ async def _handle_participant_joined(request: Request, event) -> None:
         # to the caller, and then ``track_published`` starts it.
         silent = identity.startswith(UNVERIFIED_SUPPORT_PREFIX)
         if role in egress.HUMAN_ROLES and session.recording_enabled and not silent:
-            await _ensure_participant_egress(request, session, role, identity)
+            _start_recording(
+                request.app.state.lkapi, session.id, role, identity, published=False
+            )
 
 
 async def _handle_track_published(request: Request, event) -> None:
@@ -306,77 +457,15 @@ async def _handle_track_published(request: Request, event) -> None:
     track = event.track
 
     session = await _session_by_room(room_name)
-    if session is None:
+    if session is None or not session.recording_enabled:
+        return
+    role = _role_for_identity(session, identity)
+    if role not in egress.HUMAN_ROLES or track.type == api.TrackType.DATA:
         return
 
-    async with AsyncSessionLocal() as db:
-        session = await db.get(Session, session.id)
-        if session is None:
-            return
-
-        if not session.recording_enabled:
-            return
-
-        role = _role_for_identity(session, identity)
-        if role == ParticipantRole.AGENT or role is None:
-            return
-
-        track_type = track.type
-        if track_type == api.TrackType.DATA:
-            return
-
-        # Normally already started on participant_joined; this is the
-        # idempotent fallback (missed join webhook, failed start, rejoin).
-        await _ensure_participant_egress(request, session, role, identity)
-
-        if not failures.egress_makes_composite():
-            return
-
-        # Start room composite once both humans have a recording row (started
-        # on join) or this event supplies the second role.
-        composite_result = await db.execute(
-            select(Recording).where(
-                Recording.session_id == session.id,
-                Recording.kind == RecordingKind.ROOM_COMPOSITE,
-            )
-        )
-        if composite_result.scalar_one_or_none() is not None:
-            return
-
-        human_roles = {
-            row[0]
-            for row in (
-                await db.execute(
-                    select(Recording.role)
-                    .where(Recording.session_id == session.id)
-                    .where(
-                        Recording.role.in_(
-                            [ParticipantRole.CALLER, ParticipantRole.SUPPORT]
-                        )
-                    )
-                    .distinct()
-                )
-            ).all()
-        }
-        # This event proves its role published a track, even when the egress
-        # row has no role yet (an early egress webhook created it) or the
-        # participant egress start is still being retried.
-        human_roles.add(role)
-        if ParticipantRole.CALLER in human_roles and ParticipantRole.SUPPORT in human_roles:
-            try:
-                await egress.start_room_composite_egress(request.app.state.lkapi, session)
-            except Exception as exc:  # noqa: BLE001
-                if egress.is_concurrency_limit(exc):
-                    _spawn(
-                        egress.start_room_composite_egress_with_retry(
-                            request.app.state.lkapi, session.id
-                        )
-                    )
-                else:
-                    logger.exception("start_room_composite_egress failed")
-                    await failures.recording_refused(
-                        session.id, RecordingKind.ROOM_COMPOSITE, None, exc
-                    )
+    # Normally already started on participant_joined; this is the idempotent
+    # fallback (missed join webhook, failed start, rejoin).
+    _start_recording(request.app.state.lkapi, session.id, role, identity, published=True)
 
 
 async def _handle_track_unpublished(request: Request, event) -> None:
@@ -510,4 +599,13 @@ async def _handle_room_finished(request: Request, event) -> None:
         except Exception:  # noqa: BLE001
             logger.exception("Transcript export failed for session %s", session.id)
 
-    await failures.check_finished_session(session.id)
+    starts = [s.task for (sid, _), s in _starting.items() if sid == session.id and s.task]
+    if starts:  # a call shorter than the start: its recording is not missing yet
+        _spawn(_check_after(starts, session.id))
+    else:
+        await failures.check_finished_session(session.id)
+
+
+async def _check_after(starts: list[asyncio.Task[None]], session_id: uuid.UUID) -> None:
+    await asyncio.wait(starts)
+    await failures.check_finished_session(session_id)

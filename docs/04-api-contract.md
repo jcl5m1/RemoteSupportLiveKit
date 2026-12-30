@@ -585,7 +585,8 @@ retried every loop tick.
 
 Auth: LiveKit webhook signature (`WebhookReceiver.receive`). **Always return
 `200` quickly** — enqueue work rather than doing it inline, and make every
-handler idempotent, because LiveKit retries.
+handler idempotent, because LiveKit retries. The recordings start in the
+background: LiveKit holds the later events of a room until the answer (#2756).
 
 | Event | Handler action |
 |---|---|

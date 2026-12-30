@@ -143,9 +143,14 @@ async def start_room_composite_egress(
     """Start the room composite egress once both humans have published.
 
     The file holds everyone, so everyone who belongs to the session must have
-    a stored "yes" to the consent text.
+    a stored "yes" to the consent text. The lock is as in ``start_participant_egress``:
+    the starts of the two people run at the same time.
     """
     async with AsyncSessionLocal() as db:
+        await db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"composite-egress:{session.id}"},
+        )
         existing_result = await db.execute(
             select(Recording).where(
                 Recording.session_id == session.id,

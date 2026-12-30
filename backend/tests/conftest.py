@@ -41,6 +41,15 @@ def support_user(app):
     app.dependency_overrides.pop(require_support_user, None)
 
 
+async def recordings_started() -> None:
+    """The webhooks start the recordings in the background: wait for these starts, but
+    not for the slow retries after the limit of LiveKit."""
+    from app.routers import webhooks
+
+    while tasks := [s.task for s in webhooks._starting.values()]:
+        await asyncio.wait(tasks)
+
+
 event_loop_policy = asyncio.DefaultEventLoopPolicy()
 
 
