@@ -10,6 +10,7 @@ import 'package:livekit_client/livekit_client.dart' hide ChatMessage;
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../utils/display_name.dart';
 import '../audio_route.dart';
 import '../meet_api.dart';
 import '../meet_controller.dart';
@@ -46,6 +47,8 @@ class LobbyScreen extends StatefulWidget {
 class _LobbyScreenState extends State<LobbyScreen> {
   late final AudioRouter _audio = widget.audio ?? AudioRouter();
   final _name = TextEditingController();
+  final _nameFocus = FocusNode();
+  String? _nameError;
   late final _code = TextEditingController(text: widget.initialCode ?? newCallCode());
   late final bool _fresh = widget.initialCode == null;
   bool _codeEdited = false;
@@ -68,7 +71,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
 
   Future<void> _init() async {
     final prefs = await SharedPreferences.getInstance();
-    _name.text = prefs.getString('meet.name') ?? '';
+    _name.text = await savedDisplayName();
     _camId = prefs.getString('device.videoinput');
     _refreshInfo();
     if (widget.previewEnabled) {
@@ -130,6 +133,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
   void dispose() {
     _infoTimer?.cancel();
     _name.dispose();
+    _nameFocus.dispose();
     _code.dispose();
     unawaited(_stopPreview());
     if (widget.audio == null) _audio.dispose();
@@ -146,8 +150,14 @@ class _LobbyScreenState extends State<LobbyScreen> {
 
   Future<void> _join() async {
     if (!_valid || _joining) return;
-    final name = _name.text.trim().isEmpty ? 'Guest' : _name.text.trim();
-    (await SharedPreferences.getInstance()).setString('meet.name', _name.text.trim());
+    final name = _name.text.trim();
+    if (name.isEmpty) {
+      // The error text is a live region: a screen reader says it.
+      setState(() => _nameError = nameRequiredMessage);
+      _nameFocus.requestFocus();
+      return;
+    }
+    await saveDisplayName(name);
     setState(() => _joining = true);
     await _stopPreview(); // the call takes over the camera
     final controller = MeetController(api: widget.api, callId: _callId, displayName: name, audio: _audio);
@@ -164,7 +174,6 @@ class _LobbyScreenState extends State<LobbyScreen> {
   @override
   Widget build(BuildContext context) {
     final starting = _fresh && !_codeEdited;
-    const label = TextStyle(fontSize: 12, color: Color(0xFF9AA0A6));
     return Scaffold(
       backgroundColor: const Color(0xFF202124),
       body: SafeArea(
@@ -200,23 +209,31 @@ class _LobbyScreenState extends State<LobbyScreen> {
                       ),
                     ),
                     const SizedBox(height: 16),
-                    const Text('Name', key: Key('nameField'), style: label),
+                    const _FieldLabel('Name', key: Key('nameField')),
                     const SizedBox(height: 4),
-                    TextField(
+                    _Labelled('Name', TextField(
                       key: const Key('nameInput'),
                       controller: _name,
-                      maxLength: 64,
+                      focusNode: _nameFocus,
+                      onChanged: (_) {
+                        if (_nameError != null) setState(() => _nameError = null);
+                      },
+                      maxLength: maxNameLength,
                       textInputAction: TextInputAction.next,
                       autofillHints: const [AutofillHints.name],
-                      decoration: const InputDecoration(
-                          hintText: 'Your name', counterText: '', isDense: true, border: OutlineInputBorder()),
-                    ),
+                      decoration: InputDecoration(
+                          hintText: 'Your name',
+                          errorText: _nameError,
+                          counterText: '',
+                          isDense: true,
+                          border: const OutlineInputBorder()),
+                    )),
                     const SizedBox(height: 12),
-                    const Text('Meeting code', key: Key('codeField'), style: label),
+                    const _FieldLabel('Meeting code', key: Key('codeField')),
                     const SizedBox(height: 4),
                     Row(children: [
                       Expanded(
-                        child: TextField(
+                        child: _Labelled('Meeting code', TextField(
                           key: const Key('callCodeInput'),
                           controller: _code,
                           maxLength: 64,
@@ -242,7 +259,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                             setState(() => _codeEdited = true);
                             _refreshInfo();
                           },
-                        ),
+                        )),
                       ),
                       const SizedBox(width: 8),
                       IconButton.outlined(
@@ -298,4 +315,25 @@ class _LobbyScreenState extends State<LobbyScreen> {
       ),
     );
   }
+}
+
+/// The visible label above a field. A screen reader gets it with the field.
+class _FieldLabel extends StatelessWidget {
+  final String text;
+  const _FieldLabel(this.text, {super.key});
+
+  @override
+  Widget build(BuildContext context) => ExcludeSemantics(
+        child: Text(text, style: const TextStyle(fontSize: 12, color: Color(0xFF9AA0A6))),
+      );
+}
+
+class _Labelled extends StatelessWidget {
+  final String label;
+  final Widget field;
+  const _Labelled(this.label, this.field);
+
+  @override
+  Widget build(BuildContext context) =>
+      MergeSemantics(child: Semantics(label: label, child: field));
 }

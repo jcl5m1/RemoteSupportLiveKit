@@ -69,7 +69,9 @@ async def test_refused_without_a_yes_to_this_text(client, rooms, answer):
     """No answer, a "yes" to the recording text, or an empty version: no token,
     no room, no worker, nothing stored."""
     call = f"gate-{uuid.uuid4().hex[:8]}"
-    resp = await client.post(_url(call), json={"consent": answer} if answer else {})
+    resp = await client.post(
+        _url(call), json={"display_name": "Bo"} | ({"consent": answer} if answer else {})
+    )
     assert resp.status_code == 403
     error = resp.json()["error"]
     assert error["code"] == "consent_required"
@@ -124,7 +126,7 @@ async def test_each_person_is_asked_and_gets_a_microphone_token(client, rooms):
 
 async def test_the_answer_does_not_count_for_an_open_call(client, rooms):
     call = f"gate-{uuid.uuid4().hex[:8]}"
-    resp = await client.post(_url(call), json={"consent": YES})
+    resp = await client.post(_url(call), json={"display_name": "Bo", "consent": YES})
     identity = resp.json()["livekit"]["identity"]
     assert await consent.call_versions(call, [identity]) == {}
 

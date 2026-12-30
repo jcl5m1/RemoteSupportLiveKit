@@ -23,6 +23,14 @@ groups:
           summary: "RemoteSupport backend is down"
           description: "Backend instance {{ $labels.instance }} has been unreachable for 1m."
 
+      - alert: RemoteSupportJoinCodeGuessing
+        expr: increase(remote_support_join_alarms_total[10m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Too many wrong join codes"
+          description: "Supporters must sign in until the count is normal. See docs/08, Join-code security."
+
       - alert: RemoteSupportHighErrorRate
         expr: |
           (

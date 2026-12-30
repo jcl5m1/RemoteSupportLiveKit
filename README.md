@@ -117,7 +117,7 @@ See [`progress.md`](progress.md) for environment blockers and open questions.
 - **Caller:** open the mobile app → "I need help" → enter name → read and accept
   consent → share the 6-char code/QR with support.
 - **Support:** open the mobile app → "I'm support" → sign in with Google → type,
-  scan, or tap the code/QR → join the call.
+  scan, or tap the code/QR, and give a name → join the call.
 - The AI agent greets the caller while they wait and goes silent once support
   joins. Support can turn the agent voice back on/off with the AI toggle.
 

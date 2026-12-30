@@ -15,7 +15,7 @@ How to use the RemoteSupportLiveKit system as a caller or support operator.
 ### Starting a call
 
 1. Open the app and choose **"I need help"**.
-2. Enter your display name (optional) and tap **Start**.
+2. Enter your name and tap **Continue**. The app remembers it.
 3. Read the consent screen carefully. The call is recorded and transcribed.
    We use recordings to help you, to fix problems, and to develop and train our
    products. Support and open-call guests see the same question on each connect.
@@ -23,7 +23,7 @@ How to use the RemoteSupportLiveKit system as a caller or support operator.
    - Tap **Do not agree** to end the attempt.
 4. You land in the **Waiting Room**. You see your own camera preview and a
    6-character join code (for example `K7R2XM`) plus a QR code.
-5. Share the code or QR with support. You can also tap the share button to send
+5. Share the code or QR with your supporter. It works for one person. You can also tap the share button to send
    the universal link via Messages/email.
 
 ### During the call
@@ -40,38 +40,58 @@ How to use the RemoteSupportLiveKit system as a caller or support operator.
   and says when it is saved. You can also say it in one sentence: "Feedback, the
   answer was too slow." Say "cancel" to stop.
 
+### When a supporter joins
+
+The assistant says the name of the person. A supporter can join without a Google
+sign-in. The assistant then says "Not verified" before the name. The screen shows
+the same mark, and TalkBack reads it. The name is only what the person typed. If
+you do not know the person, say **"Hang up"**, or use the **End call** button.
+If the assistant is not sure what you said, it asks you first. Then say **"Yes"**.
+
 ### Ending the call
 
-Tap the red hang-up button. You briefly see a summary screen, then the session
+Say **"End the call"** or **"Hang up"**, or tap the red **End call** button. You briefly see a summary screen, then the session
 ends and the recording stops.
 
 ## For support
 
-### Signing in
+### Signing in (optional for one call)
+
+With the join code of a call, you need only your name. Sign in if you want the
+caller to hear that you are signed in, or if the app asks for it. Recordings and
+transcripts always need the sign-in.
 
 1. Open the app and choose **"I'm support"**.
-2. Sign in with your Google account.
+2. Tap **Sign in with Google**.
 3. If your domain or email is not in the backend allowlist, sign-in is rejected.
    Contact an admin to be added.
 
 ### Joining a call
 
-You can join in three ways:
+Enter your name first. The caller hears it. Without sign-in, the assistant first
+tells the caller who you are. The app says "You can speak now" when the caller can
+hear you. Then join in one of three ways:
 
 1. **Type the code** — enter the 6 characters the caller gives you. The keypad
    automatically remaps ambiguous letters (`I`→`1`, `O`→`0`, etc.).
 2. **Scan the QR code** — point the scanner at the caller's QR code.
 3. **Tap a deep link** — if the caller shares the universal link
    (`https://remotesupport.lgitech.net/j/XXXXXX`), tapping it opens the app
-   directly.
+   directly. In a browser, it opens the join page.
+
+The code works for one person. If the connection breaks, use **Reconnect to your
+last call** on the same device.
+
+If the app says that the caller or the assistant is not in the call yet, wait a
+moment and try again. Your code stays valid.
 
 If the code is expired, not found, or another support operator is already in the
 session, you see a clear error message.
 
-### Joining from a browser (no code needed)
+### Joining from a browser with a session link
 
-Support operators can also join a live session straight from a web browser —
-useful for desk-side testing or when the app isn't handy:
+With a code, use the join page: `https://<host>/livekit/?join=`. Signed-in support
+operators can also join by session id:
 
 1. Open the short link you were given:
    `https://<backend>/join/<session_id>`.
@@ -210,7 +230,9 @@ who has the link can join, so use the generated ids for anything private.
 
 | Symptom | What to do |
 |---|---|
-| "Join code not found" | The code was mistyped or the session ended. Ask the caller to create a new session. |
+| "This code is not correct" | The code was mistyped or the call ended. After 10 wrong codes, wait one hour or sign in with Google. |
+| "This code was already used" | A code works for one supporter. On the device that joined, use **Reconnect to your last call**. On another device, ask the caller for a new call. |
+| "Sign in with Google to join this call" | There were too many wrong codes from all addresses. Sign in, or try again later. |
 | "Join code has expired" | The code timed out (default 30 minutes). Ask for a fresh one. |
 | "Support role is already occupied" | Another operator is already in the call. Only one support participant is allowed per session. |
 | Can't hear the other person | Check that the app has microphone permission and that the speaker icon is not muted. |

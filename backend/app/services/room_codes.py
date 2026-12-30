@@ -1,8 +1,8 @@
 """Join-code generation and normalization.
 
-Crockford base32 minus the visually ambiguous I, L, O, U -> 28 symbols.
-6 characters => 28**6 ~= 481M combinations. See docs/08 for why that is
-sufficient given the surrounding rate limits and single-support constraint.
+Crockford base32: 32 symbols, without the ambiguous I, L, O and U.
+6 characters => 32**6 ~= 1.07 billion combinations. See docs/08 and
+join_guard.py for why that is sufficient.
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ from sqlalchemy.exc import IntegrityError
 from ..models import Session
 
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # Crockford base32
-ALPHABET = "".join(c for c in ALPHABET if c not in "ILOU")
 
 # Users transcribe these wrong constantly. Remap on input rather than rejecting.
 _NORMALIZE = {"I": "1", "L": "1", "O": "0", "U": "V"}
@@ -28,7 +27,7 @@ def generate_code(length: int = 6) -> str:
 
 def normalize_code(raw: str) -> str:
     """Uppercase, strip separators, and remap ambiguous characters."""
-    cleaned = "".join(ch for ch in raw.upper() if ch.isalnum())
+    cleaned = "".join(ch for ch in raw.upper() if ch.isascii() and ch.isalnum())
     return "".join(_NORMALIZE.get(ch, ch) for ch in cleaned)
 
 

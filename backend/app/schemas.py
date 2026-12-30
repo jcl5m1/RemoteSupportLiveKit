@@ -28,7 +28,8 @@ class LiveKitCredentials(BaseModel):
 
 class CreateSessionRequest(BaseModel):
     device_id: str
-    display_name: str | None = None
+    # Required (services/names.py): ``400 name_required`` without a usable name.
+    display_name: str | None = Field(default=None, max_length=256)
     locale: str = "en-US"
     # Older apps do not send these.
     app_version: str | None = Field(default=None, max_length=64)
@@ -63,14 +64,19 @@ class ConsentResponse(BaseModel):
 
 class JoinRequest(BaseModel):
     # Exactly one of join_code / session_id must be set. join_code is the
-    # caller-shared 6-char code; session_id is used by authenticated support
-    # operators following a /join/<session_id> link.
+    # caller-shared 6-char code and works without sign-in; session_id is only
+    # for signed-in support operators following a /join/<session_id> link.
     join_code: str | None = None
     session_id: uuid.UUID | None = None
-    display_name: str | None = None
+    # Required without sign-in. A signed-in supporter can leave it out: the
+    # name of the Google account counts.
+    display_name: str | None = Field(default=None, max_length=256)
     # The operator's answer to the recording question. Without it the join is
     # refused with ``consent_required``, whose details hold the text to show.
     consent: ConsentRequest | None = None
+    # A random secret of the device. It becomes the ``support_session_token``. If
+    # the answer of a join gets lost, the same request gives the same result.
+    device_secret: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{32,128}$")
 
 
 class JoinResponse(BaseModel):
@@ -80,9 +86,15 @@ class JoinResponse(BaseModel):
     agent_mode: AgentMode
     recording_enabled: bool
     caller_display_name: str | None = None
+    # False: joined without sign-in.
+    verified: bool
+    # Private to this device: POST /v1/sessions/{id}/support/reconnect. The join
+    # code does not work a second time.
+    support_session_token: str
 
 
 class OpenCallJoinRequest(BaseModel):
+    # Required (services/names.py): ``400 name_required`` without a usable name.
     display_name: str | None = Field(default=None, max_length=64)
     # Without it the join is refused with ``consent_required``.
     consent: ConsentRequest | None = None
@@ -185,6 +197,8 @@ class PublicConfig(BaseModel):
     firebase_api_key: str | None
     firebase_auth_domain: str
     firebase_project_id: str
+    # False: too many wrong join codes, so supporters must sign in for now.
+    join_without_sign_in: bool
 
 
 # --- session detail ----------------------------------------------------
@@ -194,6 +208,8 @@ class ParticipantInfo(BaseModel):
     role: ParticipantRole
     identity: str
     display_name: str | None = None
+    # Supporter: False without sign-in. None for the caller and the agent.
+    verified: bool | None = None
     joined_at: datetime | None = None
     left_at: datetime | None = None
 

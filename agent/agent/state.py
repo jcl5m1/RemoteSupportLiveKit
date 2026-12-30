@@ -13,6 +13,8 @@ from datetime import UTC, datetime
 import httpx
 from livekit.agents import llm
 
+from . import UNVERIFIED_SUPPORT_PREFIX
+
 logger = logging.getLogger("support-agent.state")
 
 START_POLL_SECONDS = 1.0
@@ -161,6 +163,17 @@ class SessionState:
     def now_offset_ms(self) -> int:
         """Milliseconds since session start."""
         return self.offset_ms(datetime.now(UTC))
+
+    @property
+    def support_unverified(self) -> bool:
+        return (self.support_identity or "").startswith(UNVERIFIED_SUPPORT_PREFIX)
+
+    async def end_call(self) -> None:
+        """POST /v1/sessions/{id}/end: closes the room for everyone."""
+        if self._http is None:
+            raise RuntimeError("no backend connection")
+        r = await self._http.post(f"/v1/sessions/{self.session_id}/end", timeout=10.0)
+        r.raise_for_status()
 
     async def report_mode(self) -> None:
         """POST /v1/sessions/{id}/agent/mode."""

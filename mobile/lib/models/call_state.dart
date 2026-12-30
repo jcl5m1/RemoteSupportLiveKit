@@ -48,6 +48,9 @@ class CallState {
   final Role myRole;
   final String? sessionId;
   final String? joinCode;
+  final bool signedIn; // supporter with a Google sign-in
+  /// Supporter without sign-in: silent until the caller heard who joined.
+  final bool waitsForNotice;
   final RemoteParticipant? remoteHuman;
   final RemoteParticipant? agent;
   final bool aiEnabled;
@@ -64,6 +67,8 @@ class CallState {
     required this.myRole,
     this.sessionId,
     this.joinCode,
+    this.signedIn = false,
+    this.waitsForNotice = false,
     this.remoteHuman,
     this.agent,
     this.aiEnabled = true,

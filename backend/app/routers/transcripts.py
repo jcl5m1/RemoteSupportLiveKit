@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import hmac
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -16,6 +15,7 @@ from ..deps import (
     AuthError,
     SupportTokenPayload,
     _get_verifier,
+    is_service_key,
     require_service_key,
 )
 from ..models import Session, TranscriptUtterance
@@ -46,9 +46,7 @@ async def _require_support_or_service(request: Request) -> SupportTokenPayload |
         except AuthError:
             pass
 
-    if hmac.compare_digest(
-        request.headers.get("X-Service-Key", ""), settings.service_api_key
-    ):
+    if is_service_key(request.headers.get("X-Service-Key")):
         return None
 
     raise HTTPException(

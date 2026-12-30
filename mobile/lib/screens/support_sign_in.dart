@@ -6,12 +6,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../providers.dart';
 import '../services/support_auth.dart';
-import 'support_join.dart';
 
 class SupportSignInScreen extends ConsumerStatefulWidget {
-  final String? pendingJoinCode;
-
-  const SupportSignInScreen({super.key, this.pendingJoinCode});
+  /// Closes with `true` after the sign-in.
+  const SupportSignInScreen({super.key});
 
   @override
   ConsumerState<SupportSignInScreen> createState() => _SupportSignInScreenState();
@@ -32,11 +30,7 @@ class _SupportSignInScreenState extends ConsumerState<SupportSignInScreen> {
       await auth.signIn();
       if (!mounted) return;
 
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute(
-          builder: (_) => SupportJoinScreen(initialCode: widget.pendingJoinCode),
-        ),
-      );
+      Navigator.of(context).pop(true);
     } on SupportAuthException catch (e) {
       String message;
       switch (e.code) {
@@ -84,7 +78,7 @@ class _SupportSignInScreenState extends ConsumerState<SupportSignInScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Only authorized support operators can join calls.',
+                'For support operators. The caller then hears that you are signed in.',
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.grey[600]),
               ),

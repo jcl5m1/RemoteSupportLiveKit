@@ -408,7 +408,7 @@ def test_join_screen_start_meeting_and_editable_code(browser: Browser) -> None:
         assert page.evaluate("window.testState.room.name") == f"call_{expected}"
 
         # Someone using the shared link lands in the same meeting.
-        other = _join(browser, f"{BACKEND_URL}/?call={expected}", "Guest")
+        other = _join(browser, f"{BACKEND_URL}/?call={expected}", "Gus")
         page.wait_for_function("window.testState.room.remoteParticipants.size === 1")
     finally:
         for p in (page, other):

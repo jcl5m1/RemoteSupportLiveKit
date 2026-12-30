@@ -12,6 +12,7 @@ from typing import Any
 
 from livekit.agents import llm
 
+from . import UNVERIFIED_SUPPORT_PREFIX
 from .feedback import CLOSING_PROMPTS, CONFIRM, PROMPTS, Match, match_feedback
 
 # Said once instead of a second greeting.
@@ -72,6 +73,8 @@ def build_context(
             continue
         if row.get("ai_enabled") is False:
             continue
+        if (row.get("identity") or "").startswith(UNVERIFIED_SUPPORT_PREFIX):
+            continue  # as in SupportTranscriber: no instruction for the AI (#2624)
         if role == "support":
             ctx.add_message(role="user", content=[support_line(text)])
         elif row.get("agent_mode") != "ASSISTED" or addressed(text):

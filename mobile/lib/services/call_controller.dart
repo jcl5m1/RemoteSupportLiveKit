@@ -44,6 +44,10 @@ class CallController extends StateNotifier<CallState> {
   Timer? _transcriptPollTimer;
   String? _sessionId;
   String? _lastWsUrl;
+  String? _supportToken;
+  // What the person wants; without the permission to speak, nothing is sent.
+  bool _micOn = true, _cameraOn = true;
+  Future<void> _publishing = Future.value();
 
   CallController(this._apiClient) : super(const CallState(myRole: Role.caller));
 
@@ -59,14 +63,20 @@ class CallController extends StateNotifier<CallState> {
     required String sessionId,
     DateTime? tokenExpiresAt,
     String? joinCode,
+    String? supportToken, // supporter: private token of this device
+    bool signedIn = false,
   }) async {
+    _supportToken = supportToken;
+    _micOn = _cameraOn = true;
     _sessionId = sessionId;
     _lastWsUrl = wsUrl;
-    state = state.copyWith(
+    // A new state: nothing of an earlier call stays.
+    state = CallState(
       status: ConnectionStatus.connecting,
       myRole: role,
       sessionId: sessionId,
       joinCode: joinCode,
+      signedIn: signedIn,
     );
 
     _room = Room(
@@ -87,15 +97,20 @@ class CallController extends StateNotifier<CallState> {
 
     try {
       await _room!.connect(wsUrl, token);
-      await _room!.localParticipant?.setCameraEnabled(true);
-      await _room!.localParticipant?.setMicrophoneEnabled(true);
       _listen();
+      // The server permits the camera and the microphone of a supporter without
+      // sign-in after the assistant told the caller who joined.
+      if (_room!.localParticipant?.permissions.canPublish ?? true) {
+        await (_publishing = _publish());
+      } else {
+        state = state.copyWith(waitsForNotice: true);
+      }
       _classifyExistingParticipants();
       state = state.copyWith(status: ConnectionStatus.connected);
       if (tokenExpiresAt != null) {
         scheduleTokenRefresh(tokenExpiresAt);
       }
-      if (role == Role.support) {
+      if (role == Role.support && signedIn) {
         _startTranscriptPoll();
       }
     } catch (e) {
@@ -105,6 +120,43 @@ class CallController extends StateNotifier<CallState> {
       );
       rethrow;
     }
+  }
+
+  /// A camera or a microphone that is missing or not permitted must not end the
+  /// call: the person can still hear, and the buttons show what is off.
+  Future<void> _publish() async {
+    final local = _room?.localParticipant;
+    try {
+      // The server removed the older tracks with the permission to speak.
+      if (local != null && local.trackPublications.isNotEmpty) await local.unpublishAllTracks();
+    } catch (e) {
+      debugPrint('Old tracks not removed: $e');
+    }
+    try {
+      if (_micOn) await local?.setMicrophoneEnabled(true);
+    } catch (e) {
+      _micOn = false;
+      debugPrint('Microphone not started: $e');
+    }
+    try {
+      if (_cameraOn) await local?.setCameraEnabled(true);
+    } catch (e) {
+      _cameraOn = false;
+      debugPrint('Camera not started: $e');
+    }
+  }
+
+  void _onPermission(bool canPublish) {
+    if (canPublish != state.waitsForNotice) return; // no change
+    state = state.copyWith(waitsForNotice: !canPublish);
+    if (!canPublish) return;
+    // One after the other: the permission can change while the camera starts.
+    _publishing = _publishing.then((_) async {
+      if (state.waitsForNotice) return;
+      await _publish();
+      if (mounted) state = state.copyWith();
+    });
+    unawaited(_applyDevices()); // a tap on "Mute" while the devices started
   }
 
   void _listen() {
@@ -119,6 +171,10 @@ class CallController extends StateNotifier<CallState> {
           _onParticipantConnected(event.participant);
         } else if (event is ParticipantDisconnectedEvent) {
           _onParticipantDisconnected(event.participant);
+        } else if (event is ParticipantPermissionsUpdatedEvent) {
+          // The assistant takes the permission away when it repeats the notice
+          // (the caller or the assistant came back, or a new connection).
+          if (event.participant is LocalParticipant) _onPermission(event.permissions.canPublish);
         } else if (event is TrackSubscribedEvent) {
           // Force a rebuild so new renderers attach.
           state = state.copyWith();
@@ -135,7 +191,9 @@ class CallController extends StateNotifier<CallState> {
         } else if (event is DataReceivedEvent) {
           // lk.transcription text stream arrives here in some LiveKit client
           // versions; handle both paths for robustness.
-          if (event.topic == kTranscriptionTopic) {
+          // Only from the agent: another person could send false captions.
+          final fromAgent = event.participant?.identity.startsWith('agent') ?? false;
+          if (fromAgent && event.topic == kTranscriptionTopic) {
             _onTranscriptionText(event.data);
           }
         }
@@ -180,20 +238,23 @@ class CallController extends StateNotifier<CallState> {
     );
   }
 
+  /// Identity prefix of the person on the other side.
+  String get _otherPerson => state.myRole == Role.support ? 'caller-' : 'support-';
+
   void _onParticipantConnected(RemoteParticipant participant) {
     final identity = participant.identity;
-    if (identity.startsWith('support-')) {
+    if (identity.startsWith(_otherPerson)) {
       state = state.copyWith(remoteHuman: participant);
-    } else if (identity == 'agent') {
+    } else if (identity.startsWith('agent')) {
       state = state.copyWith(agent: participant);
     }
   }
 
   void _onParticipantDisconnected(RemoteParticipant participant) {
     final identity = participant.identity;
-    if (identity.startsWith('support-')) {
+    if (identity.startsWith(_otherPerson)) {
       state = state.copyWith(remoteHuman: null);
-    } else if (identity == 'agent') {
+    } else if (identity.startsWith('agent')) {
       state = state.copyWith(agent: null);
     }
   }
@@ -328,10 +389,12 @@ class CallController extends StateNotifier<CallState> {
   Future<void> _refreshToken() async {
     if (_sessionId == null) return;
     try {
-      final result = await _apiClient.refreshToken(_sessionId!);
-      final livekit = result['livekit'] as Map<String, dynamic>?;
-      final newToken = livekit?['token'] as String?;
-      final expiresAt = _parseIso(livekit?['expires_at'] as String?);
+      final supportToken = _supportToken;
+      final result = supportToken == null
+          ? await _apiClient.refreshToken(_sessionId!)
+          : await _apiClient.reconnectSupport(_sessionId!, supportToken);
+      final newToken = result['token'] as String?;
+      final expiresAt = _parseIso(result['expires_at'] as String?);
       if (newToken != null && _lastWsUrl != null) {
         // Prepare the connection with the new token so the SDK can use it if a
         // reconnect is required. (There is no public setToken on the connected
@@ -390,18 +453,39 @@ class CallController extends StateNotifier<CallState> {
 
   // Shared in-call controls.
 
+  // What the person chose. The device follows, one change after the other, so a
+  // tap on "Mute" while the microphone starts is not lost.
+  bool get microphoneOn => _micOn;
+  bool get cameraOn => _cameraOn;
+
+  Future<void> _applyDevices() => _publishing = _publishing.then((_) async {
+        final local = _room?.localParticipant;
+        if (local == null || state.waitsForNotice) return; // _publish does it later
+        try {
+          if (local.isMicrophoneEnabled() != _micOn) await local.setMicrophoneEnabled(_micOn);
+        } catch (e) {
+          _micOn = false;
+          debugPrint('Microphone not changed: $e');
+        }
+        try {
+          if (local.isCameraEnabled() != _cameraOn) await local.setCameraEnabled(_cameraOn);
+        } catch (e) {
+          _cameraOn = false;
+          debugPrint('Camera not changed: $e');
+        }
+        if (mounted) state = state.copyWith();
+      });
+
   Future<void> toggleMicrophone() async {
-    final local = _room?.localParticipant;
-    if (local == null) return;
-    await local.setMicrophoneEnabled(!local.isMicrophoneEnabled());
+    _micOn = !_micOn;
     state = state.copyWith();
+    await _applyDevices();
   }
 
   Future<void> toggleCamera() async {
-    final local = _room?.localParticipant;
-    if (local == null) return;
-    await local.setCameraEnabled(!local.isCameraEnabled());
+    _cameraOn = !_cameraOn;
     state = state.copyWith();
+    await _applyDevices();
   }
 
   Future<void> switchCamera() async {
@@ -433,8 +517,19 @@ class CallController extends StateNotifier<CallState> {
   }
 
   Future<void> disconnect() async {
-    _clearTimers();
-    await _room?.disconnect();
+    _clearTimers(); // also the room events, so set the state here
+    try {
+      await _room?.disconnect();
+    } finally {
+      if (mounted) {
+        state = state.copyWith(
+          status: ConnectionStatus.disconnected,
+          remoteHuman: null,
+          agent: null,
+          waitsForNotice: false,
+        );
+      }
+    }
   }
 
   Future<void> endCall({String? idToken}) async {
@@ -476,6 +571,7 @@ extension CallStateCopy on CallState {
     Role? myRole,
     String? sessionId,
     String? joinCode,
+    bool? waitsForNotice,
     Object? remoteHuman = _sentinel,
     Object? agent = _sentinel,
     bool? aiEnabled,
@@ -492,6 +588,8 @@ extension CallStateCopy on CallState {
       myRole: myRole ?? this.myRole,
       sessionId: sessionId ?? this.sessionId,
       joinCode: joinCode ?? this.joinCode,
+      signedIn: signedIn,
+      waitsForNotice: waitsForNotice ?? this.waitsForNotice,
       remoteHuman: remoteHuman == _sentinel ? this.remoteHuman : remoteHuman as RemoteParticipant?,
       agent: agent == _sentinel ? this.agent : agent as RemoteParticipant?,
       aiEnabled: aiEnabled ?? this.aiEnabled,

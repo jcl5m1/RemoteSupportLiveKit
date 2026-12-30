@@ -71,7 +71,10 @@ class _ConsentSheetScreenState extends ConsumerState<ConsentSheetScreen> {
         if (!mounted) return;
         Navigator.of(context).pushAndRemoveUntil(
           MaterialPageRoute(
-            builder: (_) => WaitingRoomScreen(joinCode: widget.session['join_code'] as String? ?? ''),
+            builder: (_) => WaitingRoomScreen(
+              joinCode: widget.session['join_code'] as String? ?? '',
+              joinLink: widget.session['universal_link'] as String? ?? '',
+            ),
           ),
           (_) => false,
         );

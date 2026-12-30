@@ -55,10 +55,16 @@ async def check_rate_limit(
 
 
 def client_ip(request) -> str:
-    """Best-guess client IP, honouring a single trusted proxy header."""
-    forwarded = request.headers.get("x-forwarded-for")
-    if isinstance(forwarded, str):
-        return forwarded.split(",")[0].strip()
+    """The client address from the proxy in front of the backend.
+
+    A proxy adds the address it sees at the end of ``X-Forwarded-For``. Only
+    this last entry is trusted: a client can send the ones before it. (Caddy in
+    production replaces the whole header, so there it is the only entry.)
+    """
+    forwarded = request.headers.getlist("x-forwarded-for")
+    last = ",".join(forwarded).rsplit(",", 1)[-1].strip()
+    if last:
+        return last
     if request.client:
         return str(request.client.host)
     return "unknown"

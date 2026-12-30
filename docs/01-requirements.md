@@ -12,6 +12,10 @@ Requirement IDs are stable. Tests and acceptance criteria reference them.
   collision against currently-active codes.
 - **FR-1.4** A join code is valid only while its session is in `pending` or
   `active` state, and expires `JOIN_CODE_TTL_SECONDS` (default 1800) after creation.
+  It works for one supporter; that device can reconnect with a private token (#2624).
+- **FR-1.4a** Every person gives a name for every type of call. A supporter with a
+  join code needs no sign-in, but is marked "not verified". The caller hears the
+  name and the mark, and can end the call by voice (docs/08, Join-code security).
 - **FR-1.5** The caller UI displays the join code as large text **and** as a QR code.
 - **FR-1.6** Support can join by (a) typing the 6-char code, (b) scanning the QR,
   or (c) opening a deep link. All three resolve through the same endpoint.
