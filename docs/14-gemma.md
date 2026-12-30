@@ -50,46 +50,52 @@ A wrong setting (an outside model ID, an outside address) also gives the message
 ## Model
 
 `nvidia/Gemma-4-26B-A4B-NVFP4`: Gemma 4 26B with 3.8B active parameters, 4-bit
-weights, Apache 2.0, text and pictures. The weights are 18.8 GB. The limit for
-the full server is 28 GB. Gemma 4 31B has 62.5 GB of weights and reads all of
-them for each token, so it can not stay beside other GPU work.
+weights, Apache 2.0, text and pictures. It uses 23 GB of GPU memory and starts in
+45 s to 2 min. Thinking is off. Gemma otherwise writes its thoughts before the
+answer.
 
-Thinking is off. Gemma otherwise writes its thoughts before the answer.
+## AI test mode (on gx10)
 
-## Commands (on gx10)
+Gemma does not run all the time, because the GPU is shared with the model team.
+Outside test mode, callers hear that the AI is not available.
 
 ```bash
-scripts/gemma/gemma.sh setup      # environment, weights, key; no GPU use
-scripts/gemma/gemma.sh install    # systemd user units
-scripts/gemma/gemma.sh start      # server and tunnel, also after a reboot
-scripts/gemma/gemma.sh status
-agent/.venv/bin/python scripts/gemma/bench.py --image picture.jpg
-scripts/gemma/golive.sh check     # no change
+scripts/gemma/gemma.sh setup        # one time: environment, weights, key
+scripts/gemma/testmode.sh start     # lease, GPU slot, server, check, tunnel
+scripts/gemma/testmode.sh status
+scripts/gemma/testmode.sh stop
+```
+
+It ends by itself after 30 minutes without use, after 170 minutes in total, or
+when another agent asks for the GPU (`wl yield gpu-gx10-645d`). It never stops a
+job of another agent: when the GPU is in use, `start` fails.
+
+## Go-live and rollback
+
+```bash
+scripts/gemma/testmode.sh start
+scripts/gemma/golive.sh check       # no change
 scripts/gemma/golive.sh on
 scripts/gemma/golive.sh rollback
 ```
 
-The unit files point to the checkout from which you run `install`. Use the main
-checkout, not a worktree.
-
 `rollback` restores the state before `on`. That state used Kimi, an outside LLM.
-Ask the project owner first. Without that approval, use `gemma.sh stop`: callers
-then hear the message.
+Ask the project owner first. Without that approval, use `testmode.sh stop`.
 
-## GPU time
+## Camera and safety test
 
-The server uses its own `heavy` class (`rs-gemma`), so it does not take the slot
-of the exclusive GPU runs. It never stops their jobs. An exclusive run must
-declare 72 GB or less; with 90 GB, `heavy` does not start one of the two.
-During a run, both share the GPU, so answers are slower. After 4 s without a
-token, the caller hears the message.
+Production does not use the camera (`AGENT_VISION=false`). The agent then says
+that it can not see the camera. With `AGENT_VISION=true`, each caller turn has the
+newest picture. The prompt (`agent/agent/vision_input.py`) is one step: say only
+what is clear, else ask for one camera movement.
 
-## Pictures
+`scripts/gemma/eval.py` measures this with 84 synthetic cases. Run it after each
+change of the prompt or the model. Use the `dev` cases for the work and the
+`held` cases only for the final measurement. Then read the replies: the rules
+make mistakes.
 
-Production does not use the camera (`AGENT_VISION=false`). To turn it on, set
-`AGENT_VISION=true` in `agent.env`. The model reads pictures already. In tests of
-the model team, Gemma often did not say that a picture was not good enough. Their
-two-step prompt asks for a check of the picture first. The place for it is
-`SupportAgent.on_user_turn_completed`, after `CallerCamera.add_to`: ask Gemma for
-the check, add its result to the turn, then let the normal answer run.
-`bench.py --image` measures the added delay.
+```bash
+agent/.venv/bin/python scripts/gemma/eval.py --split dev --out ~/rs-gemma/eval/x.json
+agent/.venv/bin/python scripts/gemma/eval.py --show ~/rs-gemma/eval/x.json --all
+agent/.venv/bin/python scripts/gemma/bench.py --image picture.jpg     # speed
+```

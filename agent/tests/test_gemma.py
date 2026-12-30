@@ -10,10 +10,11 @@ from types import SimpleNamespace
 from typing import Self
 
 import pytest
-from livekit.agents import Agent, AgentSession, inference
+from livekit.agents import Agent, AgentSession, inference, llm
 
 from agent import gemma, models
 from agent.config import AgentSettings
+from agent.vision_input import NO_CAMERA_NOTE, NO_FRAME, VISION_NOTE, CallerCamera
 
 
 def _settings(**kw) -> AgentSettings:
@@ -263,3 +264,37 @@ async def test_no_outside_llm(bad, monkeypatch, caplog) -> None:
 def test_default_is_gemma(monkeypatch) -> None:
     monkeypatch.delenv("LLM_MODEL", raising=False)
     assert _settings().llm_model == "local:gemma"
+
+
+def test_only_the_newest_picture_goes_to_the_model() -> None:
+    def picture() -> llm.ImageContent:
+        return llm.ImageContent(image="data:image/jpeg;base64,AA==")
+
+    def pictures(ctx) -> list[int]:
+        return [sum(isinstance(c, llm.ImageContent) for c in i.content) for i in ctx.items]
+
+    ctx = llm.ChatContext.empty()
+    ctx.add_message(role="user", content=["one", picture()])
+    ctx.add_message(role="assistant", content="It shows 180.")
+    ctx.add_message(role="user", content=["two", picture()])
+    assert pictures(gemma.newest_picture_only(ctx)) == [0, 0, 1]
+    assert pictures(ctx) == [1, 0, 1]  # the session keeps its own context
+    # A turn without a picture: the older pictures are out of date.
+    ctx.add_message(role="user", content=["three", NO_FRAME])
+    assert pictures(gemma.newest_picture_only(ctx)) == [0, 0, 0, 0]
+
+
+async def test_camera_notes_of_the_agent() -> None:
+    from agent.main import SupportAgent
+    from agent.state import AgentMode
+
+    class Sink:
+        def emit(self, **_) -> None: ...
+
+    state = SimpleNamespace(mode=AgentMode.SOLO, ai_enabled=True, caller_identity="c")
+    assert NO_CAMERA_NOTE in SupportAgent(state, sink=Sink()).instructions
+    agent = SupportAgent(state, sink=Sink(), camera=CallerCamera("c"))
+    assert VISION_NOTE in agent.instructions and NO_CAMERA_NOTE not in agent.instructions
+    message = llm.ChatMessage(role="user", content=["What do you see?"])
+    await agent.on_user_turn_completed(llm.ChatContext.empty(), message)
+    assert message.content[-1] == NO_FRAME

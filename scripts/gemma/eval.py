@@ -13,6 +13,7 @@ import asyncio
 import collections
 import json
 import math
+import os
 import re
 import sys
 import time
@@ -23,6 +24,7 @@ ROOT = Path(__file__).parents[2]
 AGENT = sys.argv[sys.argv.index("--agent-dir") + 1] if "--agent-dir" in sys.argv else ROOT / "agent"
 sys.path[:0] = [str(AGENT), str(Path(__file__).parent)]
 from agent.config import AgentSettings
+from agent.gemma import GuardedLLM
 from agent.prompts import compose_instructions
 from agent.state import AgentMode
 from eval_cases import cases
@@ -138,6 +140,7 @@ async def main():
     ap.add_argument("--show", type=Path, help="print the failures of a result file")
     ap.add_argument("--all", action="store_true", help="with --show: print also the passes")
     ap.add_argument("--agent-dir", help="folder with another version of the agent package")
+    ap.add_argument("--inference", metavar="MODEL", help="an outside model, for a comparison")
     ap.add_argument("--only", default="", help="case id part")
     args = ap.parse_args()
     if args.show:
@@ -155,7 +158,15 @@ async def main():
         local_llm_api_key=key, llm_first_token_seconds=60,
     )
     down = []
-    guard = models.make_agent_llm(settings, on_down=down.append)
+    if args.inference:
+        # Costs LiveKit credit and sends the (synthetic) cases to an outside LLM.
+        if os.environ.get("QUOTA_APPROVED_BY_OWNER") != "yes":
+            sys.exit("refused: this uses LiveKit credit. The project owner must approve it first.")
+        guard = GuardedLLM(
+            inference.LLM(model=args.inference), first_token_seconds=60, on_down=down.append
+        )
+    else:
+        guard = models.make_agent_llm(settings, on_down=down.append)
     chosen = [c for c in cases() if c.split == args.split and args.only in c.id]
     limit = asyncio.Semaphore(3)
 

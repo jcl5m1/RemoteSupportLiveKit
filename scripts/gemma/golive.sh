@@ -6,9 +6,10 @@
 #   golive.sh rollback   restore the saved image, agent.env and compose file
 #
 # After "on", no outside LLM can be used. "rollback" restores the state before
-# "on". If that state used an outside LLM, calls use it again: get the approval
-# of the project owner first. `gemma.sh stop` is the state without it: callers
-# hear that the AI is not available.
+# "on". That state used an outside LLM (Kimi): get the approval of the project
+# owner first. Without it, use `testmode.sh stop`: callers then hear that the AI
+# is not available.
+# "check" and "on" need AI test mode (testmode.sh start).
 set -euo pipefail
 HOST=${DEPLOY_HOST:-35.253.224.64}
 USER_=${DEPLOY_USER:-johnny_lgitech_net}

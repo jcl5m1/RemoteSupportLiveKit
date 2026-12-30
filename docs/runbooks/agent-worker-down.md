@@ -45,4 +45,4 @@
 ## The caller hears "The AI assistant is not available right now"
 
 The worker is good, but Gemma on gx10 does not answer (#2634). On gx10, run
-`scripts/gemma/gemma.sh status`. See [docs/14](../14-gemma.md).
+`scripts/gemma/testmode.sh status`. See [docs/14](../14-gemma.md).

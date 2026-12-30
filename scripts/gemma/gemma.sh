@@ -2,9 +2,7 @@
 # Gemma server for the production agent, on gx10 (#2634). Guide: docs/14-gemma.md
 #
 #   gemma.sh setup     venv, model weights and API key (no GPU use)
-#   gemma.sh install   write the systemd user units (does not start them)
-#   gemma.sh start | stop | status
-#   gemma.sh run       the server in the foreground (the unit calls this)
+#   gemma.sh run       the server in the foreground (testmode.sh calls this)
 #   gemma.sh health    one answer from the model; exit code 0 = good
 #
 # The server listens on 127.0.0.1 only and needs an API key. The production VM
@@ -19,11 +17,8 @@ REVISION=${GEMMA_REVISION:-a19cfe00be84}
 VLLM_VERSION=${GEMMA_VLLM_VERSION:-0.34.0}
 KV_CACHE=${GEMMA_KV_CACHE:-3G}
 FRACTION=${GEMMA_GPU_FRACTION:-0.25}        # vLLM checks at the start that this much is free
-MEM=${GEMMA_MEM:-28G}                      # memory limit for heavy
 CONTEXT=${GEMMA_CONTEXT:-16384}
 KEY_FILE=$HOME_DIR/api-key.env             # VLLM_API_KEY=..., mode 600
-UNITS=$HOME/.config/systemd/user
-HERE=$(cd "$(dirname "$0")" && pwd)
 export PATH=$HOME/.local/bin:$PATH
 
 die() { echo "gemma.sh: $*" >&2; exit 1; }
@@ -58,43 +53,6 @@ cmd_run() {
     --reasoning-parser gemma4 --disable-log-requests
 }
 
-cmd_install() {
-  local heavy; heavy=$(command -v heavy) || die "heavy is not on the PATH"
-  mkdir -p "$UNITS"
-  # The class rs-gemma is separate from class gpu: the exclusive GPU runs keep
-  # their slot. heavy starts the server only when its memory fits.
-  cat >"$UNITS/rs-gemma.service" <<EOF
-[Unit]
-Description=Gemma for the RemoteSupport production agent (#2634)
-StartLimitIntervalSec=0
-
-[Service]
-Environment=PATH=$(dirname "$heavy"):$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
-Environment=HEAVY_SLOTS=rs-gemma=1
-ExecStart=$heavy --class rs-gemma --mem $MEM --prio prod --preempt never --max-wait 86400 --name "prod: Gemma for RemoteSupport calls (#2634)" -- $HERE/gemma.sh run
-Restart=always
-RestartSec=15
-
-[Install]
-WantedBy=default.target
-EOF
-  cat >"$UNITS/rs-gemma-tunnel.service" <<EOF
-[Unit]
-Description=SSH tunnel: Gemma on gx10 to the RemoteSupport VM (#2634)
-StartLimitIntervalSec=0
-
-[Service]
-ExecStart=$HERE/tunnel.sh
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-EOF
-  systemctl --user daemon-reload
-  echo "installed: rs-gemma.service, rs-gemma-tunnel.service (not started)"
-}
-
 cmd_health() {
   load_key
   # The key goes in through stdin, so ps does not show it.
@@ -106,12 +64,7 @@ cmd_health() {
 
 case "${1:-}" in
   setup) cmd_setup ;;
-  install) cmd_install ;;
   run) cmd_run ;;
-  start) systemctl --user enable --now rs-gemma.service rs-gemma-tunnel.service ;;
-  stop) systemctl --user disable --now rs-gemma-tunnel.service rs-gemma.service ;;
-  status) systemctl --user --no-pager status rs-gemma.service rs-gemma-tunnel.service | head -40 || true
-          cmd_health || echo "gemma: no answer" ;;
   health) cmd_health ;;
-  *) sed -n '2,12p' "$0"; exit 2 ;;
+  *) sed -n '2,8p' "$0"; exit 2 ;;
 esac
