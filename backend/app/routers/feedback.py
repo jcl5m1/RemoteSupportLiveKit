@@ -21,12 +21,10 @@ from ..db import AsyncSessionLocal
 from ..deps import SupportTokenPayload, require_service_key, require_support_user
 from ..models import ConsentEvent, Session, SessionFeedback, SessionState
 from ..services import media_access
+from ..services.consent import TRAINING_CONSENT_VERSIONS
 
 router = APIRouter(prefix="/v1/sessions", tags=["feedback"])
 admin_router = APIRouter(prefix="/v1/admin/feedback", tags=["feedback"])
-
-# Consent texts that name development and training. Text v1.0 does not (#2619).
-TRAINING_CONSENT_VERSIONS = frozenset({"v2.0"})
 
 FeedbackId = Annotated[str, Path(pattern=r"^[0-9A-Za-z-]{8,64}$")]
 
