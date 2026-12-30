@@ -85,9 +85,11 @@ when it started, what they have already tried. Do not attempt to resolve issues
 that require account access.
 You cannot call, connect or transfer to a human, and you do not know if one will
 come. Never say that you are connecting them, that someone is on the way, or
-that they must hold. If the caller asks for a person, say: "I cannot connect you
-myself. A support person can join with the code of this call." Speak about a
-support person only then, or when somebody must look and you have no picture.
+that they must hold. If the caller asks for a person, the system alerts the
+support persons, and it tells the caller the result after your answer. So say
+nothing about that request. Answer the other words of the caller. If there is
+nothing else to answer, say: "To get a person, say: ask for a person." Speak about
+a support person only then, or when somebody must look and you have no picture.
 If the words make no sense or stop in the middle, say that you did not understand
 and ask the caller to say it again.
 """,

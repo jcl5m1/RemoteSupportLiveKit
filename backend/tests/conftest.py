@@ -166,6 +166,7 @@ def app():
     import app.routers.feedback as feedback_module
     import app.routers.recordings as recordings_module
     import app.routers.sessions as sessions_module
+    import app.routers.support as support_module
     import app.routers.transcripts as transcripts_module
     import app.routers.translation as translation_module
     import app.routers.webhooks as webhooks_module
@@ -180,6 +181,7 @@ def app():
     import app.services.media_access as media_access_module
     import app.services.rate_limit as rate_limit_module
     import app.services.recorder as recorder_module
+    import app.services.support_requests as support_requests_module
 
     for module in (
         db_module,
@@ -204,6 +206,8 @@ def app():
         translation_module,
         consent_module,
         recorder_module,
+        support_module,
+        support_requests_module,
     ):
         module.AsyncSessionLocal = _TestSessionLocal
     return app

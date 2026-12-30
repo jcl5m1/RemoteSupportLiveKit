@@ -38,6 +38,7 @@ from .control import ControlPlane
 from .failures import AnswerWatch, FailureReporter, wire_failure_sources
 from .feedback import FeedbackFlow
 from .join_notice import JoinNotice
+from .person_request import PersonRequest, has_unanswered
 from .prompts import compose_instructions, is_direct_address
 from .replay import RESUMED
 from .state import AgentMode, SessionState
@@ -45,12 +46,14 @@ from .support_transcriber import SupportTranscriber
 from .transcript_sink import TranscriptSink
 from .vision_input import NO_CAMERA_NOTE, VISION_NOTE, CallerCamera
 from .voice_upload import VoiceUploader
+from .warmup import warm_up
 
 logger = logging.getLogger("support-agent")
 
 # The default prod load threshold (0.7) measures whole-system CPU and sheds
 # jobs on shared hosts; keep accepting jobs unless the box is truly saturated.
 server = agents.AgentServer(
+    setup_fnc=warm_up,
     load_threshold=float(os.environ.get("AGENT_LOAD_THRESHOLD", "0.95")),
     # Local health page of the worker. 0: a free port, for a second worker on a host.
     port=int(os.environ.get("AGENT_STATUS_PORT", "8081")),
@@ -76,6 +79,7 @@ class SupportAgent(Agent):
         self._turn_checked: str | None = None  # id of the turn that passed the hook
         self.feedback: FeedbackFlow | None = None  # set when the session exists
         self.join_notice: JoinNotice | None = None
+        self.person_request: PersonRequest | None = None
         super().__init__(
             instructions=self._with_vision(
                 compose_instructions(state.mode, support_unverified=state.support_unverified)
@@ -127,7 +131,7 @@ class SupportAgent(Agent):
                 last.id != self._turn_checked
                 and any(
                     flow is not None and flow.claims(text)
-                    for flow in (self.feedback, self.join_notice)
+                    for flow in (self.feedback, self.join_notice, self.person_request)
                 )
             )
             if self._early_refused:
@@ -164,6 +168,13 @@ class SupportAgent(Agent):
         # Before the gates below: feedback also works with the AI off and
         # without a wake phrase.
         if self.feedback is not None and self.feedback.on_turn(new_message):
+            raise agents.StopResponse()
+
+        # "I want to talk to a person": the answer is fixed text. With more words in the
+        # turn, for example an emergency, the LLM answers first.
+        if self.person_request is not None and self.person_request.on_turn(
+            new_message.text_content or ""
+        ):
             raise agents.StopResponse()
 
         if not self._may_answer(new_message.text_content or ""):
@@ -348,10 +359,34 @@ async def _run_session(
         answers=agent._may_answer,
         delete_room=lambda: rooms.delete_room(api.DeleteRoomRequest(room=ctx.room.name)),
         on_error=lambda exc: reporter.error("join_notice", exc),
+        wants_person=lambda text: (
+            agent.person_request is not None and agent.person_request.wants(text)
+        ),
     )
     agent.join_notice.attach()
     agent.join_notice.start_heartbeat()
     ctx.add_shutdown_callback(agent.join_notice.stop_heartbeat)
+
+    async def remember(text: str) -> None:
+        """The fixed text belongs to the conversation: transcript and LLM."""
+        sink.emit(role="agent", identity="agent", source="agent_llm", text=text)
+        agent.feedback.note_answer(text)
+        context = agent.chat_ctx.copy()
+        context.add_message(role="assistant", content=text)
+        await agent.update_chat_ctx(context)
+
+    agent.person_request = PersonRequest(
+        state=state,
+        session=session,
+        room=ctx.room,
+        say=agent.join_notice.say_fixed,
+        remember=remember,
+        on_error=lambda exc: reporter.error("person_request", exc),
+        end_question_open=agent.join_notice.question_open,
+        unanswered=lambda: has_unanswered(agent.chat_ctx),
+    )
+    agent.person_request.attach()
+    ctx.add_shutdown_callback(agent.person_request.aclose)
     await control.start_heartbeat()
 
     # In SOLO mode the instructions tell the agent to greet; because the input
@@ -374,9 +409,13 @@ async def _run_session(
 
 def _say_ai_is_back(session: AgentSession, state: SessionState) -> None:
     """The caller heard that the AI is not available; correct that."""
-    if not state.ai_enabled or state.mode is AgentMode.WRAP_UP:
+    if not state.ai_enabled or state.mode is AgentMode.WRAP_UP or not session.llm.available:
         return
     try:
+        feedback = getattr(session.current_agent, "feedback", None)
+        if feedback is not None and feedback.active:  # not into the caller's spoken feedback
+            asyncio.get_running_loop().call_later(1.0, _say_ai_is_back, session, state)
+            return
         assisted = state.mode is AgentMode.ASSISTED
         session.say(gemma.BACK_ASSISTED if assisted else gemma.BACK)
     except RuntimeError:  # the session is closed

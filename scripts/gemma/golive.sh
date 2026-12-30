@@ -189,7 +189,8 @@ sign-in silent when the agent sends no heartbeat. Roll back the backend first. O
   cd $DIR
   sudo docker tag $BACKEND:before-gemma $BACKEND:latest
   sudo docker compose -f $COMPOSE up -d --no-deps --force-recreate backend
-Was there a database migration? Read docs/runbooks/database-backup.md before that.
+Was there a database migration? The old image possibly does not start. Before that, read
+"Rollback after a database migration" in docs/runbooks/agent-worker-down.md.
 Then repeat this command. To keep the new backend: add --keep-backend.
 MSG
     exit 1

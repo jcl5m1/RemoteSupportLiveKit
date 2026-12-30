@@ -1,0 +1,225 @@
+# 15 — Alert for a waiting caller (#2666)
+
+A caller asks for a person by voice or with a button. The supporters on duty get an
+alert. The caller hears only what really happened.
+
+## Design
+
+```
+caller: "Ask for a person" ─► agent ─┐
+caller: button in the app ───────────┴► POST /v1/sessions/{id}/support-request
+                                          │ waiting list (support_requests)
+                                          ├► web push, no content ─► closed page: notification
+                                          └► room metadata ─► app shows the result
+supporter: /support-web/waiting/  ◄── asks each 5 s: list and sound in the open page
+```
+
+### Why web push
+
+| Channel | Reaches a closed page or app | Download | Actions in a console | Decision |
+|---|---|---|---|---|
+| Sound and list in the open page | No | 0 | None | Used, but not sufficient alone |
+| Web push (W3C, own VAPID key) | Yes: Chrome on Android; on a computer while the browser runs | 0 | None for the push | **Chosen** |
+| Firebase Cloud Messaging in the Android app | Yes | One more Firebase package | A service account with a messaging role | Later, if web push is not reliable enough on real phones |
+
+Web push is free and needs no new package. The push service is that of the browser
+(Google, Mozilla, Microsoft or Apple). On an iPhone, web push works only for a page
+on the Home Screen, and this page is not made for that yet.
+
+**The page needs the Google sign-in in a browser.** The host must be an authorized
+domain in Firebase (#2631), and `FIREBASE_WEB_API_KEY` must be set.
+
+## What the caller hears
+
+The words of the caller are found with fixed rules (`agent/agent/person_request.py`),
+before the LLM gets them, and the answers are fixed text. So this also works with the
+AI off and while the LLM is down. The prompt forbids the LLM to say that it connects
+a person.
+
+**An emergency comes first.** "I think I'm having a heart attack, I need a human" is one
+sentence with two messages:
+
+| The caller says | What happens |
+|---|---|
+| Only the request: "I want to talk to a person, please" | Alert, then the fixed text. No LLM |
+| The request and other words | The alert goes out at once, without a word. The LLM answers the caller. Then comes the fixed text, when nobody speaks. After 60 s without such a moment, it does not come |
+| Possibly a request: "support for my phone" | The LLM answers. Then: "Do you want me to alert a support person?" |
+
+Two turns count as one: "My chest hurts." and then "I need a human", before an answer
+came. The LLM then answers too, and its answer comes first.
+
+While Gemma does not answer, the fixed advice of `agent/agent/outage.py` comes first, then
+the text about the alert. Without a request, the outage message says: "To get a person,
+say: ask for a person." It does not say that a person can help: nobody has an alert yet.
+
+"Hang up and get me a person" is a request for a person: the alert goes out, and the call
+goes on. Only words that say nothing else end the call (#2751). While a supporter without
+a sign-in is there, the end of the call is more important than the request. A request for
+a person also closes the question "Do you want to end the call?". While the question is open, the agent does
+not ask about the alert: a "yes" must have one meaning.
+
+There is no list of emergency words, because such a list always has gaps. The texts are
+short (at most 18 words), and the caller can interrupt them. A new text replaces an old
+one. When a supporter joins, the text stops and the spoken notice comes.
+
+| `state` | Meaning |
+|---|---|
+| `alerted` | An alert went to `people` supporters now |
+| `waiting` | The last alert is less than 2 minutes old. No new alert |
+| `nobody_on_duty` | No alert. The caller is on the list |
+| `not_reached` | Supporters are on duty, but no push service took the alert. This does not count for the limits |
+| `sending` | Another request sends the alert at this moment |
+| `unknown` | A push service did not answer in 5 seconds, or the backend stopped. The alert can have gone out |
+| `limit` | Too many alerts. The caller stays on the list |
+| `joined` | A supporter used the one place in this call |
+
+If nobody joins in 2 minutes (`SUPPORT_ANSWER_SECONDS`), the caller hears "Nobody has
+joined yet". If the caller is away at that moment, the text waits. When a supporter
+joined, also for a short time, it does not come.
+
+A supporter counts as alerted if a push service took the alert, or if a page with its
+sound on asked for the list in the last 75 seconds. A browser permits no sound before a
+click, also after a reload: then the page shows "Sound is off" and does not count.
+Nobody can know if the person saw the alert. So the agent says "I sent an alert", not
+"They know".
+
+## On duty
+
+- The switch is off until the supporter switches it on. It is for the person, not
+  for one browser. Each browser where the switch was used gets the alerts.
+- Before each alert, the server checks the email against the allowlist again. A
+  supporter who did not open the page for 14 days gets no alert.
+- "Sign out" on the page also switches the duty off, for all browsers of the person.
+- The button "Send a test alert to me" proves the alert on a device.
+
+## Protections
+
+- **No private data in a push:** it has no content. The text of the notification is
+  fixed in `sw.js`. Only a signed-in supporter sees the name in the list.
+- **The join has all normal rules:** sign-in, consent, spoken notice, one supporter.
+- **Limits** (`services/support_requests.py`): 3 alerts for a call, 2 minutes
+  between them, 3 in an hour from one address, 30 in an hour in all. So one address can
+  use at most a tenth of the limit of all. A request over a limit still puts the caller
+  on the list, and an open page rings. The hour is a clock hour: around its end, twice
+  the number is possible.
+- **Only a caller in the call:** the button works only while LiveKit has the caller
+  in the room.
+- **Push addresses come from clients:** the server sends only to the known push
+  services, with no redirect. The address is a secret and never goes to a log.
+
+## Release
+
+Do the steps in this order, with no active call: `NO_CALL_BEFORE_RESTART=1` makes the
+deploy script look, and it stops before the restart when a call is active. All commands for the VM run in the
+folder of `docker-compose.prod.yml`.
+
+**0. Before:** the backend that is live must have the check for a newer database
+(`database_is_newer` in `backend/alembic/env.py`). Then a rollback needs no downgrade.
+This is so since `a8543cb` (2026-12-30).
+
+The merge to main changes `mobile/`, so GitHub builds the app at once, as a prerelease.
+This is before the backend deploy. Phones do not get it by themselves, but do the deploy
+soon after the merge.
+
+Give the live images fixed names, because the next deploy moves `:rollback`. On the VM:
+
+```bash
+R=us-central1-docker.pkg.dev/hermes-458420/remote-support
+cat deployed-backend.txt deployed-agent.txt   # expected: a8543cb and 59504b2
+sudo docker tag $R/backend:latest $R/backend:before-2666
+sudo docker tag $R/agent:latest $R/agent:before-2666
+```
+
+**1. The key for web push**, one time, on the VM, before the deploy. It goes into
+`backend.env`, and nobody sees it. If a key is there already, the command changes nothing.
+
+```bash
+( set -e
+  sudo test -s backend.env || { echo "STOPPED: no backend.env in this folder" >&2; exit 1; }
+  if sudo grep -q '^WEB_PUSH_PRIVATE_KEY=.' backend.env; then echo "a key is there"; exit 0; fi
+  # Without a newline at the end, the key would join the last setting.
+  [ -z "$(sudo tail -c1 backend.env)" ] || echo | sudo tee -a backend.env >/dev/null
+  python3 -c "import secrets,base64; n=secrets.randbelow(2**255)+1; print('WEB_PUSH_PRIVATE_KEY='+base64.urlsafe_b64encode(n.to_bytes(32,'big')).decode().rstrip('='))" |
+    sudo tee -a backend.env >/dev/null
+  sudo grep -q '^WEB_PUSH_PRIVATE_KEY=.' backend.env && echo "key added" )
+```
+
+Never print the key or put it in a message. A new key makes all subscriptions invalid:
+each supporter must open the page again. Without a key, only the open page rings.
+`FIREBASE_WEB_API_KEY` must be in the same file (#2631).
+
+**2. Backend, then agent, then the app.** This is not the usual order: the agent and the
+app use the new request of the backend. An agent from before this release works with the
+new backend.
+
+```bash
+NO_CALL_BEFORE_RESTART=1 scripts/deploy-backend-gcp.sh backend   # also starts the Android release
+NO_CALL_BEFORE_RESTART=1 scripts/deploy-backend-gcp.sh agent
+```
+
+**3. Check.** Expected: `True`, the revision `20261230_0011_support_requests`, then
+`200` and `401`.
+
+```bash
+# on the VM
+C="sudo docker compose -f docker-compose.prod.yml"
+$C exec -T backend python -c "from app.services import web_push; print(web_push.public_key() is not None)"
+$C exec -T postgres psql -U rs -d remote_support -Atc "select version_num from alembic_version"
+# from any machine
+U=https://remotesupport.lgitech.net/livekit
+curl -s -o /dev/null -w '%{http_code}\n' $U/support-web/waiting/
+curl -s -o /dev/null -w '%{http_code}\n' $U/v1/support/waiting
+# the Android release, in a checkout of the deployed commit
+gh run list --workflow android-build.yml --limit 1
+gh release view --json body --jq .body | grep -E '^(build-key|Deployed to production)'
+git rev-parse HEAD HEAD:mobile
+```
+
+In the Android release, "deployed commit" must be the deployed commit, and `build-key`
+must start with the tree `HEAD:mobile`. The line "Android build … of" at the top can name
+an older commit: that commit has the same app, and there is no second build.
+
+Then a supporter opens the page, switches "On duty" on, and uses "Send a test alert to
+me" with the page closed.
+
+**Rollback.** Production uses Gemma ([14](14-gemma.md)). So:
+
+| Goal | How |
+|---|---|
+| Undo this release at once, keep Gemma | The commands below: agent, then backend |
+| Undo it in the code | Revert its merge on main (`git revert -m 1`), but **keep the file** `backend/alembic/versions/20261230_0011_support_requests.py`. Deploy the agent, then the backend, with the deploy script. This also removes the changes of #2748 |
+| The AI before Gemma (Kimi) | **Only `scripts/gemma/golive.sh rollback --keep-backend`**, on gx10. It is an outside LLM: the project owner must approve it |
+
+On the VM, with no active call:
+
+```bash
+R=us-central1-docker.pkg.dev/hermes-458420/remote-support
+for c in agent backend; do
+  sudo docker tag $R/$c:before-2666 $R/$c:latest
+  sudo docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate $c
+  sleep 30; sudo docker compose -f docker-compose.prod.yml ps $c
+done
+```
+
+Then run `scripts/gemma/golive.sh answer` on gx10. The agent `59504b2` has Gemma and the
+heartbeat of #2716. The backend `a8543cb` starts with the newer database, with no downgrade.
+To undo only the agent, do only `agent`: it works with the new backend.
+
+- **Keep the migration file.** The database stays at `0011`. Without the file, the backend
+  does not know this revision and runs no migration, also no later one. The start then
+  stops if the database does not fit the models. To remove the tables, make a new
+  migration.
+- **Which images start with the newer database:** `backend:before-2666` and
+  `backend:before-gemma` (both `a8543cb`). `backend:rollback` is the same image directly
+  after this release; each later deploy moves it. `backend:1aadc56` does not start: do the
+  downgrade in the [runbook](runbooks/agent-worker-down.md) first, with
+  `OLD=20261230_0010_join_guard`. It removes the duty and the browsers of the supporters.
+- **`agent:rollback`** is `59504b2` directly after this release, and is valid then.
+  `agent:before-gemma` is not valid with the settings of Gemma: only `golive.sh rollback`
+  uses it.
+- **Why `--keep-backend`:** after this release, the backend is newer than
+  `backend:before-gemma`, so `golive.sh rollback` alone stops. The saved agent (`ffe4429`)
+  works with the new backend, because it sends the heartbeat of #2716.
+- With a new agent and an old backend, the caller hears "I do not know if the alert went
+  out". The app shows the same. To take the app back, run
+  `gh workflow run android-build.yml -f commit=<old commit> -f release=true`.

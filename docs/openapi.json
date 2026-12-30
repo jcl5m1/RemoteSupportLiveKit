@@ -406,6 +406,178 @@
         }
       }
     },
+    "/v1/sessions/{session_id}/support-request": {
+      "post": {
+        "tags": [
+          "support"
+        ],
+        "summary": "Request Support",
+        "description": "The caller asks for a person. Auth: the caller (the button), or the service\nkey (the agent, when the caller asks by voice).",
+        "operationId": "request_support_v1_sessions__session_id__support_request_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SupportRequestResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/support/waiting": {
+      "get": {
+        "tags": [
+          "support"
+        ],
+        "summary": "Waiting Callers",
+        "description": "The waiting list. The open page asks every few seconds. ``rings``: its sound\nis on, so an alert reaches the person also without web push. Auth: support user.",
+        "operationId": "waiting_callers_v1_support_waiting_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "rings",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Rings"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WaitingList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/support/duty": {
+      "post": {
+        "tags": [
+          "support"
+        ],
+        "summary": "Set Duty",
+        "description": "Switch \"on duty\" on or off, and store the browser for alerts. Auth: support\nuser, for this person only.",
+        "operationId": "set_duty_v1_support_duty_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DutyIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DutyOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/support/push-test": {
+      "post": {
+        "tags": [
+          "support"
+        ],
+        "summary": "Push Test",
+        "description": "Send one alert to the browsers of this supporter. Auth: support user.",
+        "operationId": "push_test_v1_support_push_test_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushTestResult"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/v1/sessions/{session_id}/agent": {
       "post": {
         "tags": [
@@ -3137,6 +3309,48 @@
         ],
         "title": "CreateSessionResponse"
       },
+      "DutyIn": {
+        "properties": {
+          "on_duty": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "On Duty"
+          },
+          "push_endpoint": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Push Endpoint"
+          }
+        },
+        "type": "object",
+        "title": "DutyIn"
+      },
+      "DutyOut": {
+        "properties": {
+          "on_duty": {
+            "type": "boolean",
+            "title": "On Duty"
+          }
+        },
+        "type": "object",
+        "required": [
+          "on_duty"
+        ],
+        "title": "DutyOut"
+      },
       "FailedSession": {
         "properties": {
           "session_id": {
@@ -4240,6 +4454,20 @@
         "title": "PublicConfig",
         "description": "Firebase web config for browser Google sign-in (not secret)."
       },
+      "PushTestResult": {
+        "properties": {
+          "sent": {
+            "type": "integer",
+            "title": "Sent"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sent"
+        ],
+        "title": "PushTestResult",
+        "description": "Browsers of this supporter for which the push service took the alert."
+      },
       "RecorderFileResponse": {
         "properties": {
           "file_id": {
@@ -4603,6 +4831,18 @@
             "type": "integer",
             "title": "Metadata Version"
           },
+          "support_alerted_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Support Alerted At"
+          },
           "participants": {
             "items": {
               "$ref": "#/components/schemas/ParticipantInfo"
@@ -4655,6 +4895,40 @@
           "recordings"
         ],
         "title": "SessionDetail"
+      },
+      "SupportRequestResult": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "alerted",
+              "waiting",
+              "nobody_on_duty",
+              "not_reached",
+              "sending",
+              "unknown",
+              "limit",
+              "joined"
+            ],
+            "title": "State"
+          },
+          "people": {
+            "type": "integer",
+            "title": "People",
+            "default": 0
+          },
+          "answer_seconds": {
+            "type": "integer",
+            "title": "Answer Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "answer_seconds"
+        ],
+        "title": "SupportRequestResult",
+        "description": "What is true now. The caller hears exactly this.\n\n``alerted``: an alert went to ``people`` supporters now. ``waiting``: the last\nalert is not old enough for a new one. ``nobody_on_duty``: no alert.\n``not_reached``: supporters are on duty, but no alert could be sent.\n``sending``: another request sends the alert at this moment. ``unknown``: a push\nservice did not answer in time, so the alert can have gone out or not.\n``limit``: too many alerts, so no new one. ``joined``: a supporter used the\none place in this call."
       },
       "TranscriptExportUrls": {
         "properties": {
@@ -5019,6 +5293,86 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "WaitingCaller": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Session Id"
+          },
+          "caller_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caller Name"
+          },
+          "requested_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Requested At"
+          },
+          "alerted_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alerted At"
+          },
+          "alerts": {
+            "type": "integer",
+            "title": "Alerts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "requested_at",
+          "alerts"
+        ],
+        "title": "WaitingCaller"
+      },
+      "WaitingList": {
+        "properties": {
+          "on_duty": {
+            "type": "boolean",
+            "title": "On Duty"
+          },
+          "push_public_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Push Public Key"
+          },
+          "waiting": {
+            "items": {
+              "$ref": "#/components/schemas/WaitingCaller"
+            },
+            "type": "array",
+            "title": "Waiting"
+          }
+        },
+        "type": "object",
+        "required": [
+          "on_duty",
+          "waiting"
+        ],
+        "title": "WaitingList"
       }
     },
     "securitySchemes": {

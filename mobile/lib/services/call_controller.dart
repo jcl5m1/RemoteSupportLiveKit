@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:livekit_client/livekit_client.dart';
 
 import '../models/call_state.dart';
+import '../models/person_request.dart';
 import 'api_client.dart';
 
 const kControlTopic = 'rs.agent.control';
@@ -42,6 +43,7 @@ class CallController extends StateNotifier<CallState> {
   Timer? _tokenRefreshTimer;
   Timer? _toggleRevertTimer;
   Timer? _transcriptPollTimer;
+  Timer? _noAnswerTimer;
   String? _sessionId;
   String? _lastWsUrl;
   String? _supportToken;
@@ -218,6 +220,15 @@ class CallController extends StateNotifier<CallState> {
     }
   }
 
+  @visibleForTesting
+  void participantConnected(RemoteParticipant p) => _onParticipantConnected(p);
+
+  @visibleForTesting
+  void participantDisconnected(RemoteParticipant p) => _onParticipantDisconnected(p);
+
+  @visibleForTesting
+  void applyMetadata(String raw) => _onMetadataChanged(raw);
+
   void _onMetadataChanged(String? raw) {
     final v = _versionFrom(raw);
     if (v == null || v <= state.metadataVersion) return;
@@ -245,6 +256,10 @@ class CallController extends StateNotifier<CallState> {
       agentMode: agentMode,
       aiToggleStatus: resolvedToggle,
     );
+    // Also after a request by voice.
+    if (state.myRole == Role.caller) {
+      _onPersonRequest(PersonRequest.fromJson(m['support_request']));
+    }
   }
 
   /// Identity prefix of the person on the other side.
@@ -253,6 +268,7 @@ class CallController extends StateNotifier<CallState> {
   void _onParticipantConnected(RemoteParticipant participant) {
     final identity = participant.identity;
     if (identity.startsWith(_otherPerson)) {
+      _noAnswerTimer?.cancel(); // somebody joined, also if the person leaves again
       state = state.copyWith(remoteHuman: participant);
     } else if (identity.startsWith('agent')) {
       state = state.copyWith(agent: participant);
@@ -330,6 +346,37 @@ class CallController extends StateNotifier<CallState> {
       default:
         return null;
     }
+  }
+
+  /// Caller only: alert the supporters on duty (#2666).
+  Future<void> askForPerson() async {
+    final sessionId = state.sessionId;
+    if (state.myRole != Role.caller || sessionId == null || state.askingPerson) return;
+    state = state.copyWith(askingPerson: true, askPersonError: null);
+    String? error;
+    try {
+      _onPersonRequest(PersonRequest.fromJson(await _apiClient.requestSupport(sessionId)));
+    } on ApiException catch (e) {
+      // Without a clear answer, the server can still have sent it.
+      error = e.code == 'network' || (e.statusCode ?? 500) >= 500 ? PersonRequest.unknownText : e.message;
+    } catch (_) {
+      error = PersonRequest.unknownText;
+    }
+    if (mounted) state = state.copyWith(askingPerson: false, askPersonError: error);
+  }
+
+  void _onPersonRequest(PersonRequest? request) {
+    if (request == null || !mounted) return;
+    state = state.copyWith(personRequest: request, askPersonError: null);
+    // These are about an earlier alert: its time goes on.
+    if (request.state == 'waiting' || request.state == 'sending') return;
+    _noAnswerTimer?.cancel();
+    if (request.state != 'alerted' || state.remoteHuman != null) return;
+    _noAnswerTimer = Timer(request.answerTime, () {
+      if (mounted) {
+        state = state.copyWith(personRequest: request.withoutAnswer);
+      }
+    });
   }
 
   /// Support-only. Sends both paths at once (docs/02 § control plane):
@@ -558,6 +605,7 @@ class CallController extends StateNotifier<CallState> {
     _tokenRefreshTimer?.cancel();
     _toggleRevertTimer?.cancel();
     _transcriptPollTimer?.cancel();
+    _noAnswerTimer?.cancel();
     for (final s in _subscriptions) {
       s();
     }
@@ -591,6 +639,9 @@ extension CallStateCopy on CallState {
     List<CaptionLine>? captions,
     List<TranscriptEntry>? transcript,
     Object? error = _sentinel,
+    PersonRequest? personRequest,
+    bool? askingPerson,
+    Object? askPersonError = _sentinel,
   }) {
     return CallState(
       status: status ?? this.status,
@@ -609,6 +660,9 @@ extension CallStateCopy on CallState {
       captions: captions ?? this.captions,
       transcript: transcript ?? this.transcript,
       error: error == _sentinel ? this.error : error as String?,
+      personRequest: personRequest ?? this.personRequest,
+      askingPerson: askingPerson ?? this.askingPerson,
+      askPersonError: askPersonError == _sentinel ? this.askPersonError : askPersonError as String?,
     );
   }
 }

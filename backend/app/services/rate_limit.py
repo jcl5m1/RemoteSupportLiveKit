@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert
 
 from ..db import AsyncSessionLocal
@@ -52,6 +53,17 @@ async def check_rate_limit(
         count = result.scalar() or 0
         await db.commit()
         return count <= limit
+
+
+async def give_back(db, *, key: str, window_seconds: int) -> None:
+    """Take back one count of this window: what it counted did not happen."""
+    epoch = int(datetime.now(UTC).timestamp())
+    window_start = datetime.fromtimestamp(epoch // window_seconds * window_seconds, tz=UTC)
+    await db.execute(
+        update(RateLimit)
+        .where(RateLimit.key == key, RateLimit.window_start == window_start, RateLimit.count > 0)
+        .values(count=RateLimit.count - 1)
+    )
 
 
 def client_ip(request) -> str:

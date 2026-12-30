@@ -17,6 +17,10 @@
 #          recreating only the `agent` container; no env changes.
 # Order: deploy the agent first, then the backend. Roll back the backend first, then
 #   the agent, never only the agent (docs/runbooks/agent-worker-down.md).
+#   Exception: the release with the alert for a waiting caller (#2666). First the key,
+#   then the backend, then the agent; roll back the agent first (docs/15-waiting-callers.md).
+# An older image starts with a newer database only if it has the check in
+#   backend/alembic/env.py. If not, undo the migration first (same runbook).
 # Requires: plain SSH access to the VM (no gcloud sign-in). The VM uses OS Login;
 #   the OS Login key ~/.ssh/google_compute_engine does not expire, and the user
 #   needs passwordless sudo on the VM. The IP is the reserved static address
@@ -87,7 +91,13 @@ gscp() {
 # settings on the VM, callers would only hear that the AI is not available.
 if [ "$COMPONENT" = agent ] && [ -f "$ROOT/agent/agent/gemma.py" ]; then
   # shellcheck disable=SC2016  # the VM expands this
-  if ! gssh 'sudo grep -q "^LLM_MODEL=local:" "$(dirname "$(sudo find /home /root -maxdepth 3 -name docker-compose.prod.yml -path "*remote-support*" | head -1)")/agent.env"'; then
+  found=0
+  gssh 'sudo grep -q "^LLM_MODEL=local:" "$(dirname "$(sudo find /home /root -maxdepth 3 -name docker-compose.prod.yml -path "*remote-support*" | head -1)")/agent.env"' || found=$?
+  if [ "$found" -gt 1 ]; then  # 1: no such line. More: ssh or grep did not work.
+    echo "STOPPED: nothing was changed. agent.env on the VM could not be read (exit $found). Try again." >&2
+    exit 1
+  fi
+  if [ "$found" = 1 ]; then
     cat >&2 <<'MSG'
 REFUSED: nothing was changed.
 This code uses our own Gemma, but agent.env on the VM has no "LLM_MODEL=local:" line.
@@ -151,7 +161,7 @@ fi
 if [ "${NO_CALL_BEFORE_RESTART:-}" = 1 ]; then
   n=\$(echo "select count(*) from sessions s where state = 'active' and exists (select 1 from session_participants p where p.session_id = s.id and p.role <> 'agent' and p.left_at is null)" |
     sudo docker compose -f docker-compose.prod.yml exec -T postgres psql -U rs -d remote_support -At)
-  [ "\$n" = 0 ] || { echo "a call started during the build (\$n active): the agent was not restarted" >&2; exit 1; }
+  [ "\$n" = 0 ] || { echo "a call started during the build (\$n active): the $COMPONENT was not restarted" >&2; exit 1; }
 fi
 sudo docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate $COMPONENT
 if [ "$COMPONENT" = backend ]; then

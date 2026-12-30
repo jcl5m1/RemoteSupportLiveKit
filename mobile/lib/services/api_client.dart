@@ -133,6 +133,16 @@ class ApiClient {
     return resp.data as Map<String, dynamic>;
   }
 
+  /// POST /v1/sessions/{id}/support-request — the caller asks for a person. The
+  /// answer says what is true now (models/person_request.dart).
+  Future<Map<String, dynamic>> requestSupport(String sessionId) async {
+    final resp = await _post(
+      '/v1/sessions/$sessionId/support-request',
+      token: _callerToken,
+    );
+    return resp.data as Map<String, dynamic>;
+  }
+
   /// POST /v1/sessions/{id}/end
   Future<void> endSession(String sessionId, {String? idToken}) async {
     await _post(

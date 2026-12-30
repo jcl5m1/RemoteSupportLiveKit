@@ -43,6 +43,13 @@ async def database():
     await admin.dispose()
 
 
+async def _run(url: str, sql: str) -> None:
+    engine = create_async_engine(url, poolclass=NullPool)
+    async with engine.begin() as db:
+        await db.execute(text(sql))
+    await engine.dispose()
+
+
 async def _revision(url: str, new: str | None = None) -> str:
     engine = create_async_engine(url, poolclass=NullPool)
     async with engine.begin() as db:
@@ -64,6 +71,14 @@ async def test_upgrade_with_a_newer_database(database):
     assert "the database is newer than this image" in started.stderr
     assert await _revision(database) == "20990101_9999_future"  # untouched
 
+    # More in the database is correct: the newer image made it.
+    await _run(database, "CREATE TABLE future (id int)")
+    await _run(database, "ALTER TABLE sessions ADD COLUMN future int")
+    started = _alembic(database, "upgrade", "head")
+    assert started.returncode == 0, started.stderr
+    await _run(database, "DROP TABLE future")
+    await _run(database, "ALTER TABLE sessions DROP COLUMN future")
+
     # A downgrade says that it cannot work.
     assert _alembic(database, "downgrade", "-1").returncode != 0
 
@@ -73,3 +88,27 @@ async def test_upgrade_with_a_newer_database(database):
     assert await _revision(database) != head
     assert _alembic(database, "upgrade", "head").returncode == 0
     assert await _revision(database) == head
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ("DROP TABLE rate_limits", "add_table rate_limits"),
+        ("ALTER TABLE sessions DROP COLUMN caller_name", "add_column sessions.caller_name"),
+        (
+            "ALTER TABLE sessions ALTER COLUMN state DROP NOT NULL",
+            "modify_nullable sessions.state",
+        ),
+    ],
+)
+async def test_a_pending_migration_is_not_skipped(database, change, message):
+    """The file of a released migration was deleted, and a later migration did not run:
+    the backend must not start with a database that does not fit."""
+    assert _alembic(database, "upgrade", "head").returncode == 0
+    await _run(database, change)
+    await _revision(database, "20990101_9999_deleted")
+    started = _alembic(database, "upgrade", "head")
+    assert started.returncode != 0
+    assert message in started.stdout + started.stderr
+    assert "20990101_9999_deleted" in started.stdout + started.stderr
+    assert await _revision(database) == "20990101_9999_deleted"

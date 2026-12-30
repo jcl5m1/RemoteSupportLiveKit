@@ -14,6 +14,7 @@ import 'package:share_plus/share_plus.dart';
 import '../models/call_state.dart';
 import '../providers.dart';
 import '../utils/join_code.dart';
+import '../widgets/ask_person.dart';
 import '../widgets/participant_video.dart';
 import 'call_screen.dart';
 
@@ -65,7 +66,8 @@ class _WaitingRoomScreenState extends ConsumerState<WaitingRoomScreen> {
 
     return Scaffold(
       body: SafeArea(
-        child: Padding(
+        // Scrolls: with a large text size, not everything fits on the screen.
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(16.0),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -74,10 +76,15 @@ class _WaitingRoomScreenState extends ConsumerState<WaitingRoomScreen> {
                 'Waiting for support',
                 style: Theme.of(context).textTheme.headlineSmall,
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 12),
+              AskPersonWidget(
+                state: state,
+                onAsk: ref.read(callControllerProvider.notifier).askForPerson,
+              ),
+              const SizedBox(height: 16),
               Text(
-                'Give this code to your supporter. It works for one person.',
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.grey[600]),
+                'Or give this code to your supporter. It works for one person.',
+                style: Theme.of(context).textTheme.bodyMedium,
               ),
               const SizedBox(height: 16),
               Container(
@@ -121,7 +128,8 @@ class _WaitingRoomScreenState extends ConsumerState<WaitingRoomScreen> {
                 ),
               ),
               const SizedBox(height: 16),
-              Expanded(
+              SizedBox(
+                height: 240,
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(12),
                   child: localParticipant != null
