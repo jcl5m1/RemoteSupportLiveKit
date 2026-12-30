@@ -9,8 +9,8 @@ Cloud Inference.
 ```
 caller -- LiveKit Cloud -- agent worker (production VM)
                              | Unix socket /run/gemma/llm.sock (mode 600)
-                             | SSH tunnel, opened by gx10
-                           vLLM on gx10, 127.0.0.1:8420, API key
+                             | SSH tunnel, opened by gx10, own key and VM user
+                           vLLM on gx10, Unix socket, API key
 ```
 
 **The worker stays on the VM. Only the model is on gx10.** The other option was
@@ -40,12 +40,27 @@ A wrong setting (an outside model ID, an outside address) also gives the message
 
 ## Security
 
-- vLLM listens on 127.0.0.1 and refuses `/v1` requests without the key. The key
-  is in `~/rs-gemma/api-key.env` (mode 600) and in the VM's `agent.env`.
-- On the VM, the tunnel ends in a Unix socket, not in a TCP port. Only the
-  deploy user and root can open it. The agent container mounts the folder.
+- vLLM has no TCP port. It listens on `~/rs-gemma/run/llm.sock`, in a folder with
+  mode 700. Some paths of vLLM need no key, and gx10 has other users, so a port on
+  127.0.0.1 is not enough. The key (`~/rs-gemma/api-key.env`, mode 600, and the VM's
+  `agent.env`) is the second lock.
+- The tunnel uses its own SSH key and its own VM user `gemma-tunnel`
+  (`scripts/gemma/tunnel-setup.sh`). That user has no password, no shell for the
+  key, no groups and no sudo. The deploy user would be too strong: it is in the
+  group docker, and sshd can not limit a key to one socket path.
+  `tunnel-setup.sh test` proves the limits.
+- On the VM, the tunnel ends in `/var/lib/gemma-tunnel/live` (mode 700). The agent
+  container mounts this folder. `/var/lib/gemma-tunnel/test` is for tests.
 - The server works offline (`HF_HUB_OFFLINE`), sends no statistics and does not
   log requests.
+
+## Long calls
+
+Gemma has 16384 tokens for the prompt and the answer. `agent/agent/fit.py` keeps a
+long request within this limit: the system prompt, the caller's first words, older
+words about a danger, and the newest turns. A normal call is not changed. When
+Gemma refuses a request (HTTP 400), this is no outage: the agent tries one time with
+a short text, else it asks the caller to say it again.
 
 ## Model
 
@@ -86,7 +101,9 @@ scripts/gemma/alarm-remote.sh remove 28palomas-rtx3090
   When memory is critical, the health monitor stops other jobs first. A job with
   prio prod is its last but one choice, and then systemd starts Gemma again.
 - **Slot:** Gemma has its own class (`rs-gemma`), not the `gpu` slot. A job of
-  about 55 to 60 GiB can run beside it (less when other jobs run). A larger job needs an agreed window (`live pause`).
+  at most 55 GiB can run beside it (decision of 2026-12-30). A larger job needs an agreed window (`live pause`).
+- **Copies:** the units run copies of the scripts in `~/rs-gemma/live`. After a change
+  of the scripts, run `live on` again.
 - **Restart:** after a crash, when Gemma does not answer 4 checks in a row, and at
   boot (user unit with linger). Before the start it waits for 30 GiB of free
   memory. heavy counts the GPU memory (#2736), but it does not limit it.
@@ -115,10 +132,12 @@ spoken and not stored.
 Take `wl lease rs-prod-deploy` first. `golive.sh` changes only its own lines in
 `agent.env` and one mount in the compose file. It stops when a call is active, or
 when this commit is not in main. Merge to main and run `golive.sh on` immediately
-after it: an agent deploy from main between the two steps leaves callers without
-an AI. After it, a normal agent deploy keeps the settings.
+after it: an deploy script refuses an agent deploy while production still has the old
+settings. After it, a normal agent deploy keeps the settings. When `on` stops in the
+middle, repeat it or run `rollback`.
 
 ```bash
+scripts/gemma/tunnel-setup.sh test  # one time before: tunnel-setup.sh install
 scripts/gemma/testmode.sh live on
 scripts/gemma/golive.sh check       # Gemma, tunnel, key, no active call; no change
 scripts/gemma/golive.sh on
@@ -126,6 +145,11 @@ scripts/gemma/golive.sh answer      # one answer from the production container
 scripts/gemma/alarm-remote.sh install 28palomas-rtx3090
 scripts/gemma/golive.sh rollback    # Kimi again (--now: also with an active call)
 ```
+
+**Only `golive.sh rollback` is a valid way back.** The rollback commands in
+`deploy-backend-gcp.sh` restore an old image with the new settings, and that agent
+finds no AI. After `rollback`, agent deploys from main are refused until `on` is done
+again. Other agents must merge main before they deploy the agent.
 
 `rollback` uses the agent image from before `on`. That state used Kimi, an outside
 LLM. Without the approval for that, use `testmode.sh live off`.
