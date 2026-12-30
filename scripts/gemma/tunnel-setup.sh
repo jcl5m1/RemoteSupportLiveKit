@@ -62,7 +62,7 @@ test_all() {
   done
   local s; s=$(mktemp -u); tun -N -L "$s:/var/run/docker.sock" "gemma-tunnel@$HOST" 2>/dev/null & local p=$!; sleep 4
   curl -fsS -m 5 --unix-socket "$s" http://x/version >/dev/null 2>&1 && r=0 || r=1; no "docker.sock" $r
-  kill $p 2>/dev/null || true; rm -f "$s"
+  pkill -P $p || true; kill $p 2>/dev/null || true; rm -f "$s"   # ssh is a child of $p
   local rc=0
   timeout 8 ssh -i "$KEY" -o IdentitiesOnly=yes -o BatchMode=yes -N -o ExitOnForwardFailure=yes \
     -R 0.0.0.0:18420:127.0.0.1:1 "gemma-tunnel@$HOST" >/dev/null 2>&1 || rc=$?
