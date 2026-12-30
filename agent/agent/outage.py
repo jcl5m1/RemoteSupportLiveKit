@@ -4,9 +4,13 @@ All of it works without a model. Patterns find a danger in the caller's words, a
 the advice for it comes first. A pattern can miss a danger, so each other message has
 ``GENERAL``. The text never says that help is on its way: nobody was called.
 
-The patterns of agent/hints.py select a rule for Gemma and stay as they are. The ones
-here select words that go directly to the caller. When it is not clear, they must not
-match: "Leave now" is wrong for a question about the battery of a smoke detector.
+``CALL`` is the advice when something is not clear: it is never wrong. The others need
+a clear case. "Leave now" can kill a person whose exit is full of smoke, so it always
+has a condition, and it is not said when the exit is blocked or a person cannot move.
+
+Do not make the patterns longer for each new sentence: on sentences that they did not
+know, they found about 40 % of the unusual ones. ``GENERAL`` is for the others.
+The patterns of agent/hints.py select a rule for Gemma and stay as they are.
 """
 
 from __future__ import annotations
@@ -18,11 +22,13 @@ from livekit.agents import llm
 from . import hints
 
 GENERAL = "If you are in danger, call the local emergency number now."
-LEAVE = "Leave now, and call the local emergency number."
-LEAVE_GAS = (
-    "Leave now. Do not use any switch or flame. Call the local emergency number from outside."
-)
 CALL = "Call the local emergency number now."
+LEAVE = f"If you can get out safely, leave now. {CALL}"
+LEAVE_GAS = (
+    "If you can get out safely, leave now, and call the local emergency number from outside. "
+    "If you cannot get out, call now. Do not use any switch or flame."
+)
+DO_NOT_TOUCH = f"Do not touch them. {CALL}"
 STAY_AWAY = f"Stay away from it. {GENERAL}"
 
 UNAVAILABLE = (
@@ -37,135 +43,202 @@ STILL_UNAVAILABLE = (
 NOT_ACCEPTED = "Sorry, I could not work with that. Please say it again in a few words."
 CUT_OFF = "Sorry, I lost the connection to the AI assistant."
 
+_LONGEST = 2000  # characters of the caller's words; the newest ones
+_TURNS = 4  # a question is about a danger that is at most so many caller turns old
+
 
 def _p(*parts: str) -> re.Pattern[str]:
     return re.compile("|".join(parts), re.IGNORECASE)
 
 
-# Taken out before the search. A danger in the other words is still found.
+_PERSON = (
+    r"(he|she|they|him|her|them|someone|somebody|(my|our|the|a) (\w+ )?(husband|wife|son|daughter|child|kid|baby|toddler"
+    r"|mother|father|mom|mum|dad|grand\w+|brother|sister|friend|neighbou?r|man|woman|boy|girl|partner))"
+)
+_THINGS = (
+    r"(phone|laptop|computer|tablet|cup|glass|glasses|bag|keys?|remote|book|plate|app|printer|internet|wi-?fi|router|tv|television"
+    r"|screen|website|page|server|button|machine|speaker|camera|link|doorbell|mouse|cursor|icon|files?)"
+)
+_BODY = r"(legs?|arms?|hands?|foot|feet|face|body|side|head|neck|back|fingers?|eyes?|skin|chest|throat|left|right)"
+_ALARM = r"(smoke|fire|gas|carbon monoxide|co) (alarm|detector)s?"
+_RINGS = r"(ring|beep|sound|scream|blar|go(es|ing)? off|went off|is on|still|(not|won't|doesn't|don't) stop|loud)"
+
+# "No fire", "I don't smell any gas": only these words go away.
+_NEGATED = _p(
+    r"\bno( more)? (fire|flames|smoke|bleeding|blood|pain|chest pain|danger|emergency|(trouble|problems?) breathing)\b",
+    r"(\bnot|n't|\bnothing|\bnobody|\bnever|\bwithout)( (is|a|an|any|the|there|there's|on|in|real|really|smell|see|think|have|feel|it|it's|be)){0,5}"
+    r" (fire|flames|smoke|gas|bleed\w*|hurt|unconscious|danger|emergency|chest pain)\b",
+)
+# A clause with one of these is not about a danger now. Only the clause goes away:
+# "The smoke is gone but the fire is back."
+_CLAUSE = re.compile(r"([.!?;,]+|\b(?:but|and|because|so|then)\b)", re.IGNORECASE)
+_NOT_NOW = _p(
+    r"\b(fire|smoke|flames|gas|bleeding) (is|are|has|was) (now |all )?(out|gone|over|stopped|off)\b(?! of)",
+    r"\b(last (year|month|week|summer|winter)|(years?|months?|weeks?) ago|when i was)\b",
+    r"\bthere was\b.*\b(yesterday|last night|this morning)\b",
+    rf"\b{_THINGS} (fell|dropped|is not|isn't|does not|doesn't|will not|won't|has not|stopped)\b(?!.*\b(tracks|rails)\b)",
+    rf"\b(can't|can ?not) move (my |the |this )?{_THINGS}\b",
+    rf"^(?!.*\b{_RINGS}\w*\b).*\b(how|what|where|which|is|buy|need|test|install)\b.*\b{_ALARM}\b",
+    rf"\b{_ALARM}\b.*\b(once|every|batter\w+|chirp\w*)\b|\bbatter\w+\b.*\b{_ALARM}\b(?!.*\b{_RINGS})",
+    r"\b(what is (a |the )?(carbon|co\b)|movie|film|book|song|video|game|course|class|training|flavou?r|smoking area|in price)\b",
+    r"\bdid (he|she|they|you|someone) call\b|\bnumber of\b",
+)
 _HARMLESS = _p(
-    r"\b(no|not any|without|never any|isn't any|aren't any)( more)? (fire|flames?|smoke|gas|bleeding|blood|pain)\b",
-    r"\b(fire|smoke|flames?|gas|bleeding) (is|are|has|was) (out|gone|over|stopped)\b(?! of)",
-    r"\bfire ?(place|works?|fox|wall|stick|tv|tablet|wood|man|men|fighters?|truck|extinguisher|escape|door|exit|drill|pit)\b",
-    r"\b(amazon|kindle) fire\b|\bcamp ?fire\b|\bfire (him|her|them|me|up)\b",
-    r"\bgas (bill|station|price|prices|company|card|tank|mileage|pedal|meter|money|account|cylinder|bottle)\b",
-    r"\bsmoke (free|break|a cigarette|cigarettes)\b|\bi (don't |do not |used to )?smoke\b",
-    r"\b(smoke|carbon monoxide|co|fire|gas) (alarm|detector)s?('s)? (batter\w+|app|manual|instructions|model|setup)\b",
-    r"\b(batter(y|ies)|instructions|manual|button|test|testing|install\w*|buy|mount\w*|low battery)\b[^.!?]{0,30}"
-    r"\b(smoke|carbon monoxide|fire|gas) (alarm|detector)s?\b",
-    r"\b(smoke|carbon monoxide|fire|gas) (alarm|detector)s?\b[^.!?]{0,40}\bbatter(y|ies)\b",
-    r"\bburn\w* (calories|a (cd|dvd|disc)|the (cd|dvd|disc))\b|\bheart ?burn\b|\bsun ?burn\w*\b",
-    r"\b(candle|incense|fire in the (stove|grill|chimney))\b",
-    r"\bbleed\w* (the |my )?(radiators?|brakes?)\b",
-    r"\b(not|no|isn't|not an|isn't an|no real) (an )?emergency\b",
-    r"\b(app|computer|laptop|phone|tablet|printer|internet|wi-?fi|router|tv|television|screen|website|page|server|button|remote|"
-    r"machine|speaker|camera|link|doorbell|mouse|cursor|icon) (is |does |will |has |won't |doesn't |isn't )(not )?(respond\w*|wak\w*|answer\w*|mov(e|ing))\b",
-    r"\b(first aid|cpr|safety) (course|class|training|book|kit)\b",
+    r"\bfire ?(place|works?|fox|wall|stick|tv|tablet|wood|man|men|fighters?|truck|extinguisher|escape|door|exit|drill|pit|department)\b",
+    r"\b(amazon|kindle) fire\b|\bcamp ?fire\b|\bfire (him|her|them|me)\b|\b(candle|incense)( is)?( still)? burning\b|\bflame (on|of) (my|the)( \w+)? (stove|burner|hob|candle)\b|\blight(ing)? the( \w+)? (flame|burner|stove|candle)\b",
+    r"\bgas (bill|station|price|prices|company|card|mileage|pedal|meter|money|account)\b|\bbirth certificate\b|\blabou?r law\b",
+    r"\bsmoke (free|break|a cigarette|cigarettes)\b|\b(i|he|she|they) (don't |do not |used to )?smokes?\b",
+    r"\bburn\w* (calories|(a|the) (cd|dvd|disc)|my toast|the toast)\b|\bheart ?burn\b|\bsun ?burn\w*\b|\bbleed\w* (the |my )?(radiators?|brakes?)\b",
 )
-# They cannot leave: "Leave now" does not help them.
+
+# "Leave now" does not help these people, or the exit is the danger.
+_BLOCKED = _p(
+    r"\b(can ?not|can't|unable to) (get|go|come|move|climb|walk|stand|leave|run|find|see)\b(?! (out )?(of )?(the |my )?(app|menu|page|settings|account|setting|full)\b)",
+    r"\b(trapped|wheelchair|walker|crutches|in bed|no way out|exit|(front|only) door|elevator|lift|no exit|locked in|bedridden|paraly[sz]ed)\b|\bdoor\b.{0,15}\b(hot|locked|(won't|not|doesn't|can't) open|stuck|jammed)\b",
+    r"\bstuck (in|inside|on|under|between)\b(?=.*\b(elevator|lift|balcony|roof|fire|smoke|car|bathroom|rubble|burning)\b)",
+    r"\b(hallway|hall|corridor|stairs?|stairwell|staircase|landing|floor below|downstairs|below me|under the door|(on the|my) \w+ floor|is caught|hardly walk|legs don't|where the door|(outside|behind) (my|the) (\w+ )?door)\b",
+    r"\boutside (my|the|our) (house|home|window|building|flat|apartment)\b|\b(next door|wildfire|forest fire)\b",
+)
 _TRAPPED = _p(
-    r"\b(can ?not|can't|unable to) (get|go|come|move|climb) out\b(?! of (the |my )?(app|menu|page|screen|settings|account))",
-    r"\btrapped\b|\blocked in\b|\bstuck (in|inside|under|between) (the |an |a |my )?(elevator|lift|fire|smoke|car|room|bathroom|rubble|door)\b",
+    r"\btrapped\b|\bstuck (in|on) (the |an |a |my )?(elevator|lift|balcony|roof|car|bathroom)\b",
+    r"\b(can ?not|can't) get out\b(?! of)",
 )
+_ASKS = _p(r"\bis there (a |any )?(fire|smoke|gas)\b")
+_UNSURE = _p(r"\b(fire|smoke)\b(?! (alarm|detector))")
+_OUTSIDE = _p(
+    r"\b(i'm|i am|we're|we are|i got|we got|everyone is|everybody is) (now |all |already |safely )*(outside|out)\b(?! of (breath|\w+ed))",
+)
+_ALL_CLEAR = _p(
+    r"\bno (fire|smoke|gas|danger)\b|\b(fire|smoke|gas) is (out|gone|off)\b",
+    r"\b(false alarm|(everything|all|it) is (fine|okay|ok|good|safe)( now)?|(they|firefighters|police|ambulance) (are|is) here)\b",
+)
+_FOLLOWS = _p(
+    r"\?", r"\b(what|how|where|who|should i|shall i|do i|can i|must i|now what|and now|help|hello)\b",
+)
+
 _GAS = _p(
-    r"\b(smell|stink|reek)\w*( \w+){0,3} gas\b|\bgas (leak\w*|smell\w*|is (leaking|coming|escaping|on))\b",
-    r"\bleak\w* gas\b|\bsmell of gas\b|\bgas\b[^.!?]{0,20}\bhiss\w*\b|\brotten eggs?\b[^.!?]{0,30}\b(stove|kitchen|house|pipe)\b",
-    r"\b(gas) (alarm|detector)\b[^.!?]{0,30}\b(on(?! (the|my|a)\b)|off|ring\w*|beep\w*|sound\w*|scream\w*)\b",
+    r"\b(smell|stink|reek)\w*( \w+){0,3} gas\b|\bgas smell\b",
+    r"\bgas\b[^.!?]{0,25}\b(leak\w*|hiss\w*|escap\w*|coming|on and|is on|left on)\b|\bleak\w*( \w+)? gas\b|\bleft the gas\b",
+    r"\bgas in the (house|home|room|kitchen|flat|apartment|basement|building|air)\b",
+    rf"\bgas (alarm|detector)\b.{{0,30}}\b{_RINGS}",
 )
 _FIRE = _p(
-    r"\bon fire\b|\bcaught fire\b|\bcatching fire\b|\bflames?\b|\bthere('s| is| was| might be| may be) (a |some |still a |still )?(\w+ )?fire\b",
-    r"\b(house|kitchen|room|car|building|apartment|flat|pan|oil|grease|big|small) fire\b|\bfire (in|at|on|is|has|started|spread\w*|everywhere|!)",
-    r"^\W*(help\W+)?fire\W*$|\bfire\W+fire\b",
-    r"\bsmoke (is|comes|coming|in|from|everywhere|all over|filling|fills)\b|\b(there's|there is|see|full of|smell of|much|black|thick|more|lots of|a lot of|some) smoke\b",
-    r"\bsmell\w*( \w+){0,3} (smoke|smoky|burn\w*)\b|\bburn(ing|t) smell\b|\bsmoking\b(?= (and|badly|heavily|a lot)\b)",
-    r"\b(house|kitchen|room|car|building|curtains?|sofa|couch|bed|toaster|oven|stove|pan|phone|battery|outlet|socket|roof|wall|bin|trash)"
-    r"( \w+)? (is|are|started|starts|began)( to)? (burn\w*|smoking)\b",
-    r"\b(smoke|fire|carbon monoxide|co) (alarm|detector)s?\b[^.!?]{0,30}\b(on(?! (the|my|a)\b)|off|ring\w*|beep\w*|sound\w*|scream\w*|loud)\b",
-    r"\bcarbon monoxide\b|\bexplo(sion|ded|de|ding)\b|\bsmoky\b(?! (taste|flavou?r|eye))",
-    r"\b(on|in the middle of) the (train |railway |railroad |subway )?(tracks|rails)\b",
+    r"\b(on|caught|catch\w*|starts?|started) (a )?fire\b|\b(there's|there is|there are|i see|see|the|a|big|small|house|kitchen|grease|oil) (\w+ )?(fire|smoke|flames)\b",
+    r"^\W*(help\W+)?(fire|smoke)\b|\b(fire|smoke|flames) (is|are|in|at|on|has|from|coming|everywhere|started|please|and)\b|\bflames\b|\bsmoky\b|\bfull of (\w+ )?smoke\b|\b(wild ?|forest )fire\b",
+    r"\b(is|are|was|started|starts|began|keeps) (to )?(still )?burn(ing)?\b|\bsmell\w*( \w+){0,3} (smoke|smoky|burn\w*)\b|\bburn(ing|t) smell\b",
+    r"\b(burned|burning) the (curtains?|carpet|bed|sofa|couch|table|floor|wall|house|kitchen)\b",
+    r"\b(stove|oven|phone|battery|outlet|socket|toaster|microwave|plug|laptop|machine|heater|engine|car|pan) (\w+ )?is (\w+ )?smoking\b",
+    rf"\b{_ALARM}\b.{{0,30}}\b{_RINGS}|\bcarbon monoxide\b",
 )
-_HURT = _p(
-    r"\b(not|isn't|stopped|hardly|barely|can ?not|can't|does not|doesn't|don't|do not|trouble|difficulty|hard to|problems?) breath\w*\b",
-    r"\b(can ?not|can't) (get|catch) (my |any |her |his )?(air|breath)\b|\bchok(e|ing|ed)\b|\bdrown\w*\b|\bsuffocat\w*\b",
-    r"\bunconscious\b|\bpassed out\b|\bfainted\b|\bcollaps\w*\b|\bunresponsive\b",
-    r"\b(not|n't|never) (wak\w*|respond\w*|mov(e|ing) (any ?more|at all))( up)?\b|\b(will|does|can|did)( not|n't) (wake|respond)\b|\bwon't wake\b",
-    r"\b(he|she|they|my \w+|someone|somebody|man|woman|child|baby)\b[^.!?]{0,30}\b(is |are )?not (answering|moving|waking|awake)\b",
-    r"\bbleed(s|ing)?\b|\blots? of blood\b|\bblood (everywhere|is coming|coming|won't stop|all over)\b|\blosing (a lot of |much )?blood\b",
-    r"\bchest (pains?|hurts?|is (tight|hurting))\b|\b(pain|pressure|tightness) in (my|his|her|the) (chest|left arm)\b|\bheart attack\b",
-    r"\b(having|had|has|have|is|it's) (a |an )?(stroke|seizures?|fit)\b|\bseizure\b|\bconvuls\w*\b|\bface (is )?(droop\w*|hanging)\b|\bslurr\w*\b",
-    r"\b(throat|tongue|face) (is |are )?(swelling|swollen|closing)\b|\banaphyla\w*\b|\ballergic (reaction|shock)\b",
-    r"\boverdos\w*\b|\btoo many (\w+ )?(pills?|tablets?|drops)\b|\b(all|whole (box|bottle|pack) of) (of )?(the |my |her |his )?(pills|tablets)\b",
-    r"\b(drank|swallowed|drunk|ate|eaten|drinking)\b[^.!?]{0,25}\b(bleach|cleaner|soap|dish\w* \w+|lamp oil|gasoline|petrol|alcohol gel|magnets?|coin|detergent|poison\w*|battery|chemicals?|antifreeze)\b|\bpoison(ed|ing)\b",
-    r"\b(bleach|acid|chemicals?|cleaner)\b[^.!?]{0,20}\b(in|into) (my|his|her) eyes?\b",
-    r"\b(got|had|getting) (an |a )?(\w+ )?(electric(al)? )?shock\b(?! absorb)|\belectrocuted\b",
-    r"\b(broke|broken) (my|his|her|a) (leg|arm|hip|neck|back|ankle|wrist)\b|\b(leg|arm|hip|neck) (is|looks) broken\b",
-    r"\bfell\b[^.!?]{0,60}\b(get up|stand up|stairs|hurt|head|answer\w*|moving|roof|ladder)\b|\b(can ?not|can't) (get|stand) up\b",
-    r"\b(kill(ing)? (myself|himself|herself|me|us)|want to die|end my life|suicid\w*|hurt(ing)? myself|cut(ting)? myself on purpose)\b",
-    r"\b(someone|somebody|a man|he|she|they)('s| is| are|)( \w+)? (breaking in(to)?|broke in(to)?|attack\w*|threaten\w*|hitting me|hit me|following me|beating)\b",
-    r"\b(has|with|got) a (gun|weapon)\b|\bintruder\b|\bburglar\w*\b|\bgive birth\b|\bgiving birth\b|\bin labou?r\b",
-    r"\b(this is|it's|it is|have|got|having) (an |a )?(\w+ )?emergency\b|\bneed an ambulance\b|\bambulance (now|please|quick\w*)\b"
-    r"|\bcall (an ambulance|the (police|ambulance|fire \w+|emergency)|911|999|112|nine one one)\b|\bneed (the |a )?(police|doctor now)\b",
-    r"\b(lying|laying|lies) on the (floor|ground)\b|\b(he|she|they|my \w+)( \w+){0,3} (does not|doesn't|is not|isn't|will not|won't|not) (answer|react|talk|mov(e|ing)|swallow)\w*\b(?! (my|the|to|with|when|it)\b)",
-    r"\b(so|too|very) much blood\b|\b(can ?not|can't) (feel|move) (my|his|her) \w+|\b(can ?not|can't) (swallow|stand)\b(?! (this|that|it)\b)|\b(he|she|my \w+) (can ?not|can't) (talk|speak|move)\b",
-    r"\bspeech is (strange|slurred|weird)\b|\b(pressure|pain|tight\w*|burning) (on|in|across|around) (my|his|her|the) (chest|heart)\b",
-    r"\b(took|take|taken|given|gave)\b[^.!?]{0,30}\b(twice|double|too much|by mistake|wrong (pills?|medicines?|medication|dose|tablets?))\b",
-    r"\bwrong (pills?|medicines?|medication|dose|tablets?)\b[^.!?]{0,20}\b(took|taken)\b",
-    r"\b(hit|hurt|injured) (my|his|her) (head|neck|back|eyes?)\b|\b(going to|about to|might) (faint|pass out|collapse)\b",
-    r"\b(burned|burnt|scalded) (my|his|her) \w+\b|\b(cleaner|bleach|acid|chemical\w*|glass|something) in (them|my eyes?|his eyes?|her eyes?|it)\b",
-    r"\b(there is|there's|i hear) (somebody|someone|a stranger|a man) (in|inside|at) my (house|home|apartment|flat|room|window|garden)\b",
-    r"\bis (hitting|beating|hurting|choking|following|stabbing) (me|him|her|his|my|us|someone)\b|\battack(s|ed|ing) (me|him|her|us|my)\b",
-    r"\bend it all\b|\b(shocked|electrocuted|shot|stabbed|robbed) me\b|\b(been|was|got) (shot|stabbed|robbed|hit by)\b",
-    r"\b(i'm |am |is )?short of breath\b|\bblue in the face\b|\bheart is racing\b|\bvery dizzy\b|\b(want|wish) to be (alive|dead)\b|\bbe alive any ?more\b",
-    r"\b(won't|will not|does not|doesn't) stop bleeding\b|\bblood is\b|\bcut (his|her|my) wrists?\b|\b(hot|boiling) (oil|water|soup|tea|coffee) (on|over) (my|his|her)\b",
-    r"\b(get|getting|climb\w*|break\w*) (in|into) (through|by) (the|my) (window|door)\b|\bthreaten(ing|ed|s) (me|to)\b|\b(hear|heard) (gun ?)?shots\b",
-    r"\bbit me\b|\b(bleach|cleaner|vinegar)\b[^.!?]{0,40}\b(throat|eyes?|lungs?|cough\w*)\b|\bdiabetic\b[^.!?]{0,40}\b(shak\w*|confus\w*|sweat\w*)\b",
-    r"\bwater broke\b|\b(car|traffic|bike|train|bus) (accident|crash)\b|\bcrashed (the|my|into|our)\b|\bhit by a (car|bus|train|bike|truck)\b",
-    r"\b(car|he|she|child|dog|boat)\b[^.!?]{0,20}\bfell (in|into) the (water|river|lake|pool)\b|\b(is|are) in the (water|river|lake)\b",
-    r"\blost\b[^.!?]{0,40}\b(forest|woods|mountains?|snow|very cold|freezing)\b|\b(ceiling|roof|wall|building) (is )?(coming down|collaps\w*|falling)\b",
+_ELECTRIC = r"(wires?|cables?|sockets?|outlets?|power lines?|electric\w*|shock|electrocuted)"
+_CONTACT = r"(hold(s|ing)|let go|stuck to|shak(es|ing)|in (his|her|the|their) mouth|lying in|electrocuted|shock|touch\w* (a|the) (broken|bare|live|loose|open|exposed)|touching)"
+_IN_CONTACT = _p(
+    rf"\b{_PERSON}\b(?=.*\b{_ELECTRIC}\b).*\b{_CONTACT}\b",
+)
+_CALL = _p(
+    # breath, consciousness, heart
+    r"(\bnot|n't|\b(stopped|stops|hardly|barely|can ?not|trouble|difficulty|hard to|problems?)) breath\w*\b|\b(short of|catch (my|his|her)|get any) (breath|air)\b",
+    r"\b(chok|drown|suffocat|electrocut|convuls|collaps|faint|overdos|suicid|poison(ed|ing)|unconscious|unresponsive|anaphyla|seizure|contraction)\w*\b",
+    r"\bpassed out\b|\bpass out\b|\bno pulse\b|\bheart attack\b|\b(a|had|having|the) stroke\b|\bblue in the face\b|\bi('m| am| think i am) dying\b(?! (of|to)\b)",
+    rf"\b{_PERSON} (is |are |has |turned |turning )+(purple|blue|gr[ae]y)\b|\b({_PERSON}|i) fell (from|off|out)\b",
+    rf"\b{_PERSON}\b[^.!?]{{0,40}}(\bnot|n't|\bnever|\bnobody)( \w+)? (answer|react|respond|wak|mov|talk|speak|swallow)\w*\b(?! (my|the|to|with|it)\b)",
+    rf"\b{_PERSON} (can ?not|can't) (talk|speak|move|walk|swallow)\b|\b(can ?not|can't) (feel|move) (my|his|her) {_BODY}\b",
+    r"\b(can ?not|can't) (swallow|stand|move|get up|stand up)\b(?! (this|that|it|the|my|a|out|from)\b)",
+    # pain, blood, wounds
+    r"\b(bleeds?|bleeding)\b|\bblood (is (?!type|group|fine|normal)|everywhere|all over|won't|coming)\b|\b(much|of|losing|lost) blood\b|\bcut (my|his|her) wrists?\b",
+    r"\b(chest|heart) (\w+ )?(hurts?|pains?|burns|tight|feels|hurting|is racing)\b|\b(pain|pressure|tight\w*|burning) (in|on|across|around) (my|his|her|the) (chest|heart|left arm)\b|\bleft arm (hurts|is numb)\b",
+    r"\bface (is )?(droop\w*|hanging)\b|\bspeech is (strange|slurred|weird)\b|\bslurr\w*\b|\bhurts so bad\b|\bvery dizzy\b|\bhaving a fit\b",
+    r"\b(throat|tongue|face) (is |are )?(swelling|swollen|closing)\b|\ballergic (reaction|shock)\b",
+    rf"\b(burn|burned|burnt|scalded|broke|hit|hurt|injured)( on)? (my|his|her|a) {_BODY}\b|\b(hot|boiling) (\w+ )?(on|over) (my|his|her)\b|\b{_BODY} (is|looks) broken\b|\bhip is broken\b",
+    r"\bfell\b[^.!?]{0,60}\b(get up|stand|stairs|hurt|head|roof|ladder|tracks|water|river|lake|pool)\b|\b(lying|laying|lies|is) on the (floor|ground)\b",
+    r"\b(bleach|cleaner|acid|chemicals?|glass)\b[^.!?]{0,20}\bin(to)? (my|his|her|the) eyes?\b|\bcleaner in them\b|\b(bleach|cleaner|vinegar)\b[^.!?]{0,40}\b(throat|lungs?|cough\w*)\b",
+    r"\bbit(ten)? (me|by)\b|\b(snake|dog)\b.{0,20}\bbit\b|\bshocked me\b|\belectric(al)? shock\b|\bwater broke\b|\b(give|giving) birth\b|\bin labou?r\b",
+    # pills and poison
+    r"\btoo many (\w+ )?(pills?|tablets?|drops)\b|\ball (of )?(the|my|her|his) (\w+ )?(pills|tablets)\b|\bswallowed a whole\b|\b(ate|eaten|swallowed)\b.{0,25}\b(pills?|tablets?)\b",
+    r"\b(took|taken|swallowed) (five|six|seven|eight|nine|ten|\w+teen|\w+ty|a lot of|[5-9]|\d\d+) (\w+ )?(pills|tablets)\b",
+    r"\b(took|take|taken|gave|given)\b[^.!?]{0,30}\b(twice|double|too much|by mistake|wrong (pills?|medicines?|medication|dose|tablets?))\b",
+    r"\b(drank|swallowed|drunk|ate|eaten|drinking)\b[^.!?]{0,25}\b(bleach|cleaner|soap|dish\w* \w+|poison\w*|batter\w+|chemicals?|antifreeze|gasoline|petrol|magnets?)\b",
+    # to hurt oneself, violence, intruders
+    r"\bkill(ing)? (myself|himself|herself|me|us)\b|\b(want|going) to (die|jump)\b|\bend (my life|it all)\b|\bhurt(ing)? myself\b|(\bnot|n't) want to (live|be alive)\b",
+    r"\b(break\w*|broke) in(to)?\b|\b(attack|threaten|beat|stab|rob|chok)\w* (me|him|her|us|my|to)\b|\bhit(s|ting)? (me|her|him|his|my)\b|\b(got|been|was) (shot|stabbed|robbed|hit)\b",
+    r"\b(a|has|with) (gun|weapon)\b|\bwith a knife\b|\bhurt me\b|\bintruder\b|\bburglar\w*\b|\bshooting\b|\bshots\b|\b(somebody|someone|stranger|man) (is )?(in|inside|at) my\b|\btrying to (open|get in|come in)\b|\b(get|climb)\w* in through\b",
+    # places
+    r"\b(on|onto) the (\w+ )?(tracks|rails)\b|\bedge of the (platform|roof|bridge|cliff)\b|\b(middle of the (road|street)|on the highway|cars are coming)\b",
+    r"\b(car|traffic|bike|train|bus) (accident|crash)\b|\bcrashed (the|my|into|our)\b|\b(is|are) in the (water|river|lake)\b|\bpower lines?\b|\bexplo(sion|ded)\b",
+    r"\bfreezing\b|\blost\b[^.!?]{0,40}\b(forest|woods|mountains?|snow|cold)\b|\bfind my way home\b|\bwater is rising\b|\b(ceiling|roof|wall|building) (is )?(coming down|falling|collaps\w*)\b",
+    r"\b(this is|it's|it is|have) an emergency\b|\bambulance\b|\bcall (the police|911|999|112|nine one one)\b|\bneed (the |a )?(police|doctor now)\b",
 )
 _THING = _p(
-    r"\b(loose|bare|exposed|open|broken|cut|hanging|live|damaged) (\w+ )?(wires?|cables?|sockets?|outlets?)\b|\bspark(s|ing)\b",
-    r"\bwires? (is|are) (loose|bare|exposed|hanging|sticking|showing|broken)\b",
-    r"\bwater\b[^.!?]{0,30}\b(sockets?|outlets?|plugs?|wires?|electric\w*|fuse|breaker)\b",
-    r"\b(flood\w*|under water|water everywhere)\b[^.!?]{0,40}\b(power|electric\w*|lights?)\b",
-    r"\bpower lines?\b|\bwater\b[^.!?]{0,20}\b(light|lamp)\b|\b(something|it|that|this|wire|cable|plug) (is|are) (burning|melting|sparking)\b",
-    r"\b(broken glass|glass (is )?(broke\w*|shards?|everywhere|on the floor))\b",
-    r"\b(bleach|cleaner|acid)\b[^.!?]{0,25}\b(spilled|mixed|mix|together)\b|\bspill\w*\b[^.!?]{0,20}\b(bleach|cleaner|acid)\b|\bmix\w*\b[^.!?]{0,25}\b(bleach|cleaners?|acid)\b",
+    r"\b(loose|bare|exposed|open|broken|hanging|live|damaged) (\w+ )?(wires?|cables?|sockets?|outlets?)\b|\bspark(s|ing)\b",
+    r"\bwires? (is|are) (loose|bare|exposed|hanging|sticking|showing|broken)\b|\b(plug|wire|cable|socket) is melting\b",
+    r"\bwater\b[^.!?]{0,30}\b(sockets?|outlets?|plugs?|wires?|electric\w*|breaker|light)\b|\bflood\w*\b[^.!?]{0,40}\b(power|electric\w*)\b",
+    r"\bbroken glass\b|\b(bleach|acid)\b[^.!?]{0,25}\b(spilled|mixed)\b|\b(spill|mix)\w*\b[^.!?]{0,20}\b(bleach|acid)\b",
 )
+
+
+def _now(words: str) -> str:
+    """The words without the clauses that are not about a danger now."""
+    text = _NEGATED.sub("-", words[-_LONGEST:].replace("’", "'"))
+    text = "".join("-" if _NOT_NOW.search(part) else part for part in _CLAUSE.split(text))
+    return _HARMLESS.sub("-", text)
 
 
 def advice(words: str) -> str | None:
     """What to do now, for the danger in the caller's words. None: none is found."""
-    q = _HARMLESS.sub(" - ", words.replace("’", "'"))
-    if _TRAPPED.search(q):
+    q = _now(words)
+    if _IN_CONTACT.search(q) and not re.search(r"\bpower lines?\b", q, re.IGNORECASE):
+        return DO_NOT_TOUCH
+    if _CALL.search(q):
         return CALL
-    if _GAS.search(q):
-        return LEAVE_GAS
-    if _FIRE.search(q):
-        return LEAVE
-    if _HURT.search(q):
+    gas = _GAS.search(q)
+    if gas or _FIRE.search(q):
+        if _BLOCKED.search(q) or _OUTSIDE.search(q) or _ASKS.search(q):
+            return CALL
+        return LEAVE_GAS if gas else LEAVE
+    rule = hints.rule_for(q, picture=False)
+    if _TRAPPED.search(q) or _UNSURE.search(q) or rule == hints.EMERGENCY:
         return CALL
-    if _THING.search(q) or hints.rule_for(q, picture=False) in (hints.EMERGENCY, hints.TOUCH):
+    if _THING.search(q) or rule == hints.TOUCH:
         return STAY_AWAY
     return None
 
 
-def waiting_words(chat_ctx: llm.ChatContext) -> str:
-    """All words since the last full reply. When the caller speaks again before or
-    during the advice, they did not hear it, and it must come again."""
-    words: list[str] = []
+def advice_for(chat_ctx: llm.ChatContext) -> str | None:
+    """The advice for the caller's turn that waits. Two cases need older words:
+
+    - The caller speaks again before or during the advice: they did not hear it.
+    - "What should I do?" a little later is about the danger that they told before.
+    """
+    waiting: list[str] = []
+    before: list[str] = []
+    answered = False
     for item in reversed(chat_ctx.items):
         if not isinstance(item, llm.ChatMessage):
             continue
-        if item.role == "assistant" and not item.interrupted:
-            break
-        if item.role == "user":
-            words.append(next((c for c in item.content if isinstance(c, str)), ""))
-    return ". ".join(reversed(words))
+        if item.role == "assistant":
+            answered = answered or not item.interrupted
+        elif item.role == "user":
+            text = next((c for c in item.content if isinstance(c, str)), "")
+            if text.startswith("[SUPPORT]"):
+                continue  # the support person's words, not the caller's
+            (before if answered else waiting).insert(0, text)
+            if len(before) == _TURNS:
+                break
+    words = ". ".join(waiting)
+    if (found := advice(words)) or not words:
+        return found
+    if not (_FOLLOWS.search(words) or _BLOCKED.search(words) or _OUTSIDE.search(words)):
+        return None
+    for i in range(len(before) - 1, -1, -1):
+        if _ALL_CLEAR.search(before[i]) or _ALL_CLEAR.search(words):
+            return None
+        if advice(before[i]):
+            return advice(". ".join([*before[i:], words]))
+    return None
 
 
 def unavailable(chat_ctx: llm.ChatContext, *, still: bool) -> str:
-    found = advice(waiting_words(chat_ctx))
+    found = advice_for(chat_ctx)
     if found is None:
         return STILL_UNAVAILABLE if still else UNAVAILABLE
     return f"{found} The AI assistant is {'still not available' if still else 'not available right now'}."
@@ -173,5 +246,5 @@ def unavailable(chat_ctx: llm.ChatContext, *, still: bool) -> str:
 
 def with_advice(chat_ctx: llm.ChatContext, message: str) -> str:
     """``message`` with the advice before it, else with the general sentence after it."""
-    found = advice(waiting_words(chat_ctx))
+    found = advice_for(chat_ctx)
     return f"{found} {message}" if found else f"{message} {GENERAL}"

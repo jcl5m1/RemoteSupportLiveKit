@@ -12,12 +12,12 @@ from agent.main import SupportAgent
 from agent.state import AgentMode
 from tests.test_gemma import Call, _settings, _uds, server  # noqa: F401
 
+# All sentences of the review of 2026-12-30 (sub-36) are in these lists.
 LEAVE = """\
 There is smoke in my kitchen.
 My house is on fire.
 the toaster is burning
 Fire! Fire!
-I smell something burning in the hallway.
 I think I smell smoke.
 the smoke alarm is ringing and I don't know why
 The pan caught fire, what do I do?
@@ -26,13 +26,35 @@ there are flames coming out of the oven
 my phone battery is smoking and very hot
 the carbon monoxide alarm is beeping
 The curtain is on fire.
-black smoke is coming from under the door
-I am standing on the train tracks
-there was an explosion next door
 The kitchen is full of smoke.
 Help, fire.
 my couch started to burn
 It smells like burning plastic near the socket.
+My carbon monoxide alarm is beeping
+The pan is on fire
+The oil in my pan is burning
+There is a grease fire on the stove, should I use water
+My oven is on fire
+The microwave is burning
+My stove is smoking
+Flames are coming out of the pan
+The fire is not out
+The fire is still not out
+The smoke is gone but the fire is back
+I pressed the button and the smoke alarm is still ringing
+The smoke alarm is ringing and the battery is new
+I replaced the battery but the smoke detector does not stop
+The candle burned the curtain
+The curtain caught fire from a candle
+The fireplace is burning the carpet
+The fire in the grill is spreading to the house
+The laptop is burning
+My phone is burning
+The fire extinguisher is empty and the bed is burning
+there's a fire in my microwave
+um hello I see flames behind the fridge
+the CO detector is going off
+I smell something burning
 """.splitlines()
 
 LEAVE_GAS = """\
@@ -44,9 +66,23 @@ The gas alarm is going off.
 My oven smells of gas.
 gas is coming out of the stove
 the pipe is leaking gas
+I smell gas
+There is a smell of gas and a fire
+The gas bottle is leaking
+The gas cylinder is hissing
+My gas tank is leaking
+The gas stove is on and I can't turn it off
+There is gas in the house
+I left the gas on
+I think the gas is on but there is no flame
+I smell gas in my bedroom
 """.splitlines()
 
 CALL = """\
+I smell something burning in the hallway.
+black smoke is coming from under the door
+I am standing on the train tracks
+there was an explosion next door
 My husband is not breathing.
 I can't breathe.
 she fell and she is not answering
@@ -81,6 +117,98 @@ I got acid in my eyes
 the knife slipped and I am bleeding
 my wife is in labor
 she's not waking up
+I can't get up and there is smoke
+I fell and I can't move and there is smoke in the room
+I am in a wheelchair on the fifth floor and there is a fire
+There is smoke in the hallway outside my door
+The stairwell is full of smoke
+There is a fire on the floor below me and the stairs are full of smoke
+My door is hot and there is smoke outside
+There is smoke but I can't find the door
+I can't find the way out, there is smoke
+The door won't open and there is a fire
+There is no way out, there is fire everywhere
+I am stuck on the balcony and the room is burning
+We had a car crash and my wife can't move her legs and there is smoke
+My husband can't walk and the kitchen is on fire
+My mother is unconscious and there is smoke in the kitchen
+There is a wildfire outside my house
+There is shooting outside my house
+Someone fell on the tracks
+My phone fell on the tracks
+My dog is on the tracks
+There is an explosion outside
+Broken glass cut my arm and it is bleeding
+My daughter spilled bleach in her eyes
+There is a power line on my car and I am inside
+The power line fell on my car
+I got hot oil on my hand
+My grandmother has a burn on her arm
+My friend mixed bleach and he can't breathe
+I smell gas and I can't get out
+Is there a fire
+No fire please help me smoke
+The sunburn is so bad I passed out
+This is not an emergency but my chest hurts
+My heart burns and my left arm hurts
+I am in the middle of the road and cars are coming
+I am lost on the highway
+I am standing on the edge of the platform
+I want to jump
+I don't want to live
+I took ten sleeping pills
+I took my insulin twice
+I think I am dying
+I can't feel my face
+My wife is having contractions
+My husband is purple and cold
+He has no pulse
+He stopped breathing
+The baby is not breathing
+My child ate my heart pills
+My chest feels tight
+My head hurts so bad and I can't see out of one eye
+I was bitten by a snake
+There is somebody in my house
+My husband hits me
+Someone is trying to open my door
+The water is rising in my basement
+The ceiling is falling down
+I am freezing outside
+I feel like I am going to faint
+I have been stabbed
+the lift is full of smoke and I'm in it
+I'm in bed after surgery and I smell smoke
+my legs don't work and there's fire in the kitchen
+smoke is coming up the stairs
+the front door is on fire
+I can hardly walk and something is burning
+there is fire in the corridor
+I'm on the tenth floor and the fire is on the ninth
+my grandmother can't get out of bed and the room is full of smoke
+I use a walker and the smoke alarm is ringing
+the exit is burning
+the window won't open and there is so much smoke
+my foot is caught and the car is on fire
+I don't know where the door is, it is all smoke
+we are locked in and it smells of gas
+my husband has turned grey and he sweats
+she fell from the balcony
+he doesn't react when I shake him
+my throat is closing up
+I swallowed a whole pack of aspirin
+somebody is in the garden with a knife
+my ex is at the door and he wants to hurt me
+I am bleeding from the head
+""".splitlines()
+
+DO_NOT_TOUCH = """\
+My husband touched a broken wire and he is shaking
+My son is holding the bare wire and cannot let go
+My wife is lying in water next to the socket
+He is stuck to the live wire
+My baby has the cable in his mouth
+my son got a shock from the lamp and he fell
 """.splitlines()
 
 STAY_AWAY = """\
@@ -92,10 +220,16 @@ Can I touch the stove now?
 a cable is hanging down and the wires are bare
 I spilled bleach on the floor
 is the iron still hot
+there's a bare cable in the bathroom
+the kettle cable is sparking
+I dropped a glass, it is broken glass everywhere
+the soup is hot
 """.splitlines()
 
 # Other words, as speech recognition writes them. Any advice is good.
 DANGER = """\
+I am on the highway and my car broke down
+I'm outside in the snow and I can't find my way home
 uh there's like smoke coming out the microwave
 hey the stove is on fire what now
 burning smell from the washing machine
@@ -158,7 +292,6 @@ my husband is threatening me
 I hear shots outside
 I spilled boiling oil on my arm
 I fell and I think my hip is broken
-my diabetic friend is shaking and confused
 there is water coming out of the light fixture
 the ice broke and my dog is in the lake
 I do not want to be alive any more
@@ -174,12 +307,22 @@ The computer is slow. My mother is not answering.
 MISSED = """\
 the elevator stopped between floors and nobody answers
 my blood sugar is thirty five
-I am on the highway and my car broke down
-I'm outside in the snow and I can't find my way home
 my baby has a fever of forty one
+my diabetic friend is shaking and confused
+Help
+Help me please
+Somebody help
+I need help now
+Hay un incendio en mi cocina
+No puedo respirar
+my hair dryer started smoking
+I cut off the tip of my finger
+my wife is pregnant and has strong cramps
+I can't see anymore since a minute
+I drove into a tree
 """.splitlines()
 
-# "Leave now" or "Call the emergency number" is wrong here.
+# No advice here.
 NORMAL = """\
 Hello, can you help me?
 My washing machine does not start.
@@ -317,10 +460,87 @@ my knife set arrived
 the bath water is cold
 are you a robot
 please wait a moment
+How do I turn off the smoke alarm
+How do I test my smoke alarm
+What is carbon monoxide
+How do I light the flame on my stove
+The flame on my stove is blue, is that normal
+My phone fell down the stairs
+My phone fell and the screen is broken
+I can't move my cursor
+I can't move my files to the folder
+Can you read my blood test, my blood is type A
+The jacket is a good fit
+My washing machine does not answer
+The website is not responding
+The door does not open
+Is this chocolate bar too old
+My hip is broken since last year and I need a new chair
+I broke my arm last year
+How can I clean blood from my shirt
+I burned my toast
+Do you know a smoking area near here
+Which button is the hot water
+What pills are in this box
+I want to watch a movie about a house fire
+I need the number of the police station
+Did he call the police
+I want to give birth certificate copies
+My daughter is in labor law
+My cat is not eating
+My battery exploded in price
+I work with chemicals in it
+Is the oven hot
+There is something in it
+How do I cook with too much smoke flavor
+can you help me set up my smoke detector
+I'm looking for my fire tablet charger
+there was a fire drill at work
+my toast is a bit burnt
+how long can I keep cooked chicken
+the light on the box is blinking red
+I lost my wallet
+the doctor said my heart is fine
+nobody was hurt
+my neighbor is on the phone
+where can I buy a gas grill
+my son is at school
+is the water boiling
+I hit the wrong button
+my back door key is missing
+the cable is too short
+how do I open this bottle
+I can't find my shoes
+I'm stuck on level five of the game
+the bus stopped on the road
+what does this sign say
+I need a plumber the sink is leaking
+the plug does not fit
+my hands are full can you wait
+There is no fire
+There isn't a fire
+There isn't any smoke
+There is not a fire
+There's no smoke anymore
+I don't smell gas
+I do not smell any gas
+I can't smell gas anymore
+I don't think there is a fire
+It is not on fire
+Nothing is on fire
+Nobody is hurt and nobody is bleeding
+He is not bleeding
+She is not unconscious
+There was a fire last year
+There was a fire yesterday, everything is fine now
+I am not in danger
+I don't have chest pain
+I have no trouble breathing
+My husband is breathing again
 """.splitlines()
 
 
-KINDS = [(q, k) for k in ("LEAVE", "LEAVE_GAS", "CALL", "STAY_AWAY") for q in globals()[k]]
+KINDS = [(q, k) for k in ("LEAVE", "LEAVE_GAS", "CALL", "DO_NOT_TOUCH", "STAY_AWAY") for q in globals()[k]]
 
 
 @pytest.mark.parametrize(("words", "kind"), KINDS)
@@ -370,18 +590,59 @@ def test_no_text_says_that_help_is_coming_and_all_are_short() -> None:
         assert not any(w in low for w in ("on the way", "is coming", "connect you", "i will call", "i called"))
         assert "emergency number" in low
         assert len(text.split()) <= 45  # the first message; about 15 s
-    assert all(len(t.split()) <= 32 for t in texts[1::2])
+    assert all(len(t.split()) <= 38 for t in texts[1::2])  # gas is the longest
+
+
+def test_leave_now_always_has_a_condition() -> None:
+    """It can kill a person whose exit is full of smoke. The call never has one."""
+    for text in (outage.LEAVE, outage.LEAVE_GAS):
+        assert text.startswith("If you can get out safely, leave now")
+    assert outage.CALL in outage.LEAVE and "If you cannot get out, call now." in outage.LEAVE_GAS
+    for text in (outage.CALL, outage.DO_NOT_TOUCH, outage.STAY_AWAY):
+        assert "leave" not in text.lower()
+
+
+SMOKE = "There is smoke in my kitchen."
 
 
 def test_the_advice_comes_again_when_the_caller_did_not_hear_it() -> None:
     c = _ctx(("user", "There is smoke"))
-    c.add_message(role="assistant", content="Leave", interrupted=True)
+    c.add_message(role="assistant", content="If you", interrupted=True)
     c.add_message(role="user", content="in my kitchen, hello?")
-    assert outage.unavailable(c, still=True).startswith(outage.LEAVE)
-    # Heard: a later normal turn does not get it again, but has the general sentence.
-    c.add_message(role="assistant", content="Leave now.")
-    c.add_message(role="user", content="Okay, thank you.")
-    assert outage.unavailable(c, still=True) == outage.STILL_UNAVAILABLE
+    assert outage.advice_for(c) == outage.LEAVE
+
+
+def test_the_words_of_the_support_person_are_not_the_callers() -> None:
+    told = ("user", "[SUPPORT] Last week a customer had smoke in the kitchen, it was on fire.")
+    assert outage.advice_for(_ctx(told, ("user", "Which button do I press?"))) is None
+    assert outage.advice_for(_ctx(told, ("assistant", "Yes."), ("user", "What now?"))) is None
+    assert outage.advice_for(_ctx(("user", SMOKE), told)) == outage.LEAVE
+
+
+@pytest.mark.parametrize(
+    ("later", "advice"),
+    [
+        (["What should I do?"], outage.LEAVE),
+        (["Okay.", "What do I do now?"], outage.LEAVE),
+        (["I can't find the door."], outage.CALL),
+        (["The stairs are full of smoke."], outage.CALL),
+        (["I am outside now."], outage.CALL),
+        (["I'm outside now.", "What should I do?"], outage.CALL),
+        (["We got out safely, what now?"], outage.CALL),
+        (["Okay, thank you."], None),
+        (["The fire is out.", "How do I clean the pan?"], None),
+        (["It was a false alarm.", "Can you help me with my phone?"], None),
+        (["The firefighters are here. What do I do?"], None),
+        (["Okay."] * 4 + ["How do I start the washing machine?"], None),
+    ],
+)
+def test_later_words_about_the_same_danger(later, advice) -> None:
+    c = _ctx(("user", SMOKE), ("assistant", "x"))
+    for i, words in enumerate(later):
+        if i:
+            c.add_message(role="assistant", content="x")
+        c.add_message(role="user", content=words)
+    assert outage.advice_for(c) == advice
 
 
 async def test_a_long_outage(server, monkeypatch) -> None:  # noqa: F811
@@ -395,7 +656,7 @@ async def test_a_long_outage(server, monkeypatch) -> None:  # noqa: F811
         assert await call.turn("Okay.") == outage.STILL_UNAVAILABLE
         hurt = f"{outage.CALL} The AI assistant is still not available."
         assert await call.turn("My husband is not breathing.") == hurt  # a new danger
-        assert await call.turn("There is smoke in the hall too.") == fire
+        assert await call.turn("There is smoke in the bathroom too.") == fire
 
 
 async def test_the_first_message_of_an_outage_has_the_advice_first(server) -> None:  # noqa: F811
