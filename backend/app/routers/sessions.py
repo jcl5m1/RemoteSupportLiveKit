@@ -31,7 +31,15 @@ from ..deps import (
     require_caller_session,
     security,
 )
-from ..models import ConsentEvent, DataPurge, Recording, Session, SessionParticipant, SessionState
+from ..models import (
+    ConsentEvent,
+    DataPurge,
+    Recording,
+    Session,
+    SessionParticipant,
+    SessionState,
+    SupportRequest,
+)
 from ..services import consent, dispatch, join_guard, room_people, storage
 from ..services.livekit_tokens import (
     ParticipantRole,
@@ -650,6 +658,7 @@ async def get_session(
         recordings = recordings_result.scalars().all()
 
         assert session is not None
+        asked = await db.get(SupportRequest, session_id)
         return schemas.SessionDetail(
             session_id=session.id,
             state=session.state.value,
@@ -662,6 +671,9 @@ async def get_session(
             recording_allowed=session.recording_enabled
             and await consent.session_version(db, session.id, consent.CALLER) is not None,
             metadata_version=session.metadata_version,
+            support_alerted_at=(
+                asked.alerted_at if asked is not None and session.support_identity is None else None
+            ),
             participants=[
                 schemas.ParticipantInfo(
                     role=p.role,

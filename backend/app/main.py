@@ -36,6 +36,7 @@ from .routers import (
     recorder,
     recordings,
     sessions,
+    support,
     transcripts,
     translation,
     webhooks,
@@ -68,6 +69,8 @@ def _configure_logging(log_level: str) -> None:
         format="%(message)s",
         handlers=[logging.StreamHandler()],
     )
+    # It logs each URL. The address of a push subscription is a secret.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     access_log = logging.getLogger("uvicorn.access")
     if not any(isinstance(f, _DropQuery) for f in access_log.filters):
         access_log.addFilter(_DropQuery())
@@ -207,6 +210,8 @@ def create_app() -> FastAPI:
     app.add_middleware(_LatencyMiddleware)
 
     app.include_router(sessions.router)
+    app.include_router(support.router)
+    app.include_router(support.support_router)
     app.include_router(local_storage.router)
     app.include_router(agent.router)
     app.include_router(agent_voice.router)

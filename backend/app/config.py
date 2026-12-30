@@ -61,6 +61,16 @@ class Settings(BaseSettings):
     # without sign-in, and from all addresses before supporters must sign in.
     join_max_wrong_per_address: int = 10
     join_max_wrong_total: int = 50
+    # A caller asks for a person (#2666, services/support_requests.py). After this
+    # time without an answer, the caller hears it and can send the next alert.
+    support_answer_seconds: int = 120
+    # Limits of the alerts: one call; then in one hour from one address and in all.
+    support_alerts_per_call: int = 3
+    support_alerts_per_address: int = 6
+    support_alerts_total: int = 30
+    # Private VAPID key for web push. Empty: alerts only ring in the open page.
+    # To make one, see .env.example.
+    web_push_private_key: str = ""
     livekit_token_ttl_seconds: int = 900
     room_empty_timeout_seconds: int = 300
     room_departure_timeout_seconds: int = 60
