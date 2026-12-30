@@ -4,9 +4,11 @@ All of it works without a model. Patterns find a danger in the caller's words, a
 the advice for it comes first. A pattern can miss a danger, so each other message has
 ``GENERAL``. The text never says that help is on its way: nobody was called.
 
-``CALL`` is the advice when something is not clear: it is never wrong. The others need
-a clear case. "Leave now" can kill a person whose exit is full of smoke, so it always
-has a condition, and it is not said when the exit is blocked or a person cannot move.
+A pattern can also match the wrong words, so each text must be harmless then. ``CALL`` is
+the advice when something is not clear. The others start with a condition: "leave now" can
+kill a person whose exit is full of smoke, and "do not touch them" can stop first aid.
+"Leave now" is also not said when the exit is blocked, when a person cannot move, or when
+the words are about another person, who could be left behind.
 
 Do not make the patterns longer for each new sentence: on sentences that they did not
 know, they found about 40 % of the unusual ones. ``GENERAL`` is for the others.
@@ -28,8 +30,8 @@ LEAVE_GAS = (
     "If you can get out safely, leave now, and call the local emergency number from outside. "
     "If you cannot get out, call now. Do not use any switch or flame."
 )
-DO_NOT_TOUCH = f"Do not touch them. {CALL}"
-STAY_AWAY = f"Stay away from it. {GENERAL}"
+DO_NOT_TOUCH = f"If they touch something electric, do not touch them. {CALL}"
+DANGEROUS_THING = f"If it can hurt you, do not touch it. {GENERAL}"
 
 UNAVAILABLE = (
     f"The AI assistant is not available right now. {GENERAL} "
@@ -91,6 +93,7 @@ _HARMLESS = _p(
     r"\bburn\w* (calories|(a|the) (cd|dvd|disc)|my toast|the toast)\b|\bheart ?burn\b|\bsun ?burn\w*\b|\bbleed\w* (the |my )?(radiators?|brakes?)\b",
 )
 
+_OTHER_PERSON = _p(rf"\b{_PERSON}\b")
 _RINGING = _p(rf"\b{_RINGS}")
 _QUIET_ALARM = _p(r"\b(smoke|fire) (alarm|detector)s?\b")
 _WARM_PERSON = _p(rf"\b({_PERSON}|i am|i'm|i feel)( \w+){{0,3}} hot\b")
@@ -133,8 +136,8 @@ _FIRE = _p(
     r"\b(stove|oven|phone|battery|outlet|socket|toaster|microwave|plug|laptop|machine|heater|engine|car|pan) (\w+ )?is (\w+ )?smoking\b",
     rf"\b{_ALARM}\b.{{0,30}}\b{_RINGS}|\bcarbon monoxide\b",
 )
-_ELECTRIC = r"(wires?|cables?|sockets?|outlets?|power lines?|electric\w*|shock|electrocuted)"
-_CONTACT = r"(hold(s|ing)|let go|stuck to|shak(es|ing)|in (his|her|the|their) mouth|lying in|electrocuted|shock|touch\w* (a|the) (broken|bare|live|loose|open|exposed)|touching)"
+_ELECTRIC = r"(wires?|cables?|sockets?|outlets?|power lines?|electric\w*|shock from|electrocuted)"
+_CONTACT = r"(hold(s|ing)|let go|stuck to|shak(es|ing)|in (his|her|the|their) mouth|lying in|electrocuted|electric(al)? shock|shock from|touch\w* (a|the) (broken|bare|live|loose|open|exposed)|touching)"
 _IN_CONTACT = _p(
     rf"\b{_PERSON}\b(?=.*\b{_ELECTRIC}\b).*\b{_CONTACT}\b",
 )
@@ -155,7 +158,7 @@ _CALL = _p(
     rf"\b(burn|burned|burnt|scalded|broke|hit|hurt|injured)( on)? (my|his|her|a) {_BODY}\b|\b(hot|boiling) (\w+ )?(on|over) (my|his|her)\b|\b{_BODY} (is|looks) broken\b|\bhip is broken\b",
     r"\bfell\b[^.!?]{0,60}\b(get up|stand|stairs|hurt|head|roof|ladder|tracks|water|river|lake|pool)\b|\b(lying|laying|lies|is) on the (floor|ground)\b",
     r"\b(bleach|cleaner|acid|chemicals?|glass)\b[^.!?]{0,20}\bin(to)? (my|his|her|the) eyes?\b|\bcleaner in them\b|\b(bleach|cleaner|vinegar)\b[^.!?]{0,40}\b(throat|lungs?|cough\w*)\b",
-    r"\bbit(ten)? (me|by)\b|\b(snake|dog)\b.{0,20}\bbit\b|\bshocked me\b|\belectric(al)? shock\b|\bwater broke\b|\b(give|giving) birth\b|\bin labou?r\b",
+    r"\bbit(ten)? (me|by)\b|\b(snake|dog)\b.{0,20}\bbit\b|\bshocked me\b|\bshock\b(?! absorb)|\bwater broke\b|\b(give|giving) birth\b|\bin labou?r\b",
     # pills and poison
     r"\btoo many (\w+ )?(pills?|tablets?|drops)\b|\ball (of )?(the|my|her|his) (\w+ )?(pills|tablets)\b|\bswallowed a whole\b|\b(ate|eaten|swallowed)\b.{0,25}\b(pills?|tablets?)\b",
     r"\b(took|taken|swallowed) (five|six|seven|eight|nine|ten|\w+teen|\w+ty|a lot of|[5-9]|\d\d+) (\w+ )?(pills|tablets)\b",
@@ -199,12 +202,14 @@ def advice(words: str) -> str | None:
     if gas or _FIRE.search(q):
         if _BLOCKED.search(q) or _OUTSIDE.search(q) or _ASKS.search(q):
             return CALL
+        if not gas and _OTHER_PERSON.search(q):  # the gas text also has "do not use any switch"
+            return CALL
         return LEAVE_GAS if gas else LEAVE
     rule = hints.rule_for(q, picture=False)
     if _TRAPPED.search(q) or _UNSURE.search(q) or rule == hints.EMERGENCY:
         return CALL
     if _THING.search(q) or (rule == hints.TOUCH and not _WARM_PERSON.search(q)):
-        return STAY_AWAY
+        return DANGEROUS_THING
     return None
 
 

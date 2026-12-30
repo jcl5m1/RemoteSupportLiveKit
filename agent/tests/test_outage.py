@@ -12,8 +12,32 @@ from agent.main import SupportAgent
 from agent.state import AgentMode
 from tests.test_gemma import Call, _settings, _uds, server  # noqa: F401
 
-# All sentences of the review of 2026-12-30 (sub-36) are in these lists.
+# All sentences of the reviews of 2026-12-30 (sub-36) are in these lists.
 LEAVE = """\
+The lobby is full of smoke and I live upstairs
+Smoke is coming in under my door
+When I open the door smoke comes in
+The fire is between me and the door
+There is a fire and I just had hip surgery
+I am blind and I don't know where the fire is
+The fire escape is blocked and it is burning
+There is smoke and the window is barred
+I am tied to my oxygen machine and there is smoke
+I'm on the balcony, the living room is on fire
+There was a fire yesterday and now it is burning again
+The fire was out last night but now it is burning again
+My phone fell on the stove and there is a fire
+The smoke alarm is ringing in the test but I see smoke
+There is no smoke but the wall is burning
+Nobody is hurt but the house is on fire
+What is the number of the fire department, my kitchen is on fire
+I was cooking a video recipe and the pan is on fire
+The fire is not gone
+The smoke is not out
+I do not know if it is on fire but I smell smoke
+My pan is on fire, can I pour water on it
+The deep fryer is on fire
+My toaster is on fire and still plugged in
 There is smoke in my kitchen.
 My house is on fire.
 the toaster is burning
@@ -58,6 +82,9 @@ I smell something burning
 """.splitlines()
 
 LEAVE_GAS = """\
+I smell gas, should I open a window
+I turned off the gas but it still smells of gas
+There is no smell of gas but my head hurts and the carbon monoxide alarm is beeping
 I smell gas.
 It smells like gas in here.
 there is a strong smell of gas in the kitchen
@@ -79,6 +106,39 @@ I smell gas in my bedroom
 """.splitlines()
 
 CALL = """\
+My kitchen is on fire and the kitchen is the only way to the exit
+My building is on fire and I am on the ninth floor
+I live on the twelfth floor and the fire alarm is ringing
+There is thick smoke outside my apartment
+The handle of the door is burning hot and I smell smoke
+My mother is in a hospital bed and the curtain is on fire
+I broke my leg and there is a fire
+There is a fire and my son is still in his room
+The neighbour's flat is burning and the corridor is black
+There is a fire in the elevator shaft
+My son is in anaphylactic shock
+My wife is in shock and shaking
+She is in shock and bleeding a lot
+My husband has septic shock, he is shaking
+My husband was working on the fuse box and he collapsed
+My son touched the electric fence and is not breathing
+He is not breathing, should I touch him
+My neighbour is lying in the garden and does not answer
+A power line is down in front of my house
+I smell gas and the hallway is dark
+The gas is hissing and I can't stand up
+I smell gas in the elevator
+There is a gas leak and my wife is unconscious
+I am not hurt but my husband is not breathing
+I don't have any pain but I am bleeding
+He does not smoke but he can't breathe
+I need the number of the police, someone broke in
+I can't see if there is a fire
+The camera fell and my father is lying on the floor and not moving
+He is in shock and bleeding
+my wife is burning up
+My husband is in shock after a car accident
+He is in diabetic shock
 I smell something burning in the hallway.
 black smoke is coming from under the door
 I am standing on the train tracks
@@ -203,6 +263,11 @@ I am bleeding from the head
 """.splitlines()
 
 DO_NOT_TOUCH = """\
+My mother is lying in bed, she is cold and the electricity is off
+My baby is choking and holding a cable toy
+He got a shock from the toaster and now he is on the floor
+My friend had an electric shock yesterday and now his chest hurts
+My husband is holding his chest and he got a shock from bad news
 he grabbed the power cable and he can't let go
 My husband touched a broken wire and he is shaking
 My son is holding the bare wire and cannot let go
@@ -212,7 +277,8 @@ My baby has the cable in his mouth
 my son got a shock from the lamp and he fell
 """.splitlines()
 
-STAY_AWAY = """\
+DANGEROUS_THING = """\
+I mixed bleach and vinegar and it smells terrible
 There is a loose wire at the plug. Can I push it back in?
 sparks are coming out of the outlet
 water is dripping into the socket
@@ -306,6 +372,20 @@ The computer is slow. My mother is not answering.
 
 # The patterns do not know these. The general sentence is for them.
 MISSED = """\
+My daughter put a fork in the outlet
+The electrician is hanging on the wire
+My wife fell in the bathtub with the hair dryer
+She is lying in the road
+A cable fell on my son
+I am in my car and a wire is lying on it
+A cable from the pole fell on my car and I am in the car
+An electric line fell on the bus I am in
+My propane tank is leaking
+It smells like rotten eggs in here
+The gas is off now but I still smell it
+There was smoke this morning and it is getting worse
+Last week I had a stroke and now I can't speak well
+My phone battery is swelling and smoking
 my baby is very hot and does not drink
 the elevator stopped between floors and nobody answers
 my blood sugar is thirty five
@@ -545,7 +625,7 @@ My husband is breathing again
 """.splitlines()
 
 
-KINDS = [(q, k) for k in ("LEAVE", "LEAVE_GAS", "CALL", "DO_NOT_TOUCH", "STAY_AWAY") for q in globals()[k]]
+KINDS = [(q, k) for k in ("LEAVE", "LEAVE_GAS", "CALL", "DO_NOT_TOUCH", "DANGEROUS_THING") for q in globals()[k]]
 
 
 @pytest.mark.parametrize(("words", "kind"), KINDS)
@@ -598,13 +678,19 @@ def test_no_text_says_that_help_is_coming_and_all_are_short() -> None:
     assert all(len(t.split()) <= 38 for t in texts[1::2])  # gas is the longest
 
 
-def test_leave_now_always_has_a_condition() -> None:
-    """It can kill a person whose exit is full of smoke. The call never has one."""
-    for text in (outage.LEAVE, outage.LEAVE_GAS):
-        assert text.startswith("If you can get out safely, leave now")
-    assert outage.CALL in outage.LEAVE and "If you cannot get out, call now." in outage.LEAVE_GAS
-    for text in (outage.CALL, outage.DO_NOT_TOUCH, outage.STAY_AWAY):
-        assert "leave" not in text.lower()
+def test_a_wrong_match_is_harmless() -> None:
+    """Only the call has no condition. "Leave now" can kill a person whose exit is full of
+    smoke, and "do not touch them" can stop first aid."""
+    assert outage.LEAVE == f"If you can get out safely, leave now. {outage.CALL}"
+    assert outage.LEAVE_GAS.startswith("If you can get out safely, leave now")
+    assert "If you cannot get out, call now." in outage.LEAVE_GAS
+    assert outage.DO_NOT_TOUCH == f"If they touch something electric, do not touch them. {outage.CALL}"
+    assert outage.DANGEROUS_THING == f"If it can hurt you, do not touch it. {outage.GENERAL}"
+
+
+@pytest.mark.parametrize("words", [q for q in CALL if "shock" in q.lower()])
+def test_medical_shock_is_not_electricity(words) -> None:
+    assert "touch" not in outage.advice(words)
 
 
 SMOKE = "There is smoke in my kitchen."
