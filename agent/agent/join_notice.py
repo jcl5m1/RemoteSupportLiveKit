@@ -923,15 +923,16 @@ class JoinNotice:
         while now < start + MAX_ANSWER_SECONDS and not self._ending:
             speech = self._session.current_speech
             answered = answered or speech is not None
+            state = self._session.agent_state
+            caller_speaks = self._session.user_state == "speaking"
+            if caller_speaks and now > patient and state != "speaking":
+                return  # these words would stop the next answer too
             if (
                 speech is not None
-                or self._session.agent_state in ("thinking", "speaking")
+                or state in ("thinking", "speaking")
                 or now < self._confirm_until
+                or (caller_speaks and now < patient)
             ):
-                quiet_since = now
-            elif now > patient:
-                return
-            elif self._session.user_state == "speaking":
                 quiet_since = now
             elif now - quiet_since > (
                 QUIET_AFTER_ANSWER_SECONDS if answered else NO_ANSWER_SECONDS
