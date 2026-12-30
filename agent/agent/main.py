@@ -81,14 +81,9 @@ class SupportAgent(Agent):
         discarding, is what keeps a long human-to-human call from costing LLM
         tokens. It is a cost control as much as a behavioural one.
         """
+        # The transcript gets this turn from ``user_input_transcribed``
+        # (_wire_transcript_sources). Do not emit it here too.
         text = new_message.text_content or ""
-        self._sink.emit(
-            role="caller",
-            identity=self._state.caller_identity,
-            source="agent_stt",
-            text=text,
-        )
-
         if not self._state.ai_enabled:
             raise agents.StopResponse()
         if self._state.mode is AgentMode.ASSISTED and not is_direct_address(

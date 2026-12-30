@@ -6,10 +6,10 @@ import os
 from typing import Any
 
 import pytest
-from livekit import agents
-from livekit.agents import llm
+from livekit import agents, rtc
+from livekit.agents import UserInputTranscribedEvent, llm
 
-from agent.main import SupportAgent
+from agent.main import SupportAgent, _wire_transcript_sources
 from agent.state import AgentMode, SessionState
 
 
@@ -71,8 +71,7 @@ async def test_assisted_mode_replies_when_directly_addressed(monkeypatch):
 
     # Should not raise StopResponse.
     await agent.on_user_turn_completed(None, await _turn("hey assistant, what was the order?"))
-    assert len(sink.emitted) == 1
-    assert sink.emitted[0]["source"] == "agent_stt"
+    assert sink.emitted == []
 
 
 @pytest.mark.asyncio
@@ -103,4 +102,24 @@ async def test_solo_mode_replies_freely(monkeypatch):
     agent = SupportAgent(state, sink=sink)
 
     await agent.on_user_turn_completed(None, await _turn("hello"))
-    assert len(sink.emitted) == 1
+    assert sink.emitted == []
+
+
+@pytest.mark.asyncio
+async def test_caller_turn_is_stored_once(monkeypatch):
+    """The turn callback and the STT event both see each caller turn."""
+    monkeypatch.setattr("agent.main.get_agent_settings", _settings)
+    state = SessionState(session_id="s1", caller_identity="caller-1")
+    sink = _FakeSink()
+    session = rtc.EventEmitter()
+    _wire_transcript_sources(session, state, sink)
+
+    session.emit(
+        "user_input_transcribed",
+        UserInputTranscribedEvent(transcript="hello", is_final=True, language="en"),
+    )
+    await SupportAgent(state, sink=sink).on_user_turn_completed(None, await _turn("hello"))
+
+    assert [(u["role"], u["source"], u["text"], u["language"]) for u in sink.emitted] == [
+        ("caller", "agent_stt", "hello", "en")
+    ]
