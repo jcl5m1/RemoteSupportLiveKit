@@ -345,6 +345,7 @@ async def _run_session(
         remove_supporter=lambda identity: rooms.remove_participant(
             api.RoomParticipantIdentity(room=ctx.room.name, identity=identity)
         ),
+        answers=agent._may_answer,
         delete_room=lambda: rooms.delete_room(api.DeleteRoomRequest(room=ctx.room.name)),
         on_error=lambda exc: reporter.error("join_notice", exc),
     )

@@ -29,8 +29,7 @@ import logging
 import re
 import time
 import unicodedata
-from collections.abc import AsyncIterator, Awaitable, Callable
-from difflib import SequenceMatcher
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from pathlib import Path
 
 from livekit import rtc
@@ -50,6 +49,8 @@ CONFIRM_SECONDS = 12.0
 # The same question at most so many times, one after the other: the caller possibly
 # talks to the supporter. "Hang up" works at any time.
 MAX_QUESTIONS = 3
+# So long after our text, speech-to-text can still give its echo.
+ECHO_SECONDS = 6.0
 MAX_SPOKEN_NAME = 40
 # A new connection of one supporter in 60 s. More is no bad connection: it only
 # keeps the agent busy, so that it cannot listen to the caller.
@@ -67,6 +68,8 @@ _NOTICE_END = (
 CLIP = Path(__file__).with_name("assets") / "not_verified.ogg"
 CLIP_TEXT = f"{NOT_VERIFIED_LOG} The name they typed is on the screen. {_NOTICE_END}"
 CONFIRM_TEXT = "Do you want to end the call? Say yes."
+GOES_ON_TEXT = "The call goes on."
+ENDING_TEXT = "Ending the call."
 
 # --- "end the call" -----------------------------------------------------
 
@@ -112,10 +115,10 @@ _LEAD = re.compile(
     r"^(?:um+|uh+|er+|ah|oh|well|so|and|then|yes|yeah|yep|no|hey|hi|ok|okay|stop|wait|please|just"
     r"|now|assistant|agent|ai|let's|let us|go ahead and|i said"
     r"|(?:can|could|would|will) (?:you|we|i)"
-    r"|i (?:want|need|wish) (?:you )?to|i(?:'d| would) like (?:you )?to)\s+"
+    r"|i (?:do )?(?:want|need|wish) (?:you )?to|i(?:'d| would) like (?:you )?to)\s+"
 )
 _TAIL = re.compile(
-    r"\s+(?:please|now|right now|immediately|assistant|agent|for me|thanks|thank you|yes)$"
+    r"\s+(?:please|now|right now|right away|at once|already|quickly|immediately|assistant|agent|for me|thanks|thank you|yes)$"
 )
 _POLITE = re.compile(r"\b(?:can|could|would|will) you\b|\bplease\b")
 _NEGATION = r"(?:don't|dont|do not|not|never|won't|can't|cannot|shouldn't|didn't|did not)"
@@ -155,6 +158,7 @@ _WHO = (
     r"(?:him|her|them|it|(?:this|that|the)"
     r"(?: (?:man|woman|person|guy|caller|one|supporter|name|voice))?)"
 )
+_PERSON = r"(?:him|her|them|(?:this|that|the) (?:man|woman|person|guy|caller|one|supporter|name))"
 _IS = r"(?:(?:he|she|it|this|that|they|who)(?:'s| is| was|'re| are))"
 _KIN = (
     r"(?:(?:my|a|the) (?:\w+ )?(?:friend|son|daughter|husband|wife|partner|mother|father|mom|dad"
@@ -164,26 +168,34 @@ _KIN = (
 _YES = r"(?:yes|yeah|yep|yup|yea|yah)"
 _AGREE = (
     rf"(?:{_YES}|{_NOISE}|well|so|and|then|but|because|really|actually|sure|ok|okay|please|thanks"
-    r"|thank you|now|right now|right|immediately|of course|absolutely|definitely|correct|exactly"
-    r"|go ahead|you can|i think so|i do|do it|do that|i want (?:to|that|it)|i'd like (?:to|that)|i sa(?:id|y)"
-    r"|hey|assistant|agent)"
+    r"|thank you|now|right now|right|immediately|just|of course|absolutely|definitely"
+    r"|correct|exactly|all right|alright|affirmative|go ahead|you can|i think so|i do|do it|do that"
+    r"|let's do (?:it|that)|i (?:do )?want (?:to|that|it)|i(?:'d| would) like (?:to|that)|i would"
+    r"|(?:i'm|i am) sure|that(?:'s| is) (?:right|correct|what i want)|i sa(?:id|y)"
+    r"|sir|ma'am|hey|assistant|agent)"
 )
 # The caller does not know or want the person.
 _NOT_KNOWN = (
     rf"(?:(?:(?:i|we) )?(?:(?:really|still) )?{_NEGATION}(?: (?:really|even|think i|actually|ever))*"
-    rf" (?:know|trust|recogni[sz]e|want|like|believe)(?: who)? {_WHO}(?: (?:is|are|was))?"
-    rf"|(?:(?:i|we) )?{_NEGATION} want to (?:keep talking|continue|stay|wait|talk(?: to {_WHO})?)"
-    rf"|{_NEGATION} (?:wait|let {_WHO} (?:talk|speak|stay))"
-    r"|(?:i have )?no idea(?: who (?:he|she|it|this|that|they)(?: is| are)?)?"
+    rf" (?:know|trust|recogni[sz]e|want|like|believe) (?:{_PERSON}"
+    r"|who (?:he|she|it|this|that|they|him|her)(?: (?:is|are|was))?)(?: at all| anymore| here)?"
+    rf"|(?:(?:i|we) )?{_NEGATION} want to (?:keep talking|continue|stay|wait|(?:talk|speak)(?: (?:to|with) {_WHO})?)"
+    rf"|{_NEGATION} let {_PERSON} (?:talk|speak|stay)"
+    r"|(?:i have )?no (?:idea|clue)(?: who (?:he|she|it|this|that|they)(?: is| are)?)?"
     r"|(?:i'm |i am )?not sure who (?:he|she|it|this|that|they)(?: is| are)?"
     rf"|(?:{_IS} )?not {_KIN}|(?:he|she|it|that|they) (?:isn't|aren't) {_KIN}"
     rf"|{_IS} (?:a stranger|the wrong person)|never heard of {_WHO})"
 )
-_END_IT = rf"(?:{_STRONG}|{_UNCLEAR}|end call|disconnect|(?:end|stop) (?:it|this|that))"
+# Not "disconnect it": that can be a cable.
+_END_IT = (
+    rf"(?:(?:{_STRONG}|(?!disconnect (?:it|this|that)$|disconnect (?:it|this|that) ){_UNCLEAR}"
+    r"|end call|and the call|disconnect(?! (?:it|this|that)\b)|end (?:it|this|that))"
+    r"(?: right away| at once| already| immediately| quickly)?)"
+)
 # About the question, but not clear.
 _NEGATED_END = (
-    rf"(?:(?:i )?{_NEGATION} (?:(?:please|ever|you|just|want to|want you to) )*{_END_IT}"
-    rf"|(?:i )?{_NEGATION} (?:do|want) (?:it|that|this))"
+    rf"(?:(?:i )?{_NEGATION} (?:(?:please|ever|you|just|want to|want you to) )*"
+    rf"(?:{_END_IT}|stop (?:it|this|that))|(?:i )?{_NEGATION} (?:do|want) (?:it|that|this))"
 )
 _REFUSE = rf"(?:{_NEGATED_END}|no|nope|nah|not|not (?:now|yet)|(?:please )?(?:don't|do not))"
 _WAIT = (
@@ -192,6 +204,8 @@ _WAIT = (
     r"|(?:wait |just |in )?(?:a|one) (?:moment|minute|second)|(?:maybe )?later|maybe|perhaps"
     r"|(?:after|when|until) (?:we|i) (?:finish|are done|am done|are finished|am finished)"
     r"|i want to (?:keep talking|continue|stay|talk|wait)"
+    r"|(?:stop|disconnect) (?:it|this|that)|right away|all right|alright|(?:don't|do not) wait"
+    rf"|(?:i |we )?{_NEGATION} (?:know|trust|like|believe) (?:it|this|that)"
     rf"|(?:i|we) (?:do )?(?:know|trust|like) {_WHO}|{_IS} (?:fine|okay|ok|{_KIN})"
     rf"|(?:he|she|they|let {_WHO}) (?:(?:can|should|may) )?(?:stay|talk|speak))"
 )
@@ -199,7 +213,7 @@ _WAIT = (
 _WHAT = (
     r"(?:go on|what|what (?:did you say|do you mean|was that|is that|question)|pardon|excuse me|sorry"
     r"|(?:(?:can|could) you )?(?:repeat|say) (?:that|it)(?: again)?|again|i mean|huh|mhm"
-    rf"|who is {_WHO}|who(?:'s| is) (?:this|that)|who|i (?:don't|do not) know|bye|goodbye|bye bye"
+    rf"|who is {_WHO}|who(?:'s| is) (?:this|that)|who|hello|hi|i (?:don't|do not) know|bye|goodbye|bye bye"
     r"|i(?:'m| am) not sure)"
 )
 _CLEAR = rf"(?:{_AGREE}|{_NOT_KNOWN}|{_END_IT})"
@@ -213,12 +227,64 @@ _ONLY_NO = re.compile(r"(?:(?:no|nope|nah) )*(?:please )?i (?:don't|do not)(?: w
 _STARTS_NO = re.compile(rf"(?:(?:{_NOISE}|well|so) )*(?:no|nope|nah)\b(?! idea)")
 _ENDS_NO = re.compile(r"(?:no|nope|absolutely not|of course not)(?: thanks| thank you)?$")
 _HAS_NEGATED_END = re.compile(rf"\b{_NEGATED_END}\b|(?:^|please )(?:don't|do not)$")
-# Without "yes", only a complete answer.
-_YES_WORDS = frozenset(
-    {"sure", "ok", "okay", "i do", "do", "do it", "do that", "end it", "correct", "right",
-     "of course", "absolutely", "definitely", "go ahead", "exactly"}
+# "No, go ahead" and "No, end it" say two things.
+_BUT_DO = re.compile(r"\b(?:do it|do that|go ahead|i do|end (?:it|this|that))\b")
+# Without "yes", only a complete answer with polite words around it. "No, okay" is none.
+_POLITE_WORD = rf"(?:{_NOISE}|please|thanks|thank you|hey|assistant|agent|well|so|then|now|i sa(?:id|y))"
+_YES_WORD = (
+    r"(?:sure|ok|okay|i do|do it|do that|let's do (?:it|that)|(?:i want to )?end it"
+    r"|correct|right|of course|absolutely|definitely|go ahead|exactly|affirmative|please do)"
 )
+_ONLY_YES = re.compile(
+    rf"(?:{_POLITE_WORD} )*{_YES_WORD}(?: (?:{_YES_WORD}|{_POLITE_WORD}))*"
+)
+# "Yes, but ...": the sentence is not over.
+_CUT_OFF = re.compile(r"\b(?:but|because|and|so|then|just)$")
+# A request to end the call that says nothing else. Only this ends the call.
+_ASKING = (
+    rf"(?:{_CLEAR}|no|stop|wait|(?:can|could|would|will) (?:you|we)|let's|i (?:want|need|wish) you to"
+    r"|i need to|go ahead and|do not worry|who is (?:this|that)|for me|(?:i )?(?:don't|do not) want (?:this|that|it)|right this second)"
+)
+_ONLY_END = re.compile(rf"{_ASKING}(?: {_ASKING})*")
+_DIRECT = re.compile(rf"\b{_STRONG}\b")
 MAX_ANSWER_WORDS = 25
+
+
+# The words of a frightened caller. Next to a direct "hang up", they change nothing, but
+# only with a supporter without sign-in. A short closed list: "fire", "blood" or an
+# illness are never in it, because these words are for the AI.
+_HE_IS = r"(?:(?:he|she|it|this|that)(?:'s| is)|they(?:'re| are))"
+_FEAR = re.compile(
+    # Speech-to-text often writes "helps" or "helped" for "Help!" before "Hang up!".
+    r"\b(?:(?:please )?help(?:s|ed)?(?: me)?(?: please)?|quick(?:ly)?|hurry(?: up)?"
+    r"|oh my god|oh god|for god's sake|stop it|good ?bye|bye(?: bye)?"
+    rf"|(?:he|she|they) (?:scares?|frightens?) me|{_HE_IS} (?:scaring|frightening) me"
+    r"|(?:i'm|i am) (?:(?:so|very|really) )?(?:scared|afraid|frightened)(?: of (?:him|her|them))?"
+    rf"|{_HE_IS} (?:a )?(?:scam|scammers?))\b",
+    re.IGNORECASE,
+)
+# Our question from the speaker of the phone. Without "say", the "yes" is possibly ours.
+_QUESTION_CUT = re.compile(r"(?:do )?you want to end the call (?!say yes\b)(.+)")
+
+
+def _has_other_signs(text: str) -> bool:
+    """Digits, or letters that are not ASCII: ``_words`` does not keep them."""
+    return any(ch.isdigit() or (ch.isalpha() and not ch.isascii()) for ch in text)
+
+
+def _only_end(text: str) -> bool:
+    words = _words(text)
+    return (
+        not _has_other_signs(text)
+        and len(words.split()) <= MAX_ANSWER_WORDS
+        and _ONLY_END.fullmatch(words) is not None
+    )
+
+
+def _without_fear(text: str) -> str:
+    """ "Help! Hang up!" is "Hang up!". With other words, the text stays as it is."""
+    rest = _FEAR.sub(" ", text.replace("\u2019", "'"))
+    return rest if _DIRECT.search(_words(rest)) and _only_end(rest) else text
 
 
 def _own_words_removed(words: str) -> str:
@@ -231,50 +297,73 @@ def _own_words_removed(words: str) -> str:
     return words
 
 
-def _is_echo(words: str) -> bool:
-    """A part of the question, also with one wrong word."""
-    heard, question = words.split(), _words(CONFIRM_TEXT).split()
-    if len(heard) > 1 and f" {words} " in f" {' '.join(question)} ":
-        return True
-    match = SequenceMatcher(None, heard, question, autojunk=False)
-    same = [b for b in match.get_matching_blocks() if b.size]
-    size = sum(b.size for b in same)
-    has_end = any("end" in heard[b.a : b.a + b.size] for b in same if b.size >= 3)
-    return has_end and size >= 4 and len(heard) - size <= 1
+def _is_part(words: str, text: str) -> bool:
+    """Words from the speaker of the phone: a part of our text, with at most one wrong
+    word. Not with a word more: that can be the caller."""
+    heard, own = words.split(), _words(text).split()
+    size = len(heard)
+    if size < 2:
+        return False
+    for start in range(len(own) - size + 1):
+        part = own[start : start + size]
+        wrong = [i for i in range(size) if heard[i] != part[i]]
+        if not wrong:
+            return True
+        # Not the first or the last word: that can be the caller ("fire, end the call").
+        # But the last word of our text can be wrong: "say guess".
+        inside = 0 < wrong[0] < size - 1 or (wrong[0] == size - 1 and start + size == len(own))
+        if len(wrong) == 1 and size >= 3 and inside:
+            return True
+    return False
+
+
+def _without_own_text(text: str, spoken: Iterable[str]) -> str:
+    """Without our own texts at the start, if more words follow."""
+    sentences = [s for own in spoken for s in re.findall(r"[^.?]+", own)]
+    found = True
+    while found:
+        found = False
+        for sentence in sentences:
+            match = re.match(rf"\W*{re.escape(sentence.strip())}\b\W*", text, re.IGNORECASE)
+            if match is not None:
+                text, found = text[match.end() :], True
+    return text
 
 
 def answer_to_question(text: str, clear: EndRequest) -> Answer:
     """``clear`` is the ``end_request`` of the text."""
+    if _has_other_signs(text):  # "911", another language
+        return Answer.OTHER
     words = _words(text)
-    if not words:  # also a language with other letters
-        return Answer.OTHER if any(ch.isalpha() for ch in text) else Answer.NONE
     words = _own_words_removed(words)
     if not words or _IS_NOISE.fullmatch(words):
         return Answer.NONE
-    foreign = any(ch.isalpha() and not ch.isascii() for ch in text)
     short = len(words.split()) <= MAX_ANSWER_WORDS
-    about = short and not foreign and _IS_ANSWER.fullmatch(words) is not None
+    about = short and _IS_ANSWER.fullmatch(words) is not None
     if (yes := _STARTS_YES.match(words)) is not None:
         if _HAS_NEGATED_END.search(words):
             return Answer.UNCLEAR if about else Answer.OTHER
-        if clear is EndRequest.YES:
+        if clear is EndRequest.YES and _only_end(words):
             return Answer.YES
         if not about:
             return Answer.OTHER
         rest = words[yes.end() :]
-        return Answer.YES if not rest or _IS_CLEAR.fullmatch(rest) else Answer.UNCLEAR
-    if clear is EndRequest.YES or words in _YES_WORDS or _core(words) in _YES_WORDS:
+        is_clear = not rest or (_IS_CLEAR.fullmatch(rest) and not _CUT_OFF.search(rest))
+        return Answer.YES if is_clear else Answer.UNCLEAR
+    if (clear is EndRequest.YES and _only_end(words)) or _ONLY_YES.fullmatch(words):
         return Answer.YES
-    if _is_echo(words):
+    if _is_part(words, CONFIRM_TEXT):
         return Answer.NONE
     if _ONLY_NO.fullmatch(words):
         return Answer.NO
     if not about:
         return Answer.OTHER
+    if _STARTS_NO.match(words) and _BUT_DO.search(words) and not _HAS_NEGATED_END.search(words):
+        return Answer.UNCLEAR
     if _STARTS_NO.match(words) or _ENDS_NO.search(words) or _HAS_NEGATED_END.search(words):
         return Answer.NO
-    if clear is EndRequest.ASK and not _not_clear(words):
-        return Answer.YES  # the second request
+    if clear is EndRequest.ASK and _only_end(words) and not _not_clear(words):
+        return Answer.YES  # "Disconnect.", "Kick him out."
     return Answer.UNCLEAR
 
 
@@ -458,6 +547,8 @@ class JoinNotice:
         speech: tts.TTS | None,
         permit_speech: Callable[[str, bool], Awaitable[object]],
         remove_supporter: Callable[[str], Awaitable[object]],
+        # Does the AI answer these words? (AI off, or a support person leads: no.)
+        answers: Callable[[str], bool] = lambda text: True,
         delete_room: Callable[[], Awaitable[object]],
         on_error: Callable[[BaseException], None],
         delay: float = NOTICE_DELAY_SECONDS,
@@ -468,6 +559,7 @@ class JoinNotice:
         self._room = room
         self._speech = speech
         self._permit_speech = permit_speech
+        self._answers = answers
         self._remove_supporter = remove_supporter
         self._delete_room = delete_room
         self._on_error = on_error
@@ -476,9 +568,12 @@ class JoinNotice:
         self._confirm_until = 0.0
         self._questions = 0  # one after the other, without a clear answer
         self._asking: object | None = None  # the question that is open
-        # The question, or the text after its answer, while it plays or waits.
-        self._answer_speech: SpeechHandle | None = None
-        self._answer_task: asyncio.Task | None = None
+        self._asked_again = False  # after "He scares me, hang up": only one time
+        self._spoken: dict[str, float] = {}  # our last texts: an echo can come
+        # The question and the texts after an answer, while they play or wait.
+        self._answer_speeches: set[SpeechHandle] = set()
+        self._answer_tasks: set[asyncio.Task] = set()
+        self._end_is_sure = False
         self._claimed_until = 0.0
         self._last_words = ("", 0.0)
         self._speaking = 0  # texts that play or wait
@@ -529,10 +624,20 @@ class JoinNotice:
         return time.monotonic() < until or self._request(text) is not EndRequest.NO
 
     def _request(self, text: str) -> EndRequest:
+        """Outside the question. Only words that say nothing else end the call. If the
+        AI answers the words, it gets each text without a direct "hang up"."""
+        if self._unverified_here():
+            text = _without_fear(text)
         request = end_request(text)
-        if request is EndRequest.NO and self._unverified_here() and has_end_words(text):
+        words = _words(text)
+        if request is not EndRequest.NO and _only_end(text):
+            return request
+        if request is not EndRequest.NO and _DIRECT.search(words):
             return EndRequest.ASK
-        return request
+        if self._answers(text):
+            return EndRequest.NO
+        end_words = self._unverified_here() and has_end_words(text)
+        return EndRequest.ASK if request is not EndRequest.NO or end_words else EndRequest.NO
 
     def _unverified_here(self) -> bool:
         return any(
@@ -548,30 +653,51 @@ class JoinNotice:
     def _on_words(self, text: str) -> None:
         now = time.monotonic()
         before, at = self._last_words
+        if self._ending and self._end_is_sure:
+            return  # a clear request ends the call, whatever comes next
+        spoken = [own for own, said in self._spoken.items() if now - said < ECHO_SECONDS]
+        more = text
+        if not _is_part(_words(text), CONFIRM_TEXT):  # that is for answer_to_question
+            more = _without_own_text(text, spoken)
+        if (more != text and not _words(more)) or (
+            end_request(text) is EndRequest.NO
+            and any(_is_part(_words(text), own) for own in spoken if own != CONFIRM_TEXT)
+        ):
+            return  # only the echo of our text
+        question = None if _has_other_signs(text) else _QUESTION_CUT.fullmatch(_words(text))
+        text = _without_fear(more) if self._unverified_here() else more
         words = _words(text)
         clear = end_request(text)
+        request = self._request(text)
         confirming = now < self._confirm_until
         # The text after an answer still plays: "Yes ... there is a fire", in two parts.
-        after_answer = self._answer_task is not None and not self._answer_task.done()
-        if self._ending and not after_answer:
-            return  # a clear request ends the call, whatever comes next
-        if confirming or after_answer:
+        if confirming or self._answer_tasks:
             answer = answer_to_question(text, clear)
+            if question and answer_to_question(question[1], EndRequest.NO) is Answer.YES:
+                answer = Answer.UNCLEAR  # "Do you want to end the call? Yes."
             if words and now - at < 4 and not _own_words_removed(f"{before} {words}"):
                 answer = Answer.NONE  # "Do you want to end the call? Say", "yes"
+            if (
+                answer is Answer.OTHER
+                and not self._asked_again
+                and clear is not EndRequest.NO
+                and _DIRECT.search(words)
+                and not self._answers(text)
+            ):
+                # "He scares me, hang up", and the AI does not answer: ask one more time.
+                self._asked_again = True
+                answer = Answer.UNCLEAR
             if answer is Answer.OTHER:
                 self._last_words = (words, now)
-                self._let_through()
+                self._let_through(text)
                 return
             if self._ending and (answer is Answer.NO or words.startswith("wait")):
-                self._let_through()  # "Yes ... no, wait"
-                self._claimed_until = now + 5
-                self._answer_task = self._spawn(self._say("The call goes on.", answer=True))
+                self._stop_answers()  # "Yes ... no, wait"
+                self._say_goes_on(now)
                 return
         if self._ending or not words:
             return
         self._last_words = (words, now)
-        request = self._request(text)
         if now - at < 4 and _ENDS_NEGATED.search(before):
             # "Do not ... hang up", with a pause
             clear = EndRequest.NO
@@ -587,40 +713,62 @@ class JoinNotice:
                 request = EndRequest.NO
         else:
             self._questions = 0
+            self._asked_again = False
+        if request is EndRequest.NO and not confirming:
+            self._claimed_until = 0.0  # "No." and more words in the same turn
+            return
         self._confirm_until = 0.0
         self._asking = None
-        if request is EndRequest.NO and not confirming:
-            return
-        self._claimed_until = now + 5
         logger.info("the caller possibly asked to end the call: %s", request.name)
         if request is EndRequest.YES:
+            self._claimed_until = now + 5
             self._ending = True
-            task = self._spawn(self._end_call())
             # Only an answer can go on with other words.
-            self._answer_task = task if confirming and clear is not EndRequest.YES else None
+            self._end_is_sure = not confirming or clear is EndRequest.YES
+            self._spawn_answer(self._end_call())
         elif request is EndRequest.ASK:
+            self._claimed_until = now + 5
             self._questions += 1
             self._confirm_until = now + CONFIRM_SECONDS
             self._asking = question = object()
-            self._answer_task = self._spawn(self._ask(question))
+            self._spawn_answer(self._ask(question))
         else:
-            self._answer_task = self._spawn(self._say("The call goes on.", answer=True))
+            self._say_goes_on(now)
 
-    def _let_through(self) -> None:
-        """The caller speaks about something else: the call goes on, and the turn takes
-        its normal way (main.py). The SDK drops a turn while a speech plays that cannot
-        be interrupted, so stop the question. Not a notice about a supporter."""
-        logger.info("no answer to the question: the words are a normal turn")
+    def _spawn_answer(self, coro) -> None:
+        task = self._spawn(coro)
+        self._answer_tasks.add(task)
+        task.add_done_callback(self._answer_tasks.discard)
+
+    def _say_goes_on(self, now: float) -> None:
+        self._claimed_until = now + 5
+        self._spawn_answer(self._say(GOES_ON_TEXT, answer=True))
+
+    def _stop_answers(self) -> None:
+        """Close the question and stop its texts. The SDK drops a turn while a speech
+        plays that cannot be interrupted. Not a notice about a supporter."""
         self._confirm_until = self._claimed_until = 0.0
         self._asking = None
         self._questions = 0
+        self._asked_again = False
         self._ending = False
-        if (speech := self._answer_speech) is not None and not speech.done():
-            speech.allow_interruptions = True
-            speech.interrupt()
-        if self._answer_task is not None:
-            self._answer_task.cancel()
-            self._answer_task = None
+        for speech in self._answer_speeches:
+            if not speech.done():
+                speech.allow_interruptions = True
+                speech.interrupt()
+        self._answer_speeches = set()
+        for task in list(self._answer_tasks):
+            task.cancel()
+        self._answer_tasks = set()
+
+    def _let_through(self, text: str) -> None:
+        """The caller speaks about something else: the call goes on, and the turn takes
+        its normal way (main.py)."""
+        logger.info("no answer to the question: the words are a normal turn")
+        self._stop_answers()
+        if not self._answers(text):
+            # Nobody answers, so say that the question is over.
+            self._spawn_answer(self._say(GOES_ON_TEXT, answer=True))
 
     def _announce_present(self) -> None:
         for p in self._room.remote_participants.values():
@@ -795,18 +943,23 @@ class JoinNotice:
         """
         self._session.output.set_audio_enabled(True)
         self._speaking += 1
+        if answer:
+            self._spoken[text] = time.monotonic()
         handle = None
         try:
             handle = self._session.say(
                 text, allow_interruptions=False, add_to_chat_ctx=False, **options
             )
             if answer:
-                self._answer_speech = handle
+                self._answer_speeches.add(handle)
             await asyncio.wait_for(handle.wait_for_playout(), timeout)
             return not handle.interrupted
         finally:
             if handle is not None and not handle.done():
                 handle.interrupt(force=True)  # too slow, or the person left
+            self._answer_speeches.discard(handle)
+            if answer:
+                self._spoken[text] = time.monotonic()
             self._speaking -= 1
             if not self._state.ai_enabled and not self._speaking:
                 self._session.output.set_audio_enabled(False)
@@ -820,10 +973,10 @@ class JoinNotice:
         logger.info("the caller asked to end the call")
         try:
             self._session.interrupt(force=True)
-            await asyncio.wait_for(self._say("Ending the call.", answer=True), timeout=5)
+            await asyncio.wait_for(self._say(ENDING_TEXT, answer=True), timeout=5)
         except Exception:
             logger.exception("could not say that the call ends")
-        self._answer_task = None  # now it ends, whatever comes next
+        self._end_is_sure = True  # now it ends, whatever comes next
         try:
             await self._state.end_call()
         except Exception as exc:
