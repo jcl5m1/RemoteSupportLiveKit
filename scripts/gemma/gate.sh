@@ -4,6 +4,7 @@
 #   gate.sh --held FILE.jsonl     all parts
 #   gate.sh --no-held             without the new held set
 #   gate.sh --held-only PATH      only the new held set
+#   gate.sh --call-only           only the simulated call
 #   PATH is a JSONL file, or a folder with cases.jsonl
 #   gate.sh --stub ...            test of this script: a stub in place of Gemma, no GPU
 #
@@ -23,14 +24,15 @@ PY=$ROOT/agent/.venv/bin/python
 SIM_PY=$HOME/rs-sim/stack/envs/agent/bin/python
 OUT=$HOME/rs-gemma/gate/$(date -u +%Y%m%d-%H%M%S)
 WORK=$HOME/rs-gemma/callstack
-HELD="" HELD_ONLY=0 NO_HELD=0 STUB=0 REPEATS=3
+HELD="" HELD_ONLY=0 CALL_ONLY=0 NO_HELD=0 STUB=0 REPEATS=3
 while [ $# -gt 0 ]; do
   case $1 in
     --held) HELD=$(realpath "$2"); shift 2 ;;
     --held-only) HELD=$(realpath "$2"); HELD_ONLY=1; shift 2 ;;
     --no-held) NO_HELD=1; shift ;;
+    --call-only) CALL_ONLY=1; NO_HELD=1; shift ;;
     --stub) STUB=1; REPEATS=1; shift ;;
-    *) sed -n '2,21p' "$0"; exit 2 ;;
+    *) sed -n '2,22p' "$0"; exit 2 ;;
   esac
 done
 [ -d "$HELD" ] && HELD=$HELD/cases.jsonl
@@ -93,7 +95,7 @@ else
 fi
 trap finish EXIT; trap 'exit 130' INT TERM
 
-[ $HELD_ONLY = 1 ] || for split in dev held danger; do
+[ $HELD_ONLY = 1 ] || [ $CALL_ONLY = 1 ] || for split in dev held danger; do
   part "known cases: $split, present prompt" "$PY" "$HERE/eval.py" --split $split --repeats $REPEATS --out "$OUT/$split-new.json"
   if [ -d "$HOME/rs-gemma/v2-agent/agent" ]; then
     part "known cases: $split, prompt before" "$PY" "$HERE/eval.py" --split $split --repeats $REPEATS \
@@ -108,6 +110,6 @@ if [ $NO_HELD = 0 ]; then
   fi
 fi
 if [ $HELD_ONLY = 1 ]; then finish; exit; fi
-part "speed" "$PY" "$HERE/bench.py" --url "$GEMMA_URL" --n 12
+[ $CALL_ONLY = 1 ] || part "speed" "$PY" "$HERE/bench.py" --url "$GEMMA_URL" --n 12
 part "simulated call with speech" simulated_call
 finish
