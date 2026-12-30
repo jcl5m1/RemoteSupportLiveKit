@@ -3250,7 +3250,10 @@ async function publishReal() {
 
 async function publishSynthetic(label) {
   const lp = room.localParticipant;
-  if (!window.testState.localVideoTrack) {
+  await unpublishAll(true);
+  const old = window.testState.localVideoTrack;
+  // The SDK ends the tracks when it removes them.
+  if (!old || !old.track || old.track.readyState === 'ended') {
     const video = createClockVideoTrack(label);
     const audio = audioUrl
       ? await createSpeechAudioTrack(audioUrl)
@@ -3263,7 +3266,6 @@ async function publishSynthetic(label) {
       localTile.videoEl.srcObject = new MediaStream([video.track.clone()]);
     }
   }
-  await unpublishAll(false);
   await lp.publishTrack(window.testState.localVideoTrack.track, {
     name: 'camera',
     source: Track.Source.Camera,

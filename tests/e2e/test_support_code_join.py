@@ -56,9 +56,9 @@ def _end(call: dict) -> None:
     )
 
 
-def _support_page(browser: Browser, code: str) -> Page:
-    page = browser.new_context().new_page()
-    page.goto(f"{BACKEND_URL}/?join={code}&synthetic=1")
+def _support_page(browser: Browser, code: str, *, synthetic: bool = True) -> Page:
+    page = browser.new_context(permissions=["camera", "microphone"]).new_page()
+    page.goto(f"{BACKEND_URL}/?join={code}" + ("&synthetic=1" if synthetic else ""))
     return page
 
 
@@ -141,10 +141,15 @@ def _spoken(page: Page, count: int) -> None:
     )
 
 
-def test_supporter_is_heard_again_after_each_repeated_notice(browser: Browser) -> None:
+@pytest.mark.parametrize("media", ["synthetic", "camera"])
+def test_supporter_is_heard_again_after_each_repeated_notice(
+    browser: Browser, media: str
+) -> None:
     """The permission to speak goes away and comes back; the tracks must too."""
+    if media == "camera" and not BACKEND_URL.startswith(("https:", "http://127.0.0.1")):
+        pytest.skip("a browser gives no camera to a page without HTTPS")
     call, caller = _caller(browser)
-    page = _support_page(browser, call["join_code"])
+    page = _support_page(browser, call["join_code"], synthetic=media == "synthetic")
     _join(page, "Dana")
     page.get_by_role("button", name="Agree and join").click()
     _spoken(page, 1)
