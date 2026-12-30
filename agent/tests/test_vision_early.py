@@ -21,9 +21,10 @@ from livekit.agents.voice.audio_recognition import (
     _PreemptiveGenerationInfo,
 )
 
+from agent import vision_input
 from agent.main import SupportAgent
 from agent.state import AgentMode
-from agent.vision_input import CallerCamera
+from agent.vision_input import NO_FRAME, CallerCamera
 
 
 class _Recorder(llm.LLM):
@@ -288,3 +289,121 @@ async def test_words_that_are_no_feedback_get_an_answer() -> None:
         await call.turn("No.", early=True)
         assert (len(call.llm.requests), call.answers()) == (3, 3)
         call.agent.feedback = None
+
+
+# --- the caller asks before the first frame (#2691) -------------------------
+
+
+def _camera_on(call, *, muted=False) -> None:
+    publication = SimpleNamespace(kind=rtc.TrackKind.KIND_VIDEO, muted=muted)
+    caller = SimpleNamespace(track_publications={"TR": publication})
+    call.camera._room = SimpleNamespace(remote_participants={"caller": caller})
+
+
+def _no_picture(ctx: llm.ChatContext) -> bool:
+    return NO_FRAME in ctx.items[-1].content
+
+
+def _frame_arrives(call, seconds: float) -> None:
+    asyncio.get_running_loop().call_later(
+        seconds, lambda: setattr(call.camera, "latest", _frame())
+    )
+
+
+@pytest.mark.parametrize("early", [False, True])
+async def test_the_request_waits_for_the_first_frame(early) -> None:
+    async with _Call() as call:
+        call.camera.latest = None
+        _camera_on(call)
+        _frame_arrives(call, 0.1)
+        await call.turn("What is this?", early=early)
+        assert [_pictures(r) for r in call.llm.requests] == [1]
+        assert call.answers() == 1
+
+
+@pytest.mark.parametrize("early", [False, True])
+async def test_no_frame_in_time_is_said(early, monkeypatch) -> None:
+    monkeypatch.setattr(vision_input, "FIRST_FRAME_SECONDS", 0.1)
+    async with _Call() as call:
+        call.camera.latest = None
+        _camera_on(call)
+        await call.turn("What is this?", early=early)
+        assert [_no_picture(r) for r in call.llm.requests] == [True]
+        assert call.answers() == 1
+
+
+@pytest.mark.parametrize("muted", [None, True])
+async def test_no_wait_with_the_camera_off(muted) -> None:
+    async with _Call() as call:
+        call.camera.latest = None
+        if muted:
+            _camera_on(call, muted=True)
+        start = time.monotonic()
+        await call.camera.wait_for_frame()
+        assert time.monotonic() - start < 0.05
+        await call.turn("What is this?", early=True)
+        assert [_no_picture(r) for r in call.llm.requests] == [True]
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "pictures"),
+    [
+        (None, _frame, [0, 1]),  # the camera starts after the early request
+        (_frame, lambda: None, [1, 0]),  # the caller switches it off
+        (_frame, _frame, [1]),  # normal video: the early answer is good
+    ],
+)
+async def test_an_answer_with_another_picture_is_not_used(before, after, pictures) -> None:
+    async with _Call() as call:
+        call.camera.latest = before() if before else None
+
+        def change() -> None:
+            call.camera.latest = after()
+
+        await call.turn("What is this?", early=True, between=change)
+        assert [_pictures(r) for r in call.llm.requests] == pictures
+        assert call.answers() == 1
+
+
+async def test_a_picture_that_became_old_is_replaced(monkeypatch) -> None:
+    monkeypatch.setattr(vision_input, "MAX_EARLY_AGE", 0.01)
+    async with _Call() as call:
+
+        def change() -> None:
+            call.camera.latest = _frame()
+
+        await call.turn("What is this?", early=True, between=change)
+        assert [_pictures(r) for r in call.llm.requests] == [1, 1]
+        assert call.answers() == 1
+
+
+async def test_a_stopped_video_is_no_picture(monkeypatch) -> None:
+    async with _Call() as call:
+        call.camera._frame_at -= vision_input.MAX_FRAME_AGE + 1
+        await call.turn("What is this?", early=True)
+        assert [_no_picture(r) for r in call.llm.requests] == [True]
+
+
+async def test_nothing_is_sent_if_the_ai_goes_off_during_the_wait() -> None:
+    async with _Call() as call:
+        call.camera.latest = None
+        _camera_on(call)
+        _frame_arrives(call, 0.15)
+        await call.turn("What is this?", early=True, between=_set(call, ai_enabled=False))
+        assert call.llm.requests == []
+
+
+def test_a_muted_camera_has_no_picture() -> None:
+    camera = CallerCamera("caller")
+    handlers = {}
+    camera.attach(
+        SimpleNamespace(
+            on=lambda name: lambda f: handlers.setdefault(name, f), remote_participants={}
+        )
+    )
+    camera.latest = _frame()
+    video = SimpleNamespace(kind=rtc.TrackKind.KIND_VIDEO)
+    handlers["track_muted"](SimpleNamespace(identity="support-1"), video)
+    assert camera.latest is not None
+    handlers["track_muted"](SimpleNamespace(identity="caller"), video)
+    assert camera.latest is None

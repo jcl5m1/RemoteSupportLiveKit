@@ -15,7 +15,7 @@ os.environ.setdefault("SERVICE_API_KEY", "svc")
 
 from agent.main import SupportAgent
 from agent.state import AgentMode, SessionState
-from agent.vision_input import MAX_SIDE, CallerCamera
+from agent.vision_input import MAX_SIDE, CallerCamera, is_blank
 
 
 class _Sink:
@@ -68,3 +68,12 @@ async def test_agent_without_camera_sends_text_only(monkeypatch) -> None:
     await agent.on_user_turn_completed(None, msg)
     assert msg.content == ["hello"]
 
+
+
+def test_a_black_start_frame_is_no_picture() -> None:
+    def i420(light: bytes) -> rtc.VideoFrame:
+        return rtc.VideoFrame(4, 2, rtc.VideoBufferType.I420, light + bytes([128] * 4))
+
+    assert is_blank(i420(bytes([16] * 8)))
+    assert not is_blank(i420(bytes([16] * 7 + [40])))
+    assert not is_blank(_frame())

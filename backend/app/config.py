@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     # The backend sends a new agent into a live call that lost its agent for this
     # long (#2689). LiveKit can be faster: then there is nothing to do.
     agent_return_seconds: float = 12.0
+    # The same for a call that never got one (#2685): no worker was free.
+    agent_first_seconds: float = 5.0
 
     # --- Database ------------------------------------------------------
     database_url: str

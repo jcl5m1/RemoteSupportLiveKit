@@ -26,6 +26,7 @@ import logging
 import os
 import sys
 from collections.abc import Awaitable, Callable
+from typing import Literal
 
 from livekit import agents, rtc
 from livekit.agents import Agent, AgentSession, llm, room_io
@@ -66,6 +67,9 @@ class SupportAgent(Agent):
         self._sink = sink
         self._camera = camera
         self._early_refused = False  # the last request for a turn was not made
+        # The picture of the last request: when its frame came, None without a frame.
+        # False: the request still waits for a frame.
+        self._picture: float | None | Literal[False] = False
         self._turn_checked: str | None = None  # id of the turn that passed the hook
         self.feedback: FeedbackFlow | None = None  # set when the session exists
         super().__init__(instructions=self._with_vision(compose_instructions(state.mode)))
@@ -119,6 +123,12 @@ class SupportAgent(Agent):
             if self._early_refused:
                 return
             if self._camera is not None:
+                self._picture = False
+                await self._camera.wait_for_frame()
+                self._early_refused = not self._may_answer(text)
+                if self._early_refused:  # AI off or a support person since then
+                    return
+                self._picture = self._camera.stamp
                 chat_ctx = self._camera.with_picture(chat_ctx)
         async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
             yield chunk
@@ -145,10 +155,17 @@ class SupportAgent(Agent):
         if not self._may_answer(new_message.text_content or ""):
             raise agents.StopResponse()
         self._turn_checked = new_message.id
-        if self._early_refused:
+        # A caller can ask before the first camera frame, or switch the camera off.
+        old_picture = (
+            self._camera is not None
+            and self._picture is not False
+            and self._camera.outdated(self._picture)
+        )
+        if self._early_refused or old_picture:
             # The AI may answer since a moment ago (AI switched on, the support
-            # person left, or the words were no feedback). The SDK would use the early answer, which is empty. It
-            # makes a new request when the context changes: a new id is enough.
+            # person left, or the words were no feedback). The SDK would use the
+            # early answer, which is empty or has the wrong picture. It makes a new
+            # request when the context changes: a new id is enough.
             self._early_refused = False
             if turn_ctx.items:
                 turn_ctx.items[-1] = turn_ctx.items[-1].model_copy(
