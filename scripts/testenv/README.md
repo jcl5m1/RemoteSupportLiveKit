@@ -52,6 +52,12 @@ unless `--keep-up` is given. The emulator renders in software, so it uses no
 GPU memory. On disk: about 11 GB of SDKs, 12 GB of pub/Gradle caches, and the
 model weights in `~/.cache/huggingface`.
 
+Each Android build of `flutter.sh` (and the integration test, which also starts
+Gradle) runs under `heavy --class gradle --mem $BUILD_MEM` when `heavy` is on
+the PATH or in `~/rs-testenv/bin`. Without `heavy`, the build runs directly.
+`BUILD_HEAP` sets the heap of the Gradle JVM. No Gradle or Kotlin daemon stays
+after a build. The measured values are in the comment in `flutter.sh`.
+
 ## Failure reports
 
 If `AGENT_TRIGGER_URL` and `AGENT_TRIGGER_TOKEN` are set in `secrets.env`, a
