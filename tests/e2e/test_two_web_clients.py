@@ -65,6 +65,7 @@ class HarnessClient:
         self.base_url = base_url
         self.service_key = service_key
         self.session = requests.Session()
+        self.consent_versions: dict[str, str] = {}  # session id -> text version
 
     def create_session(self, device_id: str | None = None) -> dict[str, Any]:
         payload = {
@@ -74,20 +75,23 @@ class HarnessClient:
         }
         r = self.session.post(f"{self.base_url}/v1/sessions", json=payload, timeout=30)
         r.raise_for_status()
-        return r.json()
+        created = r.json()
+        self.consent_versions[created["session_id"]] = created["consent_text_version"]
+        return created
 
     def record_consent(
         self, session_id: str, caller_token: str, skip_metered: bool = False
     ) -> dict[str, Any]:
         """skip_metered: no AI agent and no recording for this session, so the
         test spends no LiveKit Cloud quota (test-only, needs the service key)."""
+        version = self.consent_versions[session_id]
         headers = {"Authorization": f"Bearer {caller_token}"}
         if skip_metered:
             headers |= {"X-Test-Skip-Metered": "1", "X-Service-Key": self.service_key}
         r = self.session.post(
             f"{self.base_url}/v1/sessions/{session_id}/consent",
             headers=headers,
-            json={"accepted": True, "consent_text_version": "v1.0"},
+            json={"accepted": True, "consent_text_version": version},
             timeout=30,
         )
         r.raise_for_status()

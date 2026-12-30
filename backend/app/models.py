@@ -13,6 +13,7 @@ from datetime import datetime
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     Enum,
     Float,
@@ -203,6 +204,9 @@ class Recording(Base):
     duration_ms: Mapped[int | None] = mapped_column(BigInteger)
     size_bytes: Mapped[int | None] = mapped_column(BigInteger)
     error: Mapped[str | None] = mapped_column(Text)
+    # Consent text the recorded people accepted (services/consent.py). Only
+    # versions in TRAINING_CONSENT_VERSIONS allow use for training.
+    consent_text_version: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
@@ -329,18 +333,33 @@ class MediaAccess(Base):
 
 
 class ConsentEvent(Base):
+    """One person's answer to the recording question (services/consent.py).
+    Support sessions set ``session_id``, open calls set ``call_id``."""
+
     __tablename__ = "consent_events"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
-    session_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("sessions.id", ondelete="CASCADE"), nullable=False
+    session_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("sessions.id", ondelete="CASCADE")
     )
+    call_id: Mapped[str | None] = mapped_column(Text)
+    role: Mapped[str] = mapped_column(Text, nullable=False, server_default="caller")
+    identity: Mapped[str | None] = mapped_column(Text)  # None: refused an open call
+    display_name: Mapped[str | None] = mapped_column(Text)
     accepted: Mapped[bool] = mapped_column(Boolean, nullable=False)
     consent_text_version: Mapped[str] = mapped_column(Text, nullable=False)
     ip_address: Mapped[str | None] = mapped_column(INET)
     user_agent: Mapped[str | None] = mapped_column(Text)
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "session_id IS NOT NULL OR call_id IS NOT NULL", name="ck_consent_events_target"
+        ),
+        Index("ix_consent_events_session", "session_id", "role"),
+        Index("ix_consent_events_call", "call_id", "identity"),
     )
 
 

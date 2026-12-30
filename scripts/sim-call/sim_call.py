@@ -1000,6 +1000,16 @@ def _data_text(d: dict) -> str:
     return d["text"]
 
 
+async def join_open_call(backend: Backend, call: str, alias: str) -> dict:
+    """Join an open meeting. The simulated caller publishes synthetic media, so
+    it answers the recording question (#2619) itself; a real client asks."""
+    info = await backend.call("GET", f"/v1/calls/{call}")
+    body: dict = {"display_name": alias}
+    if info.get("consent_text_version"):
+        body["consent"] = {"accepted": True, "consent_text_version": info["consent_text_version"]}
+    return await backend.call("POST", f"/v1/calls/{call}/join", body=body)
+
+
 async def join_session(room, backend: Backend, result: dict, now, creds: dict) -> None:
     """Modes gemma and prod: session and consent as the phone app. The backend
     creates the room and dispatches the standard agent."""
@@ -1024,7 +1034,7 @@ async def join_external(room, backend: Backend, opt: RunOptions, result: dict, n
     dispatch, so no local support agent joins."""
     alias = opt.alias or f"sim-{secrets.token_hex(3)}"
     call = opt.call or f"sim-ext-{secrets.token_hex(4)}"
-    joined = await backend.call("POST", f"/v1/calls/{call}/join", body={"display_name": alias})
+    joined = await join_open_call(backend, call, alias)
     lk = joined["livekit"]
     if not LOCAL_WS_RE.match(lk["ws_url"]):
         raise SimError(f"the backend gave {lk['ws_url']}; mode external needs ws://127.0.0.1:<port>")
@@ -1342,8 +1352,7 @@ async def run_chat_example(ex: Example, opt: RunOptions) -> dict:
             await join_external(room, backend, opt, result, now)
             alias = result["alias"]
         else:
-            joined = await backend.call("POST", f"/v1/calls/{call}/join",
-                                        body={"display_name": alias})
+            joined = await join_open_call(backend, call, alias)
             lk = joined["livekit"]
             result["identity"] = lk["identity"]
             result["room"] = lk["room_name"]

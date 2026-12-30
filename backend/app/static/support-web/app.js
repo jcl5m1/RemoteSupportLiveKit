@@ -3240,6 +3240,64 @@ async function connectRoom(wsUrl, roomToken, { mode, label }) {
   setStatus(haveRemote ? 'Connected' : 'Waiting for others to join…');
 }
 
+/* -------------------------------------------------------------------------
+ * Recording consent: asked on every connect, before any token exists. The
+ * server owns the text and refuses a join without a "yes" to it.
+ * ----------------------------------------------------------------------- */
+
+const consentDialog = document.getElementById('consentDialog');
+// Escape must not close the question: only the two buttons answer it.
+consentDialog.addEventListener('cancel', (ev) => ev.preventDefault());
+consentDialog.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') ev.preventDefault();
+});
+
+/** Show the question; resolves to true ("Agree and join") or false. */
+function askConsent(text) {
+  const yes = document.getElementById('consentYes');
+  const no = document.getElementById('consentNo');
+  const textEl = document.getElementById('consentText');
+  const before = document.activeElement;
+  textEl.textContent = text;
+  consentDialog.showModal();
+  // Focus the text, not a button: a screen reader then reads all of it, and
+  // Enter does not answer before the person knows the question.
+  textEl.focus();
+  setStatus('Waiting for your answer about the recording');
+  return new Promise((resolve) => {
+    const answer = (accepted) => {
+      yes.onclick = no.onclick = null;
+      consentDialog.close();
+      if (before && before.focus) before.focus();
+      resolve(accepted);
+    };
+    yes.onclick = () => answer(true);
+    no.onclick = () => answer(false);
+  });
+}
+
+/**
+ * Join with consent. ``post(consent)`` sends the join request and returns the
+ * fetch Response. The first request has no answer; the server refuses it with
+ * the current text, so the question also appears again if the text changed.
+ */
+async function joinWithConsent(post) {
+  let answer;
+  for (;;) {
+    const resp = await post(answer);
+    const body = await resp.json().catch(() => null);
+    const err = body && body.error;
+    if (!err || err.code !== 'consent_required' || !err.details.consent_text) {
+      return { resp, body };
+    }
+    answer = {
+      accepted: await askConsent(err.details.consent_text),
+      consent_text_version: err.details.consent_text_version,
+    };
+    setStatus(answer.accepted ? 'Joining…' : 'You did not agree');
+  }
+}
+
 function joinErrorMessage(statusCode, body) {
   const code = body && body.error && body.error.code;
   switch (code) {
@@ -3293,18 +3351,20 @@ async function runAuthFlow() {
       window.testState.signedInEmail = user.email || null;
 
       setStatus('Joining session…');
-      const resp = await fetch(`${BASE}/v1/sessions/join`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          session_id: sessionId,
-          display_name: user.displayName || user.email || undefined,
+      const { resp, body } = await joinWithConsent((consent) =>
+        fetch(`${BASE}/v1/sessions/join`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            session_id: sessionId,
+            display_name: user.displayName || user.email || undefined,
+            consent,
+          }),
         }),
-      });
-      const body = await resp.json().catch(() => null);
+      );
       if (!resp.ok) {
         const msg = joinErrorMessage(resp.status, body);
         setError(msg);
@@ -3521,12 +3581,13 @@ async function runOpenCallFlow({ fresh = false } = {}) {
     if (name) localStorage.setItem('callDisplayName', name);
     try {
       setStatus('Joining call…');
-      const resp = await fetch(`${BASE}/v1/calls/${encodeURIComponent(callId)}/join`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ display_name: name || undefined }),
-      });
-      const body = await resp.json().catch(() => null);
+      const { resp, body } = await joinWithConsent((consent) =>
+        fetch(`${BASE}/v1/calls/${encodeURIComponent(callId)}/join`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ display_name: name || undefined, consent }),
+        }),
+      );
       if (!resp.ok) {
         const msg =
           (body && body.error && body.error.message) ||

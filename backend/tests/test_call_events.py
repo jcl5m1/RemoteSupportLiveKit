@@ -8,6 +8,9 @@ import pytest
 
 import app.routers.calls as calls_module
 from app.services import call_events
+from app.services.consent import CONSENT_TEXT_VERSION
+
+YES = {"accepted": True, "consent_text_version": CONSENT_TEXT_VERSION}
 
 
 class _Blob:
@@ -85,7 +88,8 @@ def call_env(app, monkeypatch):
 
 
 async def _join(client, name):
-    resp = await client.post("/v1/calls/team-sync/join", json={"display_name": name})
+    body = {"display_name": name, "consent": YES}
+    resp = await client.post("/v1/calls/team-sync/join", json=body)
     return resp.json()["livekit"]["token"]
 
 

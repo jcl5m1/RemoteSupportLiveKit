@@ -5,6 +5,11 @@ from __future__ import annotations
 import pytest
 
 import app.routers.calls as calls_module
+import app.services.consent as consent_module
+from app.models import ConsentEvent
+from app.services.consent import CONSENT_TEXT_VERSION
+
+YES = {"accepted": True, "consent_text_version": CONSENT_TEXT_VERSION}
 
 
 @pytest.fixture
@@ -60,7 +65,8 @@ async def test_support_session_link_uses_named_param(client):
 async def test_join_open_call_multiple_guests(client, open_calls):
     identities = set()
     for name in ("Alice", "Bob", "Carol"):
-        resp = await client.post("/v1/calls/team-sync/join", json={"display_name": name})
+        body = {"display_name": name, "consent": YES}
+        resp = await client.post("/v1/calls/team-sync/join", json=body)
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["call_id"] == "team-sync"
@@ -74,7 +80,8 @@ async def test_join_open_call_multiple_guests(client, open_calls):
 async def test_guest_token_is_scoped_to_call_room(client, open_calls):
     import jwt
 
-    resp = await client.post("/v1/calls/team-sync/join", json={"display_name": "Al"})
+    body = {"display_name": "Al", "consent": YES}
+    resp = await client.post("/v1/calls/team-sync/join", json=body)
     claims = jwt.decode(resp.json()["livekit"]["token"], options={"verify_signature": False})
     assert claims["video"]["room"] == "call_team-sync"
     assert not claims["video"].get("roomAdmin")
@@ -188,10 +195,27 @@ def call_room(app, open_calls, monkeypatch):
     return fake
 
 
-async def _join(client, name: str) -> str:
-    resp = await client.post("/v1/calls/team-sync/join", json={"display_name": name})
+async def _agree(*identities: str) -> None:
+    """Store a "yes" for participants the fake room has without a join."""
+    async with consent_module.AsyncSessionLocal() as db:
+        for identity in identities:
+            db.add(
+                ConsentEvent(
+                    call_id="team-sync",
+                    role="guest",
+                    identity=identity,
+                    accepted=True,
+                    consent_text_version=CONSENT_TEXT_VERSION,
+                )
+            )
+        await db.commit()
+
+
+async def _join(client, name: str, recording: bool = True) -> str:
+    body = {"display_name": name, "consent": YES}
+    resp = await client.post("/v1/calls/team-sync/join", json=body)
     assert resp.status_code == 200, resp.text
-    assert resp.json()["recording_enabled"] is True
+    assert resp.json()["recording_enabled"] is recording
     return resp.json()["livekit"]["token"]
 
 
@@ -201,6 +225,7 @@ async def test_recording_toggle_records_each_person_once(client, call_room):
 
     alice = await _join(client, "Alice")
     bob = await _join(client, "Bob")
+    await _agree("guest-alice-1", "guest-bob-2", "guest-carol-4", "guest-dan-5")
     call_room.publish("guest-alice-1", "TR_A_MIC", video=False)
     call_room.publish("guest-alice-1", "TR_A_CAM", video=True)
     call_room.publish("guest-bob-2", "TR_B_MIC", video=False)
@@ -257,7 +282,7 @@ async def test_recording_requires_token_for_this_call(client, call_room):
     assert resp.status_code == 401
 
     other = (
-        await client.post("/v1/calls/other-call/join", json={"display_name": "Eve"})
+        await client.post("/v1/calls/other-call/join", json={"display_name": "Eve", "consent": YES})
     ).json()["livekit"]["token"]
     resp = await client.post(
         "/v1/calls/team-sync/recording/start", headers={"Authorization": f"Bearer {other}"}
@@ -269,7 +294,7 @@ async def test_recording_requires_token_for_this_call(client, call_room):
 @pytest.mark.asyncio
 async def test_recording_disabled_by_setting(client, call_room, monkeypatch):
     monkeypatch.setattr(calls_module.settings, "open_call_recording_enabled", False)
-    token = (await client.post("/v1/calls/team-sync/join", json={})).json()["livekit"]["token"]
+    token = await _join(client, "Al", recording=False)
     resp = await client.post(
         "/v1/calls/team-sync/recording/start", headers={"Authorization": f"Bearer {token}"}
     )
@@ -285,6 +310,7 @@ async def test_recording_reports_people_skipped_by_egress_cap(client, call_room)
 
     call_room.max_concurrent = 2
     token = await _join(client, "Alice")
+    await _agree("guest-p0-0", "guest-p1-1", "guest-p2-2")
     for i in range(3):
         call_room.publish(f"guest-p{i}-{i}", f"TR_{i}", video=False)
     auth = {"Authorization": f"Bearer {token}"}
@@ -331,7 +357,8 @@ async def test_served_under_base_path(app, open_calls):
         assert resp.headers["location"] == "/livekit/?call=team-sync"
         assert (await c.get("/livekit/support-web/app.js")).status_code == 200
 
-        resp = await c.post("/livekit/v1/calls/team-sync/join", json={"display_name": "A"})
+        body = {"display_name": "A", "consent": YES}
+        resp = await c.post("/livekit/v1/calls/team-sync/join", json=body)
         assert resp.status_code == 200
         assert (await c.get("/livekit/healthz")).json() == {"status": "ok"}
 
@@ -412,6 +439,7 @@ async def test_end_call_for_everyone(client, call_room):
     import json
 
     alice = await _join(client, "Alice")
+    await _agree("guest-alice-1")
     call_room.publish("guest-alice-1", "TR_A_MIC", video=False)
     auth = {"Authorization": f"Bearer {alice}"}
     await client.post("/v1/calls/team-sync/recording/start", headers=auth)
@@ -437,7 +465,7 @@ async def test_end_call_requires_this_calls_token(client, call_room):
     resp = await client.post("/v1/calls/team-sync/end")
     assert resp.status_code == 401
     other = (
-        await client.post("/v1/calls/other-call/join", json={"display_name": "Eve"})
+        await client.post("/v1/calls/other-call/join", json={"display_name": "Eve", "consent": YES})
     ).json()["livekit"]["token"]
     resp = await client.post(
         "/v1/calls/team-sync/end", headers={"Authorization": f"Bearer {other}"}

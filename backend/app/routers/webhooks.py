@@ -430,7 +430,8 @@ async def _handle_room_finished(request: Request, event) -> None:
             return
 
         session.ended_at = datetime.now(UTC)
-        session.state = SessionState.COMPLETED
+        if session.state != SessionState.CONSENT_DECLINED:
+            session.state = SessionState.COMPLETED
         await db.commit()
 
         try:

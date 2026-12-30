@@ -31,7 +31,7 @@ from .. import metrics
 from ..config import get_settings
 from ..db import AsyncSessionLocal
 from ..models import ParticipantRole, Recording, RecordingKind, RecordingState, Session
-from . import failures
+from . import consent, failures
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -72,8 +72,9 @@ async def start_participant_egress(
     advisory lock serializes concurrent calls for the same person, so two
     webhooks that arrive together cannot both start an egress.
 
-    Skips: the agent, unknown identities, and sessions with
-    ``recording_enabled=False``.
+    Skips: the agent, unknown identities, sessions with
+    ``recording_enabled=False``, and a person without a stored "yes" to the
+    consent text.
     """
     if role not in HUMAN_ROLES or not session.recording_enabled:
         return None
@@ -96,6 +97,11 @@ async def start_participant_egress(
         existing: Recording | None = existing_result.scalar_one_or_none()
         if existing is not None:
             return existing
+
+        version = await consent.session_version(db, session.id, role.value)
+        if version is None:
+            logger.warning("no consent stored for %s/%s: not recorded", role.value, session.id)
+            return None
 
         info = await lkapi.egress.start_participant_egress(
             api.ParticipantEgressRequest(
@@ -123,6 +129,7 @@ async def start_participant_egress(
             kind=RecordingKind.PARTICIPANT,
             role=role,
             track_sid=None,
+            consent_text_version=version,
         )
     # A later start succeeded, so an earlier refusal is not a failure.
     await failures.clear(session.id, failures.refused_key(RecordingKind.PARTICIPANT, role))
@@ -133,7 +140,11 @@ async def start_room_composite_egress(
     lkapi: api.LiveKitAPI,
     session: Session,
 ) -> Recording | None:
-    """Start the room composite egress once both humans have published."""
+    """Start the room composite egress once both humans have published.
+
+    The file holds everyone, so everyone who belongs to the session must have
+    a stored "yes" to the consent text.
+    """
     async with AsyncSessionLocal() as db:
         existing_result = await db.execute(
             select(Recording).where(
@@ -144,6 +155,17 @@ async def start_room_composite_egress(
         existing: Recording | None = existing_result.scalar_one_or_none()
         if existing is not None:
             return existing
+
+        roles = [ParticipantRole.CALLER]
+        if session.support_identity:
+            roles.append(ParticipantRole.SUPPORT)
+        versions = [await consent.session_version(db, session.id, r.value) for r in roles]
+        accepted = [v for v in versions if v is not None]
+        if len(accepted) < len(roles):
+            logger.warning("no consent from everyone in %s: no composite", session.id)
+            return None
+        # The weakest answer counts for the shared file.
+        version = min(accepted, key=lambda v: v in consent.TRAINING_CONSENT_VERSIONS)
 
         info = await lkapi.egress.start_room_composite_egress(
             api.RoomCompositeEgressRequest(
@@ -170,6 +192,7 @@ async def start_room_composite_egress(
             kind=RecordingKind.ROOM_COMPOSITE,
             role=None,
             track_sid=None,
+            consent_text_version=version,
         )
     await failures.clear(session.id, failures.refused_key(RecordingKind.ROOM_COMPOSITE, None))
     return recording
@@ -183,6 +206,7 @@ async def _upsert_recording(
     kind: RecordingKind,
     role: ParticipantRole | None,
     track_sid: str | None,
+    consent_text_version: str | None,
 ) -> Recording:
     """Insert the ``recordings`` row for a just-started egress, or fill in the
     row that an early egress webhook already created.
@@ -200,10 +224,16 @@ async def _upsert_recording(
         role=role,
         track_sid=track_sid,
         state=RecordingState.STARTING,
+        consent_text_version=consent_text_version,
     )
     stmt = stmt.on_conflict_do_update(
         index_elements=[Recording.egress_id],
-        set_={"kind": kind, "role": role, "track_sid": track_sid},
+        set_={
+            "kind": kind,
+            "role": role,
+            "track_sid": track_sid,
+            "consent_text_version": consent_text_version,
+        },
     )
     await db.execute(stmt)
     await db.commit()

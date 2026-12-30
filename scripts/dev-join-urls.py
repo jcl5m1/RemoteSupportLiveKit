@@ -85,7 +85,7 @@ def main() -> int:
     caller_token = created["caller_session_token"]
     consent = _post(
         f"/v1/sessions/{session_id}/consent",
-        {"accepted": True, "consent_text_version": env.get("CONSENT_TEXT_VERSION", "v1.0")},
+        {"accepted": True, "consent_text_version": created["consent_text_version"]},
         {"Authorization": f"Bearer {caller_token}"},
     )
     # The LiveKit token for the browser lives in the consent response;

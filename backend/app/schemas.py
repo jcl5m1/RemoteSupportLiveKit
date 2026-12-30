@@ -65,6 +65,9 @@ class JoinRequest(BaseModel):
     join_code: str | None = None
     session_id: uuid.UUID | None = None
     display_name: str | None = None
+    # The operator's answer to the recording question. Without it the join is
+    # refused with ``consent_required``, whose details hold the text to show.
+    consent: ConsentRequest | None = None
 
 
 class JoinResponse(BaseModel):
@@ -78,6 +81,8 @@ class JoinResponse(BaseModel):
 
 class OpenCallJoinRequest(BaseModel):
     display_name: str | None = Field(default=None, max_length=64)
+    # Without it the join is refused with ``consent_required``.
+    consent: ConsentRequest | None = None
 
 
 class OpenCallInfo(BaseModel):
@@ -92,6 +97,10 @@ class OpenCallInfo(BaseModel):
     # web views, which load with the public base URL as their origin.
     maps_api_key: str | None = None
     maps_map_id: str | None = None
+    # Ask this before the join.
+    consent_required: bool = True
+    consent_text_version: str
+    consent_text: str
 
 
 class CallRecordingFile(BaseModel):
@@ -179,6 +188,8 @@ class RecordingInfo(BaseModel):
     kind: RecordingKind
     role: ParticipantRole | None = None
     state: RecordingState
+    # Consent text the recorded people accepted; training use needs v2.0 or later.
+    consent_text_version: str | None = None
     mime_type: str | None = None
     duration_ms: int | None = None
     size_bytes: int | None = None

@@ -75,8 +75,8 @@ class Settings(BaseSettings):
     agent_voice_grace_seconds: int = 900
 
     # --- Consent & retention -------------------------------------------
-    consent_text_version: str = "v1.0"
-    allow_unrecorded_fallback: bool = False
+    # The consent text and its version are in services/consent.py, on purpose
+    # not in the environment.
     allow_caller_download: bool = False
     retention_days: int = 30
 
@@ -113,7 +113,7 @@ class Settings(BaseSettings):
 
     # --- Open calls ----------------------------------------------------
     # When true, anyone with a /call/<call_id> link can join a plain
-    # multi-party A/V room (no sign-in, no consent, no recording, no agent).
+    # multi-party A/V room (no sign-in, no agent).
     # Open-call rooms use a separate ``call_`` prefix so a guest token can never
     # reach a support session room (``rs_``).
     open_calls_enabled: bool = False

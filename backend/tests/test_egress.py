@@ -10,6 +10,7 @@ from livekit import api
 from sqlalchemy import select
 
 from app.models import (
+    ConsentEvent,
     ParticipantRole,
     Recording,
     RecordingKind,
@@ -18,6 +19,7 @@ from app.models import (
     SessionState,
 )
 from app.services import egress
+from app.services.consent import CONSENT_TEXT_VERSION
 from app.services.livekit_tokens import room_name_for
 
 # Real EgressInfo timestamps are Unix nanoseconds (seen from list_egress).
@@ -62,6 +64,14 @@ async def _session_with_recording(app, egress_id: str) -> uuid.UUID:
             Session(id=session_id, room_name=room_name_for(session_id), state=SessionState.ACTIVE)
         )
         await db.flush()
+        db.add(
+            ConsentEvent(
+                session_id=session_id,
+                role="caller",
+                accepted=True,
+                consent_text_version=CONSENT_TEXT_VERSION,
+            )
+        )
         db.add(
             Recording(
                 session_id=session_id,
@@ -217,7 +227,7 @@ def _started_track_info(
     )
 
 
-async def _recording_session(**fields) -> uuid.UUID:
+async def _recording_session(consent=("caller", "support"), **fields) -> uuid.UUID:
     import app.services.egress as egress_module
 
     session_id = uuid.uuid4()
@@ -231,6 +241,16 @@ async def _recording_session(**fields) -> uuid.UUID:
                 **fields,
             )
         )
+        await db.flush()
+        for role in consent:
+            db.add(
+                ConsentEvent(
+                    session_id=session_id,
+                    role=role,
+                    accepted=True,
+                    consent_text_version=CONSENT_TEXT_VERSION,
+                )
+            )
         await db.commit()
     return session_id
 

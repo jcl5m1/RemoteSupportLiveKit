@@ -108,6 +108,32 @@
       font-weight: 500;
       cursor: pointer;
     }
+    #consentDialog {
+      width: min(440px, calc(100vw - 2rem));
+      max-height: calc(100vh - 2rem);
+      overflow-y: auto;
+      padding: 1.5rem;
+      border: none;
+      border-radius: 16px;
+      background: #292a2d;
+      color: #e8eaed;
+      box-shadow: 0 4px 24px rgba(0, 0, 0, 0.6);
+    }
+    #consentDialog::backdrop { background: rgba(0, 0, 0, 0.75); }
+    #consentDialog h1 { font-size: 1.3rem; font-weight: 500; margin: 0 0 0.75rem; }
+    #consentText { font-size: 1.05rem; line-height: 1.5; margin: 0 0 1.25rem; outline: none; }
+    .consent-buttons { display: flex; flex-direction: column; gap: 0.75rem; }
+    .consent-buttons button {
+      min-height: 48px;
+      border-radius: 24px;
+      padding: 0.6rem 1.25rem;
+      font: inherit;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    #consentYes { background: #8ab4f8; color: #202124; border: none; }
+    #consentNo { background: transparent; color: #e8eaed; border: 1px solid #9aa0a6; }
+    .consent-buttons button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
     #recordings { z-index: 110; }
     #settings { z-index: 105; background: rgba(0, 0, 0, 0.6); }
     #settings .card { width: min(420px, calc(100vw - 2rem)); text-align: left; }
@@ -775,7 +801,7 @@
 </head>
 <body>
   <div id="statusChip"><span id="status">Initializing…</span><span id="identity"></span><span id="recBadge" hidden>REC</span></div>
-  <div id="error"></div>
+  <div id="error" role="alert"></div>
 
   <div id="callUI" hidden>
     <div id="stageRow">
@@ -858,6 +884,19 @@
     </div>
   </div>
 
+  <!-- Recording consent (#2619). A native modal <dialog>: the browser traps the
+       focus and hides the rest of the page from screen readers. The text comes
+       from the server (services/consent.py). -->
+  <dialog id="consentDialog" role="alertdialog" aria-modal="true"
+    aria-labelledby="consentTitle" aria-describedby="consentText">
+    <h1 id="consentTitle">Consent to recording</h1>
+    <p id="consentText" tabindex="-1"></p>
+    <div class="consent-buttons">
+      <button id="consentYes" type="button">Agree and join</button>
+      <button id="consentNo" type="button">Do not agree</button>
+    </div>
+  </dialog>
+
   <div id="showOverlay" hidden>
     <header>
       <span id="showTitle"></span>
@@ -936,6 +975,6 @@
   <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.x/dist/livekit-client.umd.min.js"></script>
   <!-- Bump the v= query when app.js changes: the CDN edge caches .js for 4h,
        and the new cache key forces a fresh fetch from the backend. -->
-  <script src="app.js?v=20261028c"></script>
+  <script src="app.js?v=20261230a"></script>
 </body>
 </html>

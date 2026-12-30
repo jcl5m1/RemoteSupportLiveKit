@@ -125,6 +125,7 @@ async def list_recordings(
                     kind=rec.kind,
                     role=rec.role,
                     state=rec.state,
+                    consent_text_version=rec.consent_text_version,
                     mime_type=rec.mime_type,
                     duration_ms=rec.duration_ms,
                     size_bytes=rec.size_bytes,

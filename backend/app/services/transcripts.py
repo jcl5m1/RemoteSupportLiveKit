@@ -22,12 +22,13 @@ from .. import schemas
 from ..config import get_settings
 from ..models import (
     AgentEvent,
+    ConsentEvent,
     Recording,
     Session,
     SessionParticipant,
     TranscriptUtterance,
 )
-from . import storage
+from . import consent, storage
 
 settings = get_settings()
 
@@ -114,11 +115,18 @@ async def export_transcript(
     )
     participants = participants_result.scalars().all()
 
+    consents_result = await db.execute(
+        select(ConsentEvent)
+        .where(ConsentEvent.session_id == session.id)
+        .order_by(ConsentEvent.id)
+    )
+    consents = consents_result.scalars().all()
+
     jsonl_text = _build_jsonl(utterances)
     vtt_text = _build_vtt(utterances)
     txt_text = _build_txt(utterances)
     session_json = _build_session_json(
-        session, recordings, agent_events, utterances, participants
+        session, recordings, agent_events, utterances, participants, consents
     )
 
     base_prefix = f"sessions/{session.id}/"
@@ -197,8 +205,16 @@ def _build_txt(utterances) -> str:
 
 
 def _build_session_json(
-    session, recordings, agent_events, utterances, participants
+    session, recordings, agent_events, utterances, participants, consents
 ) -> dict:
+    # The last answer of each person. Training use needs a "yes" to a text that
+    # names training from everyone who was in the call (#2619).
+    last = {c.role: c for c in consents}
+    people = {p.role.value for p in participants if p.role.value != "agent"} | {consent.CALLER}
+    training = consent.training_allowed(
+        last[role].consent_text_version if role in last and last[role].accepted else None
+        for role in people
+    )
     mode_timeline = [
         {
             "occurred_at": e.occurred_at.isoformat() if e.occurred_at else None,
@@ -227,6 +243,7 @@ def _build_session_json(
             "duration_ms": r.duration_ms,
             "size_bytes": r.size_bytes,
             "mime_type": r.mime_type,
+            "consent_text_version": r.consent_text_version,
         }
         for r in recordings
     ]
@@ -256,6 +273,16 @@ def _build_session_json(
                 "left_at": p.left_at.isoformat() if p.left_at else None,
             }
             for p in participants
+        ],
+        "training_allowed": training,
+        "consents": [
+            {
+                "role": c.role,
+                "accepted": c.accepted,
+                "consent_text_version": c.consent_text_version,
+                "occurred_at": c.occurred_at.isoformat() if c.occurred_at else None,
+            }
+            for c in consents
         ],
         "mode_timeline": mode_timeline,
         "ai_timeline": ai_timeline,

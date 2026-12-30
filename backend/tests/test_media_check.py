@@ -176,8 +176,11 @@ def open_calls(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_media_check_endpoint(client, open_calls, monkeypatch):
+    from app.services.consent import CONSENT_TEXT_VERSION
+
+    yes = {"accepted": True, "consent_text_version": CONSENT_TEXT_VERSION}
     token = (
-        await client.post("/v1/calls/team-sync/join", json={"display_name": "A"})
+        await client.post("/v1/calls/team-sync/join", json={"display_name": "A", "consent": yes})
     ).json()["livekit"]["token"]
     auth = {"Authorization": f"Bearer {token}"}
 
