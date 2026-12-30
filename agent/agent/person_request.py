@@ -182,6 +182,21 @@ def answer(state: str, people: int) -> str:
     raise ValueError(f"unknown state of a support request: {state}")
 
 
+_OWN = re.compile(
+    "|".join(
+        re.escape(answer(state, 2)).replace("2", "[0-9]+")
+        for state in ("alerted", "waiting", "sending", "nobody_on_duty", "not_reached",
+                      "unknown", "limit", "joined")
+    ).replace(r"[0-9]+\ support\ persons", r"(?:one\ support\ person|[0-9]+\ support\ persons)")
+    + "|" + "|".join(map(re.escape, (QUESTION, NO_ALERT, NO_ANSWER)))
+)
+
+
+def is_own_text(text: str) -> bool:
+    """A fixed text of this file. It is not something that the LLM said."""
+    return _OWN.fullmatch(text.strip()) is not None
+
+
 _SAY_YES = frozenset({"yes", "yeah", "yep", "sure", "ok", "okay", "please", "correct"})
 _SAY_NO = frozenset({"no", "nope", "not", "don't", "never"})
 

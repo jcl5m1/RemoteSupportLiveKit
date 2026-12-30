@@ -148,10 +148,23 @@ gh release view --json tagName,body
 Then a supporter opens the page, switches "On duty" on, and uses "Send a test alert to
 me" with the page closed.
 
-**Rollback:** the agent first, then the backend, with the commands of the
-[runbook](runbooks/agent-worker-down.md). The agent of the version before works with
-both backends, if it is from #2716 or later. With the check of step 0, the database stays
-as it is, and the duty and the browsers of the supporters stay too. Without it, do the
-downgrade in the runbook with `OLD=20261230_0010_join_guard`. An app that has the button
-then shows "It is not known if the alert went out". To take the app back, run
-`gh workflow run android-build.yml -f commit=<old commit> -f release=true`.
+**Rollback.** Production uses Gemma ([14](14-gemma.md)). So:
+
+| Goal | How |
+|---|---|
+| Undo only this change | Revert its commit on main. Deploy the agent, then the backend, with the deploy script |
+| The agent before Gemma | **Only `scripts/gemma/golive.sh rollback`.** The image `agent:rollback` finds no AI. It uses an outside LLM: the project owner must approve it |
+| Only the backend | The commands of the [runbook](runbooks/agent-worker-down.md) |
+
+- **An older backend and the database.** The images `backend:rollback` and
+  `backend:before-gemma` (saved by `golive.sh on`) start with the newer database only if
+  they have the check of step 0. `backend:before-gemma` is from commit `1aadc56` and does
+  **not** have it. Before you start such an image, do the downgrade in the runbook with
+  `OLD=20261230_0010_join_guard`. Else the backend stops at each start. The downgrade
+  removes the duty and the browsers of the supporters.
+- `golive.sh rollback` stops when the backend is newer than the saved agent. With
+  `--keep-backend`, the backend of this release stays, and no downgrade is necessary. The
+  saved agent works with it, because it already sends the heartbeat of #2716.
+- With a new agent and an old backend, the caller hears "I do not know if the alert went
+  out". The app shows the same. To take the app back, run
+  `gh workflow run android-build.yml -f commit=<old commit> -f release=true`.

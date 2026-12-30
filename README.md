@@ -127,7 +127,7 @@ Full walkthrough, permission expectations, and troubleshooting are in
 ## Stack
 
 Flutter · LiveKit Cloud · Python 3.12 / FastAPI · PostgreSQL · Google Cloud
-Storage · Deepgram STT · Kimi K2.6 LLM · Cartesia TTS (via LiveKit Cloud Inference,
+Storage · Deepgram STT · self-hosted Gemma 4 LLM · Cartesia TTS (via LiveKit Cloud Inference,
 currently falling back to a local sine-wave TTS shim due to an upstream TTS failure)
 
 ## The one thing to get right

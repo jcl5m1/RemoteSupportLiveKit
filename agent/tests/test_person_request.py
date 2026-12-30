@@ -14,7 +14,7 @@ import pytest
 from livekit import agents
 from livekit.agents import Agent, AgentSession
 
-from agent import person_request
+from agent import gemma, person_request
 from agent.join_notice import EndRequest, JoinNotice, end_request
 from agent.main import SupportAgent, _wire_transcript_sources
 from agent.person_request import (
@@ -26,6 +26,7 @@ from agent.person_request import (
     Wish,
     answer,
     find_wish,
+    is_own_text,
 )
 from agent.prompts import compose_instructions
 from agent.state import AgentMode, SessionState
@@ -235,10 +236,31 @@ def test_only_a_request(text):
 @pytest.mark.parametrize("state", STATES)
 def test_the_agents_own_voice_is_no_request(state):
     """The microphone can hear the speaker of the phone."""
-    for text in (answer(state, 1), answer(state, 2), NO_ANSWER, UNKNOWN, QUESTION, NO_ALERT):
+    for text in (answer(state, 1), answer(state, 12), NO_ANSWER, UNKNOWN, QUESTION, NO_ALERT):
+        assert is_own_text(text)
         assert find_wish(text)[0] is Wish.NO
         assert end_request(text) is EndRequest.NO
         assert len(text.split()) <= 18  # about 7 s
+
+
+def test_the_texts_of_gemma_are_no_request():
+    for text in (gemma.UNAVAILABLE, gemma.STILL_UNAVAILABLE, gemma.NOT_ACCEPTED, gemma.BACK):
+        assert find_wish(text)[0] is Wish.NO and not is_own_text(text)
+
+
+def test_gemma_can_still_offer_a_person_who_looks():
+    """Its filter leaves out a sentence about a support person if it said one before.
+    The text about an alert is no such sentence."""
+    offer = "I cannot see the label. A support person can read it for you."
+    for before, kept in (
+        (answer("alerted", 1), True), (NO_ANSWER, True), (QUESTION, True),
+        ("A support person can look at it.", False),
+    ):
+        ctx = agents.llm.ChatContext.empty()
+        ctx.add_message(role="assistant", content=before)
+        ctx.add_message(role="user", content="What does this label say?")
+        words = gemma.reply_filter(ctx)
+        assert ("support person" in words.feed(offer) + words.flush()) is kept, before
 
 
 def test_answers_are_true():
@@ -252,7 +274,9 @@ def test_answers_are_true():
 def test_the_prompt_makes_no_false_promise():
     prompt = compose_instructions(AgentMode.SOLO)
     assert "human is being" not in prompt
-    assert "You cannot call" in prompt  # also in the prompt for Gemma (#2634)
+    assert "You cannot call, connect or transfer" in prompt
+    assert "connect you myself" not in " ".join(prompt.split())
+    assert "say: ask for a person" in " ".join(prompt.split())
 
 
 class _Call:

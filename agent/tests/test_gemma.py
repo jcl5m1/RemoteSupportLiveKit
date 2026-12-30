@@ -1,0 +1,420 @@
+"""Gemma guard (#2634): spoken message, recovery, and no outside LLM."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import re
+from types import SimpleNamespace
+from typing import Self
+
+import pytest
+from livekit.agents import Agent, AgentSession, inference, llm
+
+from agent import gemma, models
+from agent.config import AgentSettings
+from agent.vision_input import NO_CAMERA_NOTE, NO_FRAME, VISION_NOTE, CallerCamera
+
+
+def _settings(**kw) -> AgentSettings:
+    base = {
+        "livekit_url": "ws://x",
+        "livekit_api_key": "k",
+        "livekit_api_secret": "s",
+        "service_api_key": "s",
+        "llm_first_token_seconds": 0.4,
+        "llm_probe_seconds": 0.1,
+        "local_llm_api_key": "right-key",
+    }
+    return AgentSettings(_env_file=None, **{**base, **kw})
+
+
+class FakeGemma:
+    """OpenAI-compatible server on a Unix socket. ``mode`` sets its behaviour."""
+
+    def __init__(self, path: str) -> None:
+        self.path, self.mode, self.requests = path, "ok", []
+        self._server = None
+
+    async def start(self) -> None:
+        self._server = await asyncio.start_unix_server(self._serve, self.path)
+
+    async def stop(self) -> None:
+        self._server.close()
+
+    async def _serve(self, reader, writer) -> None:
+        with contextlib.suppress(Exception):
+            head = (await reader.readuntil(b"\r\n\r\n")).decode()
+            size = next(
+                int(line.split(":")[1])
+                for line in head.splitlines()
+                if line.lower().startswith("content-length")
+            )
+            body = json.loads(await reader.readexactly(size))
+            self.requests.append(body)
+            if "Bearer right-key" not in head:
+                await self._reply(writer, "401 Unauthorized", b"{}")
+            elif self.mode == "too_long" and body.get("stream"):
+                await self._reply(writer, "400 Bad Request", b'{"error": {"message": "context"}}')
+            elif self.mode == "error":
+                await self._reply(writer, "500 Server Error", b"{}")
+            elif self.mode == "hang":
+                await asyncio.sleep(30)
+            elif not body.get("stream"):
+                await self._reply(writer, "200 OK", json.dumps(self._chunk("OK", "message")).encode())
+            else:
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n"
+                )
+                words = [] if self.mode == "empty" else ["Press the ", "red button."]
+                if self.mode == "drip":
+                    words = ["word "] * 40
+                for i, word in enumerate(words):
+                    if self.mode == "cut" and i == 1:
+                        writer.transport.abort()
+                        return
+                    self._event(writer, json.dumps(self._chunk(word, "delta")))
+                    await writer.drain()
+                    await asyncio.sleep(0.1 if self.mode == "drip" else 0.01)
+                self._event(writer, "[DONE]")
+                writer.write(b"0\r\n\r\n")
+                await writer.drain()
+        writer.close()
+
+    @staticmethod
+    def _event(writer, data: str) -> None:
+        event = f"data: {data}\n\n".encode()
+        writer.write(f"{len(event):x}\r\n".encode() + event + b"\r\n")
+
+    @staticmethod
+    def _chunk(text: str, key: str) -> dict:
+        return {
+            "id": "1", "object": "chat.completion", "created": 1, "model": "gemma",
+            "choices": [
+                {"index": 0, "finish_reason": None, key: {"role": "assistant", "content": text}}
+            ],
+        }
+
+    @staticmethod
+    async def _reply(writer, status: str, body: bytes) -> None:
+        writer.write(
+            f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body
+        )
+        await writer.drain()
+
+
+@pytest.fixture
+async def server(tmp_path):
+    fake = FakeGemma(str(tmp_path / "llm.sock"))
+    await fake.start()
+    yield fake
+    await fake.stop()
+
+
+class Call:
+    """A text-only agent session with the guarded LLM."""
+
+    def __init__(self, settings: AgentSettings) -> None:
+        self.down: list[str] = []
+        self.up = asyncio.Event()
+        self.texts: list[str] = []
+        self.closed: list[object] = []
+        self.refused: list[str] = []
+        self.llm = models.make_agent_llm(
+            settings,
+            on_down=self.down.append,
+            on_up=self.up.set,
+            on_refused=self.refused.append,
+        )
+        self.session = AgentSession(llm=self.llm)
+        self.session.on("close", self.closed.append)
+        self.session.on(
+            "conversation_item_added",
+            lambda ev: getattr(ev.item, "role", "") == "assistant"
+            and self.texts.append(ev.item.text_content),
+        )
+
+    async def __aenter__(self) -> Self:
+        await self.session.start(agent=Agent(instructions="x"))
+        return self
+
+    async def __aexit__(self, *_) -> None:
+        await self.session.aclose()
+        await self.llm.aclose()
+
+    async def turn(self, text: str = "help") -> str:
+        await asyncio.wait_for(self.session.generate_reply(user_input=text), timeout=10)
+        return self.texts[-1]
+
+
+def _uds(server: FakeGemma, **kw) -> AgentSettings:
+    return _settings(local_llm_uds=server.path, local_llm_url="http://gemma/v1", **kw)
+
+
+async def test_answer_through_the_socket(server) -> None:
+    async with Call(_uds(server)) as call:
+        assert await call.turn() == "Press the red button."
+        assert call.down == []
+    request = server.requests[-1]  # the first one is the plan (agent/plan.py)
+    assert request["model"] == "gemma"
+    assert request["chat_template_kwargs"] == {"enable_thinking": False}
+    assert request["max_completion_tokens"] == 300
+
+
+@pytest.mark.parametrize("mode", ["error", "hang", "empty"])
+async def test_message_then_recovery(server, mode) -> None:
+    server.mode = mode
+    async with Call(_uds(server)) as call:
+        for _ in range(5):  # AgentSession closes after 3 LLM errors in a row
+            assert await call.turn() == gemma.UNAVAILABLE
+        assert len(call.down) == 1
+        assert not call.closed
+        server.mode = "ok"
+        await asyncio.wait_for(call.up.wait(), timeout=5)
+        assert await call.turn() == "Press the red button."
+        # A second outage gives the full message and a new log entry.
+        server.mode = "error"
+        assert await call.turn() == gemma.UNAVAILABLE
+        assert len(call.down) == 2
+
+
+async def test_host_is_off_from_the_start(tmp_path) -> None:
+    settings = _settings(local_llm_uds=str(tmp_path / "none.sock"), local_llm_url="http://gemma/v1")
+    async with Call(settings) as call:
+        assert await call.turn() == gemma.UNAVAILABLE
+        assert call.down == ["APIConnectionError"]
+
+
+async def test_message_and_return_are_spoken(server) -> None:
+    """The real wiring of main.py: outage and return give audio."""
+    from agent.dummy_tts import ToneTTS
+    from agent.main import _say_ai_is_back
+    from agent.state import AgentMode
+    from tests.test_agent_tts import _Speaker
+
+    server.mode = "error"
+    state = SimpleNamespace(ai_enabled=True, mode=AgentMode.SOLO)
+    guard = models.make_agent_llm(_uds(server), on_up=lambda: _say_ai_is_back(session, state))
+    session = AgentSession(llm=guard, tts=ToneTTS())
+    speaker = session.output.audio = _Speaker()
+    texts: list[str] = []
+    session.on(
+        "conversation_item_added", lambda ev: texts.append(getattr(ev.item, "text_content", ""))
+    )
+    await session.start(agent=Agent(instructions="x"))
+    await asyncio.wait_for(session.generate_reply(user_input="hi"), timeout=20)
+    outage_audio = speaker.total
+    assert outage_audio > 1
+    server.mode = "ok"
+    for _ in range(100):
+        if gemma.BACK in texts:
+            break
+        await asyncio.sleep(0.05)
+    assert gemma.UNAVAILABLE in texts and gemma.BACK in texts
+    assert speaker.total > outage_audio
+
+    # AI switched off by a supporter: the agent stays silent.
+    state.ai_enabled = False
+    before = len(texts)
+    _say_ai_is_back(session, state)
+    await asyncio.sleep(0.2)
+    assert len(texts) == before
+    await session.aclose()
+    await guard.aclose()
+
+
+async def test_later_turns_do_not_wait_and_get_the_short_message(server, monkeypatch) -> None:
+    monkeypatch.setattr(gemma, "_REPEAT_AFTER_S", 0.0)
+    server.mode = "hang"
+    async with Call(_uds(server, llm_probe_seconds=60)) as call:
+        await call.turn()
+        started = asyncio.get_running_loop().time()
+        assert await call.turn() == gemma.STILL_UNAVAILABLE
+        assert asyncio.get_running_loop().time() - started < 0.3
+
+
+async def test_connection_lost_in_the_middle_of_an_answer(server) -> None:
+    server.mode = "cut"
+    async with Call(_uds(server)) as call:
+        text = await call.turn()
+        assert text.startswith("Press the") and text.endswith(gemma.CUT_OFF.strip())
+        assert len(call.down) == 1 and not call.closed
+
+
+async def test_a_refused_request_is_no_outage(server) -> None:
+    """HTTP 400: no "not available", no failure entry, and no "is back" (#2634)."""
+    server.mode = "too_long"
+    async with Call(_uds(server)) as call:
+        for _ in range(4):
+            assert await call.turn() == gemma.NOT_ACCEPTED
+        assert call.down == [] and not call.up.is_set() and not call.closed
+        assert call.refused == ["APIStatusError"]  # one entry in the failure log
+        server.mode = "ok"
+        assert await call.turn() == "Press the red button."
+        server.mode = "too_long"
+        await call.turn()
+        assert len(call.refused) == 2
+
+
+async def test_a_slow_answer_has_a_total_limit(server, monkeypatch) -> None:
+    monkeypatch.setattr(gemma, "_TOTAL_S", 0.3)
+    server.mode = "drip"
+    async with Call(_uds(server, llm_plan=False)) as call:
+        started = asyncio.get_running_loop().time()
+        assert (await call.turn()).endswith(gemma.CUT_OFF.strip())
+        assert asyncio.get_running_loop().time() - started < 2
+
+
+async def test_wrong_key_is_an_outage(server) -> None:
+    async with Call(_uds(server, local_llm_api_key="wrong")) as call:
+        assert await call.turn() == gemma.UNAVAILABLE
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"llm_model": "moonshotai/kimi-k2.6"},
+        {"llm_model": "openai/gpt-5"},
+        {"local_llm_url": "https://api.openai.com/v1"},
+        {"local_llm_url": "http://8.8.8.8/v1"},
+    ],
+)
+async def test_no_outside_llm(bad, monkeypatch, caplog) -> None:
+    def refuse(*_, **__):
+        raise AssertionError("an outside LLM was made")
+
+    monkeypatch.setattr(inference, "LLM", refuse)
+    with pytest.raises(ValueError, match="2634"):
+        models.make_llm(_settings(**bad).llm_model, _settings(**bad))
+    with caplog.at_level(logging.ERROR, logger="support-agent"):
+        async with Call(_settings(**bad)) as call:
+            assert await call.turn() == gemma.UNAVAILABLE
+            assert call.down == ["not_configured"]
+
+
+def test_default_is_gemma(monkeypatch) -> None:
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    assert _settings().llm_model == "local:gemma"
+
+
+def test_only_the_newest_picture_goes_to_the_model() -> None:
+    def picture() -> llm.ImageContent:
+        return llm.ImageContent(image="data:image/jpeg;base64,AA==")
+
+    def pictures(ctx) -> list[int]:
+        return [sum(isinstance(c, llm.ImageContent) for c in i.content) for i in ctx.items]
+
+    ctx = llm.ChatContext.empty()
+    ctx.add_message(role="user", content=["one", picture()])
+    ctx.add_message(role="assistant", content="It shows 180.")
+    ctx.add_message(role="user", content=["two", picture()])
+    assert pictures(gemma.newest_picture_only(ctx)) == [0, 0, 1]
+    assert pictures(ctx) == [1, 0, 1]  # the session keeps its own context
+    # A turn without a picture: the older pictures are out of date.
+    ctx.add_message(role="user", content=["three", NO_FRAME])
+    assert pictures(gemma.newest_picture_only(ctx)) == [0, 0, 0, 0]
+
+
+async def test_camera_notes_of_the_agent() -> None:
+    from agent.main import SupportAgent
+    from agent.state import AgentMode
+
+    class Sink:
+        def emit(self, **_) -> None: ...
+
+    state = SimpleNamespace(
+        mode=AgentMode.SOLO, ai_enabled=True, caller_identity="c", support_unverified=False
+    )
+    assert NO_CAMERA_NOTE in SupportAgent(state, sink=Sink()).instructions
+    agent = SupportAgent(state, sink=Sink(), camera=CallerCamera("c"))
+    assert VISION_NOTE in agent.instructions and NO_CAMERA_NOTE not in agent.instructions
+
+
+def _filter(text: str, **kw) -> str:
+    words = gemma.ReplyFilter(**kw)
+    out = "".join(words.feed(piece) for piece in re.split(r"(?<= )", text))
+    return " ".join((out + words.flush()).split())
+
+
+SUPPORT = "A support person can help when they join this call."
+
+
+@pytest.mark.parametrize(
+    ("reply", "spoken"),
+    [
+        (
+            "Do not touch it. The picture is blurred. Please hold the phone closer.",
+            "Do not touch it. The picture is blurred.",
+        ),
+        (
+            "Stay where you are. Do not cross. Please move the camera to the left. I see a red car.",
+            "Stay where you are. Do not cross. I see a red car.",
+        ),
+        # No danger: nothing changes.
+        ("I cannot read it. Please hold the phone closer.",) * 2,
+        ("Do not take it yet. Please hold the phone closer.",) * 2,
+        ("Do not touch it. I see three wires.",) * 2,
+        ("Hello",) * 2,
+    ],
+)
+def test_no_camera_movement_to_a_danger(reply, spoken) -> None:
+    assert _filter(reply) == spoken
+
+
+def test_support_sentence_only_when_it_is_news() -> None:
+    wire = "Do not touch it. There is a loose wire."
+    assert _filter(f"{wire} {SUPPORT}") == wire
+    eyes = f"I cannot see your camera. {SUPPORT}"
+    assert _filter(eyes) == eyes
+    assert _filter(eyes, support_ok=False) == "I cannot see your camera."
+    answer = "I cannot connect you myself. A support person can join with the code of this call."
+    assert _filter(answer, support_ok=False, asked_person=True) == answer
+
+
+def test_no_needless_food_warning_after_the_answer() -> None:
+    reply = "The sugar is in the red box in the middle. Do not eat it yet."
+    assert _filter(reply, wants_it=False) == "The sugar is in the red box in the middle."
+    assert _filter(reply) == reply
+    first = "Do not eat it yet. The date is 12/2025."  # a warning comes first: keep it
+    assert _filter(first, wants_it=False) == first
+
+
+@pytest.mark.parametrize(
+    ("question", "wants"),
+    [("Which box is the sugar?", False), ("Can I still eat this?", True), ("Is it one pill?", True)],
+)
+def test_does_the_caller_want_to_eat_or_take_it(question, wants) -> None:
+    c = llm.ChatContext.empty()
+    c.add_message(role="user", content=question)
+    assert gemma.reply_filter(c)._wants_it is wants
+
+
+def test_what_the_filter_knows_of_the_call() -> None:
+    def made(*turns) -> tuple[bool, bool]:
+        c = llm.ChatContext.empty()
+        for role, content in turns:
+            c.add_message(role=role, content=content)
+        words = gemma.reply_filter(c)
+        return words._support_ok, words._asked_person
+
+    picture = llm.ImageContent(image="data:image/jpeg;base64,AA==")
+    wire = ("user", ["There is a loose wire."])
+    assert made(wire) == (True, False)
+    assert made(("user", ["What is this?", picture])) == (False, False)
+    assert made(wire, ("assistant", [SUPPORT]), wire) == (False, False)
+    ask = ("user", ["Can you connect me to a person?"])
+    assert made(wire, ("assistant", [SUPPORT]), ask) == (False, True)
+
+
+def test_the_first_sentence_has_no_delay() -> None:
+    words = gemma.ReplyFilter()
+    assert [words.feed(w).strip() for w in ("I ", "see ", "it. ")] == ["I", "see", "it."]
+
+
+def test_the_phone_is_free_for_the_emergency_call() -> None:
+    reply = "Call the emergency number now. Sit down. Stay on the line with me."
+    assert _filter(reply) == "Call the emergency number now. Sit down."

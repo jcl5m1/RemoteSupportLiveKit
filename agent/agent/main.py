@@ -32,7 +32,7 @@ from livekit import agents, api, rtc
 from livekit.agents import Agent, AgentSession, llm, room_io
 from ulid import ULID
 
-from . import models, voice_tap
+from . import gemma, models, voice_tap
 from .config import get_agent_settings
 from .control import ControlPlane
 from .failures import AnswerWatch, FailureReporter, wire_failure_sources
@@ -44,7 +44,7 @@ from .replay import RESUMED
 from .state import AgentMode, SessionState
 from .support_transcriber import SupportTranscriber
 from .transcript_sink import TranscriptSink
-from .vision_input import VISION_NOTE, CallerCamera
+from .vision_input import NO_CAMERA_NOTE, VISION_NOTE, CallerCamera
 from .voice_upload import VoiceUploader
 
 logger = logging.getLogger("support-agent")
@@ -52,7 +52,9 @@ logger = logging.getLogger("support-agent")
 # The default prod load threshold (0.7) measures whole-system CPU and sheds
 # jobs on shared hosts; keep accepting jobs unless the box is truly saturated.
 server = agents.AgentServer(
-    load_threshold=float(os.environ.get("AGENT_LOAD_THRESHOLD", "0.95"))
+    load_threshold=float(os.environ.get("AGENT_LOAD_THRESHOLD", "0.95")),
+    # Local health page of the worker. 0: a free port, for a second worker on a host.
+    port=int(os.environ.get("AGENT_STATUS_PORT", "8081")),
 )
 
 
@@ -83,7 +85,7 @@ class SupportAgent(Agent):
         )
 
     def _with_vision(self, instructions: str) -> str:
-        return instructions + VISION_NOTE if self._camera is not None else instructions
+        return instructions + (VISION_NOTE if self._camera is not None else NO_CAMERA_NOTE)
 
     async def update_instructions(self, instructions: str) -> None:
         # Mode changes (main.py, control.py) recompose the prompt; keep the note.
@@ -249,6 +251,17 @@ async def _run_session(
         on_failed=lambda: reporter.report("agent_error", component="tts", code="speech_failed"),
     )
 
+    # Our own Gemma. While it is down, the caller hears a message (#2634).
+    llm_guard = models.make_agent_llm(
+        settings,
+        on_down=lambda code: reporter.report("agent_error", component="llm", code=f"down:{code}"),
+        on_up=lambda: _say_ai_is_back(session, state),
+        on_refused=lambda code: reporter.report(
+            "agent_error", component="llm", code=f"refused:{code}"
+        ),
+    )
+    ctx.add_shutdown_callback(llm_guard.aclose)
+
     # LiveKit Inference IDs, or ``local:`` self-hosted models (agent/models.py).
     # Local STT is utterance-at-a-time, so the session needs a VAD to cut speech.
     extra: dict = {}
@@ -260,7 +273,7 @@ async def _run_session(
 
     session = AgentSession(
         stt=models.make_stt(settings.stt_model, settings),
-        llm=models.make_llm(settings.llm_model, settings),
+        llm=llm_guard,
         tts=tts,
         turn_handling=agents.TurnHandlingOptions(
             turn_detection=agents.inference.TurnDetector(**turn_kwargs),
@@ -388,6 +401,17 @@ async def _run_session(
         except Exception as exc:
             logger.exception("proactive greeting failed")
             reporter.error("greeting", exc)
+
+
+def _say_ai_is_back(session: AgentSession, state: SessionState) -> None:
+    """The caller heard that the AI is not available; correct that."""
+    if not state.ai_enabled or state.mode is AgentMode.WRAP_UP:
+        return
+    try:
+        assisted = state.mode is AgentMode.ASSISTED
+        session.say(gemma.BACK_ASSISTED if assisted else gemma.BACK)
+    except RuntimeError:  # the session is closed
+        logger.info("AI is back, but the session is closed")
 
 
 def _mode_at_start(room: rtc.Room, state: SessionState) -> AgentMode:

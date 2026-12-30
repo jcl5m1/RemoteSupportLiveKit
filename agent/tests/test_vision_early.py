@@ -231,6 +231,14 @@ async def test_ai_off_stops_a_greeting_too() -> None:
         assert call.llm.requests == []
 
 
+async def test_no_frame_is_said_in_the_early_request_too() -> None:
+    async with _Call() as call:
+        call.camera.latest = None
+        await call.turn("What do you see?", early=True)
+        assert len(call.llm.requests) == 1
+        assert NO_FRAME in call.llm.requests[0].items[-1].content
+
+
 # --- spoken feedback (#2684) ------------------------------------------------
 
 
