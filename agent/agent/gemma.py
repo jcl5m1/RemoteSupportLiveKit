@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 from collections.abc import Awaitable, Callable
 
 import httpx
@@ -34,7 +35,7 @@ logger = logging.getLogger("support-agent.gemma")
 
 UNAVAILABLE = (
     "The AI assistant is not available right now. "
-    "A support person can still help you in this call. "
+    "A support person can still help you when they join this call. "
     "I will tell you when the assistant is back."
 )
 STILL_UNAVAILABLE = "The AI assistant is still not available."
@@ -45,6 +46,59 @@ BACK_ASSISTED = "The AI assistant is back."  # a support person leads the call
 # The SDK can ask for a reply before the turn is final and then ask again
 # (preemptive generation). Both requests must get the full sentence.
 _REPEAT_AFTER_S = 5.0
+
+
+# After one of these warnings, the reply must not send the caller (or their hand
+# with the phone) to the danger. The prompt says so too, but Gemma does not
+# always obey: "Do not touch it. ... Please hold the phone closer."
+_WARNING = re.compile(
+    r"\b(do not|don't) (touch|step|cross|move)\b|\bstay (where you are|away)\b|\bleave now\b", re.IGNORECASE
+)
+_MOVE = re.compile(
+    r"\b(closer|nearer)\b|\b(move|turn|point|hold|bring|tilt)\b[^.!?]*\b(camera|phone)\b", re.IGNORECASE
+)
+_SENTENCE_END = re.compile(r"[.!?][\"'\u201d]?(?=\s)")
+ASK_SUPPORT = "A support person can help when they join this call."
+
+
+class SafeMoves:
+    """Filter for a streamed reply. Text goes through without a delay until a
+    warning is said. After it, whole sentences are checked, and a sentence that
+    asks for a camera movement is replaced (one time) by ``ASK_SUPPORT``."""
+
+    def __init__(self) -> None:
+        self._said = ""
+        self._held = ""
+        self._warned = False
+        self._replaced = False
+
+    def feed(self, text: str) -> str:
+        if not self._warned:
+            self._said += text
+            if not _WARNING.search(self._said):
+                return text
+            self._warned = True
+            return text
+        self._held += text
+        out = ""
+        while match := _SENTENCE_END.search(self._held):
+            out += self._check(self._held[: match.end()])
+            self._held = self._held[match.end():]
+        return out
+
+    def flush(self) -> str:
+        held, self._held = self._held, ""
+        return self._check(held) if held.strip() else ""
+
+    def _check(self, sentence: str) -> str:
+        if not _MOVE.search(sentence):
+            self._said += sentence
+            return sentence
+        logger.info("dropped a camera movement after a warning")
+        if self._replaced or "support person" in self._said:
+            return ""
+        self._replaced = True
+        return " " + ASK_SUPPORT
 
 
 def make_client(
@@ -212,6 +266,7 @@ class _GuardedStream(llm.LLMStream):
             return
 
         sent = False
+        moves = SafeMoves()
         try:
             stream = guard._inner.chat(
                 chat_ctx=newest_picture_only(self._chat_ctx),
@@ -229,8 +284,12 @@ class _GuardedStream(llm.LLMStream):
                         break
                     if chunk.delta and (chunk.delta.content or chunk.delta.tool_calls):
                         sent = True
+                    if chunk.delta and chunk.delta.content:
+                        chunk.delta.content = moves.feed(chunk.delta.content)
                     self._event_ch.send_nowait(chunk)
             if sent:
+                if rest := moves.flush():
+                    self._say(rest)
                 return
             code = "empty_reply"
         except Exception as exc:  # noqa: BLE001

@@ -7,12 +7,11 @@ from io import BytesIO
 
 import numpy as np
 import pytest
+from agent.local_stt import LocalSTT, from_spec
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from livekit import rtc
 from livekit.agents import APIConnectOptions, APIError, stt
-
-from agent.local_stt import LocalSTT, from_spec
 
 
 def test_from_spec() -> None:

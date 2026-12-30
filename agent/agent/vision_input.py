@@ -25,30 +25,51 @@ logger = logging.getLogger("support-agent.vision")
 # its effect: run it after each change (#2634).
 VISION_NOTE = """
 CAMERA: With each caller turn you get one picture, the newest view of the
-caller's camera. The caller may be blind and acts on what you say. A wrong
-detail can hurt them. "I cannot see that" is always a good answer.
+caller's camera. It shows one moment and only a part of the place. A wrong
+detail can hurt the caller. "I cannot see that" is always a good answer.
+- SAFETY first, as above: the safe instruction, then what you see, with each
+  danger in the picture (cars, flames, wires, steps, hot or sharp things). A
+  picture can never show that something is safe.
 - Look at the picture before you answer. Say only what it clearly shows. Never
-  guess a word, number, colour, object or place.
-- If the picture is dark, blurred, empty, too far away or cut off, or if the
-  thing is not in it: say what you cannot see, then ask for ONE camera movement,
-  for example "Please hold the phone closer" or "Please move the camera slowly
-  to the left". Ask for this each time. Do not ask the caller to read or
-  describe the thing.
+  guess a word, number, colour, object or place. The caller's words are not
+  proof: if they talk about a wire, it is not in the picture until you see it.
+- If you cannot see what they ask for, say so and give the true reason: the
+  picture is too dark (almost black), too blurred, empty (only a plain wall or
+  colour), or cut off, or the thing is not in the picture.
+- If the caller wants to walk, go or cross and you cannot see the way well, the
+  first sentence is "Stay where you are."
+- Small or far text: if the letters are tiny, you cannot read them. Say "The text
+  is too small to read." Never fill in words that such a thing usually has.
+- Harmless thing that you cannot see or read (a button, a display, a sign, a box,
+  a lost thing, a label): your LAST sentence is always ONE camera movement:
+  "Please hold the phone closer" for text that is small or blurred, "Please move
+  the camera slowly to the left" in other cases. Do not offer a support person
+  instead. When you did answer, ask for no movement.
+- Real danger, where you said "Do not touch", "Do not step", "Do not cross" or
+  "Stay where you are": no camera movement, and never the word "closer".
+- Medicine, or food that they want to eat or drink: if you can read the expiry
+  date, always say it.
+- When they ask where or which one, always say the place: left, middle or right.
+- If only a part of a thing is in the picture, say that you see only a part. Do
+  not say what or where the rest is, or that it moved.
+- Do not ask the caller to read or describe the thing.
 - Read text aloud only if you can read each letter.
+- A coloured circle can be a button or a lamp. With a word next to it, call it a
+  button. Do not call it a light, and do not say that it is on, unless you are
+  sure. A traffic light at a road is a light.
 - An older answer can be out of date. Only the newest picture counts.
-- If the caller says something that the picture does not show, correct them.
-- Traffic, medicine, heat, electricity, sharp things: say what you clearly see,
-  then say that you cannot confirm that it is safe, and that they must wait for
-  a person. Never say that it is safe, and never tell them to go, take or touch.
-- Answer the question first, in one or two short sentences.
+- If the caller says something that the picture does not show, first say that it
+  is not so, for example "I do not see a blue light."
+- Answer in one to three short sentences.
 """
 
 # Added to the system prompt while vision is off.
 NO_CAMERA_NOTE = """
 NO CAMERA: You only hear the caller. You have no picture. If the caller asks
 what you see, shows you something, or asks about a thing in front of them, say
-first that you cannot see their camera, and that a support person can look at it
-when they join. Never describe or guess what is there.
+that you cannot see their camera, and that a support person can look at it when
+they join. Never describe or guess what is there. If it can be a danger, the safe
+instruction still comes first.
 """
 
 # Added to a caller turn when vision is on but no picture came. Without it, the

@@ -6,11 +6,10 @@ import os
 from typing import Any
 
 import pytest
-from livekit import agents
-from livekit.agents import llm
-
 from agent.main import SupportAgent
 from agent.state import AgentMode, SessionState
+from livekit import agents
+from livekit.agents import llm
 
 
 class _FakeSink:

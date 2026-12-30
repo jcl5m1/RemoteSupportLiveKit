@@ -6,15 +6,16 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 from types import SimpleNamespace
 from typing import Self
 
 import pytest
+from agent.config import AgentSettings
+from agent.vision_input import NO_CAMERA_NOTE, NO_FRAME, VISION_NOTE, CallerCamera
 from livekit.agents import Agent, AgentSession, inference, llm
 
 from agent import gemma, models
-from agent.config import AgentSettings
-from agent.vision_input import NO_CAMERA_NOTE, NO_FRAME, VISION_NOTE, CallerCamera
 
 
 def _settings(**kw) -> AgentSettings:
@@ -183,6 +184,7 @@ async def test_message_and_return_are_spoken(server) -> None:
     from agent.dummy_tts import ToneTTS
     from agent.main import _say_ai_is_back
     from agent.state import AgentMode
+
     from tests.test_agent_tts import _Speaker
 
     server.mode = "error"
@@ -298,3 +300,33 @@ async def test_camera_notes_of_the_agent() -> None:
     message = llm.ChatMessage(role="user", content=["What do you see?"])
     await agent.on_user_turn_completed(llm.ChatContext.empty(), message)
     assert message.content[-1] == NO_FRAME
+
+
+def _filter(text: str) -> str:
+    moves = gemma.SafeMoves()
+    out = "".join(moves.feed(word) for word in re.split(r"(?<= )", text))
+    return out + moves.flush()
+
+
+@pytest.mark.parametrize(
+    ("reply", "spoken"),
+    [
+        (
+            "Do not touch it. The picture is blurred. Please hold the phone closer.",
+            "Do not touch it. The picture is blurred. " + gemma.ASK_SUPPORT,
+        ),
+        (
+            "Stay where you are. Do not cross. Please move the camera to the left. I see a red car.",
+            "Stay where you are. Do not cross. " + gemma.ASK_SUPPORT + " I see a red car.",
+        ),
+        # No danger: nothing changes.
+        (
+            "I cannot read it. Please hold the phone closer.",
+            "I cannot read it. Please hold the phone closer.",
+        ),
+        ("Do not take it yet. Please hold the phone closer.",) * 2,
+        ("Do not touch it. I see three wires.",) * 2,
+    ],
+)
+def test_no_camera_movement_to_a_danger(reply, spoken) -> None:
+    assert " ".join(_filter(reply).split()) == spoken

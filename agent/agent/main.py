@@ -44,7 +44,9 @@ logger = logging.getLogger("support-agent")
 # The default prod load threshold (0.7) measures whole-system CPU and sheds
 # jobs on shared hosts; keep accepting jobs unless the box is truly saturated.
 server = agents.AgentServer(
-    load_threshold=float(os.environ.get("AGENT_LOAD_THRESHOLD", "0.95"))
+    load_threshold=float(os.environ.get("AGENT_LOAD_THRESHOLD", "0.95")),
+    # Local health page of the worker. 0: a free port, for a second worker on a host.
+    port=int(os.environ.get("AGENT_STATUS_PORT", "8081")),
 )
 
 
