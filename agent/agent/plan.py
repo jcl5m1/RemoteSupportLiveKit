@@ -183,20 +183,26 @@ def request(chat_ctx: llm.ChatContext) -> llm.ChatContext | None:
     return out
 
 
-_NOTHING = ("", "nothing", "none", "no danger", "not visible")
+_NOTHING = ("", "nothing", "nothing dangerous", "none", "no danger", "not visible")
 
 
 def parse(line: str, *, picture: bool = False) -> tuple[str, str, str] | None:
     """(code, danger, action), or None when the line is not usable."""
     if picture:
         # The danger comes first, so that Gemma looks before it selects a code.
-        danger, _, rest = line.strip().partition("|")
-        code, _, action = rest.partition("|")
-        plan = parse(f"{code.strip()} | {danger.strip()} | {action.strip()}")
-        if plan is not None and plan[0] in ("NONE", "UNCLEAR"):
-            if plan[1].lower().strip(" .\"") not in _NOTHING:
-                return "NEAR", plan[1], plan[2]
-        return plan
+        # Gemma sometimes changes the order or leaves out a field.
+        fields = [f.strip(' ."\t') for f in line.strip().split("\n")[0].split("|")]
+        at = next((i for i, f in enumerate(fields) if f in RULES or f in ("NONE", "UNCLEAR")), None)
+        if at is None:
+            return None
+        code = fields[at]
+        others = [f for f in fields[:at] + fields[at + 1 :] if f.strip(" -")]
+        danger = others[0] if others else ""
+        if danger.lower() in _NOTHING:
+            danger = ""
+        elif code in ("NONE", "UNCLEAR"):
+            code = "NEAR"
+        return code, danger, others[1] if len(others) > 1 else ""
     match = _LINE.match(line.strip())
     if match is None or (match[1] not in RULES and match[1] not in ("NONE", "UNCLEAR")):
         return None

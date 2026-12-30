@@ -374,8 +374,12 @@ class _GuardedStream(llm.LLMStream):
             logger.warning("the plan is not usable")
             return self._without_plan(ctx)
         logger.debug("plan code %s", parsed[0])
+        found = hints.rule_of(ctx)
         # "What does the label say?" is no wish to take it.
-        if parsed[0] in ("PILLS", "FOOD", "HOWTO") and hints.is_normal(found := hints.rule_of(ctx)):
+        if parsed[0] in ("PILLS", "FOOD", "HOWTO") and hints.is_normal(found):
+            return found
+        # With a picture, a danger that the patterns find is not made normal.
+        if picture and found and not hints.is_normal(found) and parsed[0] in ("NONE", "HOWTO"):
             return found
         return plan.rule(parsed)
 
