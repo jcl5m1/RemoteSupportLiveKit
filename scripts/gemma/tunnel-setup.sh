@@ -53,8 +53,8 @@ test_all() {
   tun "gemma-tunnel@$HOST" true >/dev/null 2>&1 && r=0 || r=1; no "a command" $r
   tun "gemma-tunnel@$HOST" "live ../../etc/x" >/dev/null 2>&1 && r=0 || r=1; no "a path outside the folder" $r
   tun "gemma-tunnel@$HOST" 'test llm-1-1.sock; id' >/dev/null 2>&1 && r=0 || r=1; no "a second command" $r
-  out=$(tun -tt "gemma-tunnel@$HOST" </dev/null 2>&1 || true); echo "$out" | grep -qE '[$#] $' && r=0 || r=1; no "a shell" $r
-  tun -s "gemma-tunnel@$HOST" sftp </dev/null 2>/dev/null | grep -q . && r=0 || r=1; no "sftp" $r
+  out=$(tun -tt "gemma-tunnel@$HOST" </dev/null 2>&1 || true); echo "$out" | grep -E '[$#] $' >/dev/null && r=0 || r=1; no "a shell" $r
+  tun -s "gemma-tunnel@$HOST" sftp </dev/null 2>/dev/null | grep . >/dev/null && r=0 || r=1; no "sftp" $r
   # Forwarding to a TCP address, to the metadata server, to docker.sock.
   for target in 127.0.0.1:22 169.254.169.254:80; do
     out=$(tun -o ExitOnForwardFailure=yes -W "$target" "gemma-tunnel@$HOST" </dev/null 2>/dev/null | head -c 20 || true)
@@ -63,10 +63,27 @@ test_all() {
   local s; s=$(mktemp -u); tun -N -L "$s:/var/run/docker.sock" "gemma-tunnel@$HOST" 2>/dev/null & local p=$!; sleep 4
   curl -fsS -m 5 --unix-socket "$s" http://x/version >/dev/null 2>&1 && r=0 || r=1; no "docker.sock" $r
   kill $p 2>/dev/null || true; rm -f "$s"
-  timeout 8 ssh -i "$KEY" -o IdentitiesOnly=yes -o BatchMode=yes -N -o ExitOnForwardFailure=yes -R 0.0.0.0:18420:127.0.0.1:1 "gemma-tunnel@$HOST" >/dev/null 2>&1; [ $? = 124 ] && r=0 || r=1; no "a TCP port on the VM" $r
-  timeout 8 ssh -i "$KEY" -o IdentitiesOnly=yes -o BatchMode=yes -N -o ExitOnForwardFailure=yes -R /tmp/gemma-x.sock:/dev/null "gemma-tunnel@$HOST" >/dev/null 2>&1; [ $? = 124 ] && echo "note  a socket in /tmp of the VM is possible (own files of this user only)"
+  local rc=0
+  timeout 8 ssh -i "$KEY" -o IdentitiesOnly=yes -o BatchMode=yes -N -o ExitOnForwardFailure=yes \
+    -R 0.0.0.0:18420:127.0.0.1:1 "gemma-tunnel@$HOST" >/dev/null 2>&1 || rc=$?
+  [ $rc = 124 ] && r=0 || r=1; no "a TCP port on the VM" $r   # 124: the forward was accepted
+  rc=0
+  timeout 8 ssh -i "$KEY" -o IdentitiesOnly=yes -o BatchMode=yes -N -o ExitOnForwardFailure=yes \
+    -R /home/$ADMIN/remote-support/x.sock:/dev/null "gemma-tunnel@$HOST" >/dev/null 2>&1 || rc=$?
+  [ $rc = 124 ] && r=0 || r=1; no "a socket in the deploy folder" $r
+  rc=0
+  timeout 8 ssh -i "$KEY" -o IdentitiesOnly=yes -o BatchMode=yes -N -o ExitOnForwardFailure=yes \
+    -R /tmp/gemma-x.sock:/dev/null "gemma-tunnel@$HOST" >/dev/null 2>&1 || rc=$?
+  [ $rc != 124 ] || echo "note  a socket file in /tmp of the VM is possible (only its own user and root can open it)"
   admin 'sudo rm -f /tmp/gemma-x.sock'
   tun "$ADMIN@$HOST" true >/dev/null 2>&1 && r=0 || r=1; no "login as the deploy user" $r
+  # Control: what the key must do still works.
+  tun "gemma-tunnel@$HOST" "test llm-1-1.sock" && echo "ok    allowed: the link of the test folder" || bad=1
+  rc=0
+  timeout 8 ssh -i "$KEY" -o IdentitiesOnly=yes -o BatchMode=yes -N -o ExitOnForwardFailure=yes \
+    -R /var/lib/gemma-tunnel/test/llm-1-1.sock:/dev/null "gemma-tunnel@$HOST" >/dev/null 2>&1 || rc=$?
+  [ $rc = 124 ] && echo "ok    allowed: a socket in its own folder" || { echo "FAIL  no socket in its own folder"; bad=1; }
+  tun "gemma-tunnel@$HOST" "test llm-2-2.sock"
   return $bad
 }
 
