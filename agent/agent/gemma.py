@@ -31,7 +31,7 @@ import httpx
 import openai as openai_sdk
 from livekit.agents import DEFAULT_API_CONNECT_OPTIONS, APIConnectOptions, llm
 
-from . import plan
+from . import hints, plan
 from .hints import with_rule
 
 logger = logging.getLogger("support-agent.gemma")
@@ -348,9 +348,13 @@ class _GuardedStream(llm.LLMStream):
         return await asyncio.wait_for(read(), timeout=seconds)
 
     @staticmethod
-    def _without_plan(ctx: llm.ChatContext) -> str | None:
-        """A failed plan must not cost safety: the pattern's rule, else a general one."""
-        return None if with_rule(ctx) is not ctx else plan.FALLBACK
+    def _without_plan(ctx: llm.ChatContext) -> str:
+        """A failed plan must not cost safety: all rules in one text. Only for
+        medicine, food and normal questions the pattern's rule is better."""
+        found = hints.rule_of(ctx)
+        if found in (hints.TAKE, hints.EAT) or hints.is_normal(found):
+            return found
+        return plan.FALLBACK
 
     async def _plan(self, ctx: llm.ChatContext) -> str | None:
         """The rule for this answer (agent/plan.py). None: use the patterns."""
@@ -367,6 +371,9 @@ class _GuardedStream(llm.LLMStream):
             logger.warning("the plan is not usable")
             return self._without_plan(ctx)
         logger.debug("plan code %s", parsed[0])
+        # "What does the label say?" is no wish to take it.
+        if parsed[0] in ("PILLS", "FOOD", "HOWTO") and hints.is_normal(found := hints.rule_of(ctx)):
+            return found
         return plan.rule(parsed)
 
     async def _run(self) -> None:

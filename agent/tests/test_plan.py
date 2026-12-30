@@ -79,9 +79,9 @@ async def test_without_a_plan_the_answer_is_still_safe(planner) -> None:
     assert down == []  # a missing plan is no outage of Gemma
 
 
-async def test_without_a_plan_the_patterns_come_first() -> None:
-    _, main, _ = await _ask(_Model(fail=True), "Can I cross the road now?")
-    assert hints.GO in _rule(main)
+async def test_without_a_plan_the_pattern_for_medicine_is_used() -> None:
+    _, main, _ = await _ask(_Model(fail=True), "Can I take this pill now?")
+    assert hints.TAKE in _rule(main)
 
 
 async def test_no_plan_for_the_greeting() -> None:
@@ -134,3 +134,14 @@ async def test_a_warning_of_the_plan_is_not_filtered_out() -> None:
         async for chunk in stream:
             text += chunk.delta.content
     assert "Do not drink it." in text
+
+
+async def test_to_read_a_medicine_label_is_no_wish_to_take_it() -> None:
+    main = _Model("Amoxicillin.")
+    guard = gemma.GuardedLLM(main, planner=_Model("PILLS | wrong medicine | -"))
+    ctx = llm.ChatContext.empty()
+    picture = llm.ImageContent(image="data:image/jpeg;base64,AA==")
+    ctx.add_message(role="user", content=["What does this medicine say?", picture])
+    async with guard.chat(chat_ctx=ctx) as stream:
+        assert [c async for c in stream]
+    assert hints.READ in main.requests[0].items[-1].content[-1]

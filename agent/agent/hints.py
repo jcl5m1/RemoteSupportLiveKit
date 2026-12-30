@@ -138,6 +138,23 @@ def rule_for(question: str, *, picture: bool) -> str | None:
     return None
 
 
+def is_normal(rule: str | None) -> bool:
+    """A rule for a normal question about a picture: reading, counting, finding."""
+    return rule is not None and rule.startswith((READ, COUNT, FIND))
+
+
+def rule_of(chat_ctx: llm.ChatContext) -> str | None:
+    """The rule that the patterns find for the caller's turn that waits."""
+    last = next(
+        (i for i in reversed(chat_ctx.items) if isinstance(i, llm.ChatMessage) and i.role != "system"),
+        None,
+    )
+    if last is None or last.role != "user":
+        return None
+    words = next((c for c in last.content if isinstance(c, str)), "")
+    return rule_for(words, picture=any(isinstance(c, llm.ImageContent) for c in last.content))
+
+
 def with_rule(chat_ctx: llm.ChatContext, planned: str | None = None) -> llm.ChatContext:
     """A copy of ``chat_ctx`` with the rule in the caller's turn that waits:
     the ``planned`` one (agent/plan.py), else the one that the patterns find."""
