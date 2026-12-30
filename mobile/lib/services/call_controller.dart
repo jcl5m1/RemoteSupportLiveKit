@@ -101,7 +101,7 @@ class CallController extends StateNotifier<CallState> {
       // The server permits the camera and the microphone of a supporter without
       // sign-in after the assistant told the caller who joined.
       if (_room!.localParticipant?.permissions.canPublish ?? true) {
-        await _publish();
+        await (_publishing = _publish());
       } else {
         state = state.copyWith(waitsForNotice: true);
       }
@@ -135,11 +135,13 @@ class CallController extends StateNotifier<CallState> {
     try {
       if (_micOn) await local?.setMicrophoneEnabled(true);
     } catch (e) {
+      _micOn = false;
       debugPrint('Microphone not started: $e');
     }
     try {
       if (_cameraOn) await local?.setCameraEnabled(true);
     } catch (e) {
+      _cameraOn = false;
       debugPrint('Camera not started: $e');
     }
   }
@@ -154,6 +156,7 @@ class CallController extends StateNotifier<CallState> {
       await _publish();
       if (mounted) state = state.copyWith();
     });
+    unawaited(_applyDevices()); // a tap on "Mute" while the devices started
   }
 
   void _listen() {
@@ -450,25 +453,39 @@ class CallController extends StateNotifier<CallState> {
 
   // Shared in-call controls.
 
-  bool get microphoneOn =>
-      state.waitsForNotice ? _micOn : _room?.localParticipant?.isMicrophoneEnabled() ?? false;
-  bool get cameraOn =>
-      state.waitsForNotice ? _cameraOn : _room?.localParticipant?.isCameraEnabled() ?? false;
+  // What the person chose. The device follows, one change after the other, so a
+  // tap on "Mute" while the microphone starts is not lost.
+  bool get microphoneOn => _micOn;
+  bool get cameraOn => _cameraOn;
+
+  Future<void> _applyDevices() => _publishing = _publishing.then((_) async {
+        final local = _room?.localParticipant;
+        if (local == null || state.waitsForNotice) return; // _publish does it later
+        try {
+          if (local.isMicrophoneEnabled() != _micOn) await local.setMicrophoneEnabled(_micOn);
+        } catch (e) {
+          _micOn = false;
+          debugPrint('Microphone not changed: $e');
+        }
+        try {
+          if (local.isCameraEnabled() != _cameraOn) await local.setCameraEnabled(_cameraOn);
+        } catch (e) {
+          _cameraOn = false;
+          debugPrint('Camera not changed: $e');
+        }
+        if (mounted) state = state.copyWith();
+      });
 
   Future<void> toggleMicrophone() async {
-    final local = _room?.localParticipant;
-    if (local == null) return;
-    _micOn = !microphoneOn;
-    if (!state.waitsForNotice) await local.setMicrophoneEnabled(_micOn);
+    _micOn = !_micOn;
     state = state.copyWith();
+    await _applyDevices();
   }
 
   Future<void> toggleCamera() async {
-    final local = _room?.localParticipant;
-    if (local == null) return;
-    _cameraOn = !cameraOn;
-    if (!state.waitsForNotice) await local.setCameraEnabled(_cameraOn);
+    _cameraOn = !_cameraOn;
     state = state.copyWith();
+    await _applyDevices();
   }
 
   Future<void> switchCamera() async {
@@ -500,8 +517,19 @@ class CallController extends StateNotifier<CallState> {
   }
 
   Future<void> disconnect() async {
-    _clearTimers();
-    await _room?.disconnect();
+    _clearTimers(); // also the room events, so set the state here
+    try {
+      await _room?.disconnect();
+    } finally {
+      if (mounted) {
+        state = state.copyWith(
+          status: ConnectionStatus.disconnected,
+          remoteHuman: null,
+          agent: null,
+          waitsForNotice: false,
+        );
+      }
+    }
   }
 
   Future<void> endCall({String? idToken}) async {

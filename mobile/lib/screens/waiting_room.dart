@@ -185,7 +185,7 @@ class _AssistantBanner extends StatelessWidget {
               listening
                   ? 'Assistant is listening — you can start describing the problem.'
                   : 'Assistant is not active right now.',
-              style: Theme.of(context).textTheme.bodyMedium,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.black87),
             ),
           ),
         ],

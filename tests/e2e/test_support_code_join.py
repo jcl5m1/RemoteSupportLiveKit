@@ -174,6 +174,25 @@ def test_supporter_is_heard_again_after_each_repeated_notice(
     _end(call)
 
 
+def test_mute_at_the_moment_of_the_permission(browser: Browser) -> None:
+    """A click while the devices start must not end in sound while muted."""
+    synthetic = not BACKEND_URL.startswith(("https:", "http://127.0.0.1"))
+    call, caller = _caller(browser)
+    page = _support_page(browser, call["join_code"], synthetic=synthetic)
+    page.evaluate("""() => { const b = document.getElementById('muteAllBtn'); let done = false;
+        window.clicker = setInterval(() => {
+            if (!done && window.testState.connected && !b.disabled
+                && (window.testState.notices || []).length) { done = true; b.click(); } }, 1); }""")
+    _join(page, "Dana")
+    page.get_by_role("button", name="Agree and join").click()
+    page.wait_for_function("window.testState.media && window.testState.media.muted", timeout=90_000)
+    page.wait_for_timeout(3000)
+    assert caller.evaluate(SENDS % 0)
+    page.locator("#muteAllBtn").click()
+    caller.wait_for_function(SENDS % 2, timeout=20_000)
+    _end(call)
+
+
 def test_wrong_code_and_refused_consent(browser: Browser) -> None:
     call, _caller_page = _caller(browser)
     page = _support_page(browser, "")

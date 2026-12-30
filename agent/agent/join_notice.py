@@ -197,7 +197,23 @@ def end_request(text: str) -> EndRequest:
             only_lead_words = only_lead_words and _core(f"{words} x") == "x"
             stranger = stranger or bool(_STRANGER.search(words))
             before = words
-    return found
+    return min(found, EndRequest.ASK) if _not_clear(_words(text)) else found
+
+
+# "I don't know them" is the only negation in a clear request.
+_ANY_NEGATION = re.compile(rf"\b(?:{_NEGATION}|\w+n't)\b")
+_DOUBT = re.compile(r"\b(?:if|when|unless|until|before|after)\b")
+
+
+def _not_clear(words: str) -> bool:
+    rest = _STRANGER.sub("", words)
+    # "No, hang up" is clear, "Hang up? No." is not.
+    last = max((m.end() for m in re.finditer(rf"\b(?:{_STRONG})\b", rest)), default=0)
+    return bool(
+        _ANY_NEGATION.search(rest)
+        or _DOUBT.search(rest)
+        or re.search(r"\b(?:no|wait|not)\b", rest[last:])
+    )
 
 
 # Any words about the end of a call. While a supporter without sign-in is there,
@@ -205,21 +221,26 @@ def end_request(text: str) -> EndRequest:
 # question too much is fine, silence is not. So the rules above need no more cases.
 _END_WORDS = re.compile(
     r"\b(?:hang(?:s|ing)? (?:\w+ ){0,2}up|hung up|hangup|hang app|disconnect\w*"
-    r"|(?:end|stop|leave|finish|close|cut|drop|terminate|quit)(?:ing)?(?: off)?"
-    r"(?: (?:the|this|that|my))?(?: phone)? call(?:ing)?|(?:and|in the) call$|^end (?:it|this|that)$"
+    r"|(?:end|stop|leav|finish|clos|cut|drop|terminat|quit)\w*(?: \w+){0,3} call(?:ing)?\b"
+    r"|(?:and|in the) call$|^end (?:it|this|that)$"
     r"|(?:end|stop) (?:it|this|that) (?:now|please)|(?:want|like) to (?:end|stop) (?:it|this|that)"
-    r"|get rid of|go away|get out|(?:kick|remove|throw|send|make|get) (?:him|her|them|that|this)\b"
+    r"|(?:get|getting|got) rid of|go away|get out|(?:kick|remove|throw|send|make|get) (?:him|her|them|that|this)\b"
     r"|(?:don't|do not) (?:know|trust|want) (?:him|her|them)\b)"
 )
 
 
 def has_end_words(text: str) -> bool:
     words = _words(text)
-    # Not the agent's own words from the speaker of the phone.
-    own = "say hang up and i will end the call" in words or (
-        len(words.split()) >= 4 and any(words in _words(t) for t in (CLIP_TEXT, CONFIRM_TEXT))
-    )
-    return bool(_END_WORDS.search(words)) and not own
+    # Not the agent's own words from the speaker of the phone, but what comes after.
+    if len(words.split()) >= 6 and any(words in _words(t) for t in (CLIP_TEXT, CONFIRM_TEXT)):
+        return False
+    for own in (
+        "if you do not know them say hang up and i will end the call",
+        "say hang up and i will end the call",
+        _words(CONFIRM_TEXT),
+    ):
+        words = words.replace(own, " ")
+    return bool(_END_WORDS.search(words))
 
 
 # --- the notice ---------------------------------------------------------
@@ -380,7 +401,8 @@ class JoinNotice:
         confirming = now < self._confirm_until
         self._confirm_until = 0.0
         if confirming:
-            if re.match(rf"no\b|(?:.* )?{_NEGATION}\b", words) and clear is not EndRequest.YES:
+            no = re.search(rf"\b(?:no|{_NEGATION})\b", words)
+            if no and clear is not EndRequest.YES:
                 request = EndRequest.NO  # "No, don't hang up"
             elif words in _YES_WORDS or clear is not EndRequest.NO:
                 request = EndRequest.YES

@@ -3193,7 +3193,7 @@ function canPublishNow() {
 function onPublishPermission() {
   if (!publishLocal || canPublishNow() === maySpeak) return publishing;
   maySpeak = !maySpeak;
-  muteAllBtn.disabled = !maySpeak;
+  muteAllBtn.disabled = true; // until the tracks are there: a click finds them then
   if (!maySpeak) {
     setNotice('The assistant tells the caller who you are. Wait: the caller cannot hear you yet.');
     return publishing;
@@ -3202,8 +3202,12 @@ function onPublishPermission() {
   publishing = publishing.then(async () => {
     if (!maySpeak) return;
     await publishLocal();
-    if (maySpeak) setNotice(muted ? 'You can speak now. You are muted.' : 'You can speak now.');
-  }).catch((err) => setError(`Could not start the microphone or camera: ${err.message}`));
+    if (!maySpeak) return;
+    if (muted) setNotice('You can speak now. You are muted.');
+    else if (room.localParticipant.isMicrophoneEnabled) setNotice('You can speak now.');
+    else setNotice('The caller knows who you are now, but your microphone is off.');
+  }).catch((err) => setError(`Could not start the microphone or camera: ${err.message}`))
+    .finally(() => { muteAllBtn.disabled = !maySpeak; });
   return publishing;
 }
 
@@ -3243,6 +3247,8 @@ async function publishReal() {
     failures.push(`camera (${err.message})`);
   }
   if (failures.length) setError(`Could not start ${failures.join(' and ')}`);
+  // Mute or the settings can have changed while the devices started.
+  else await applyMediaState();
   refreshLocalPreview();
   const mic = lp.getTrackPublication(Track.Source.Microphone);
   window.testState.localAudioTrack = (mic && mic.track && mic.track.mediaStreamTrack) || null;

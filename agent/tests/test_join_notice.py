@@ -104,7 +104,9 @@ def test_clear_end_requests(text):
     ["End call.", "Disconnect.", "And the call.", "In the call.", "Hang up?", "He told me, hang up.",
      "Cut the call please", "No, I don't, hang up", "Can we end the call?", "Disconnect him",
      "hang up I don't know them", "I don't know who that is hang up", "get rid of them",
-     "Get rid of this man", "I don't know them get rid of him", "Get him off the call", "Drop this call", "I am tired of this hang up"],
+     "Get rid of this man", "I don't know them get rid of him", "Get him off the call", "Drop this call", "Hang up, no, don't.", "Don't! Hang up!",
+     "I don't know her, but do not, please, hang up", "If I don't know them, hang up",
+     "Hang up? No.", "End the call? No, thanks.", "I am tired of this hang up"],
 )
 def test_unclear_end_requests_need_a_yes(text):
     assert end_request(text) is EndRequest.ASK
@@ -134,7 +136,13 @@ async def test_words_about_the_end_are_never_ignored_with_an_unverified_supporte
         request = call.notice._request
         assert [t for t in (*END, *MAYBE) if request(t) is EndRequest.NO] == []
         assert [t for t in OTHER if request(t) is EndRequest.YES] == []
-        assert request("I hang up my coat") is EndRequest.ASK  # better than silence
+        for text in (
+            "I hang up my coat",  # a question is better than silence
+            "end the damn call", "I am leaving the call", "getting rid of them",
+            "I will end the call",
+            "If you do not know them say hang up and I will end the call hang up",
+        ):
+            assert request(text) is not EndRequest.NO, text
         assert request("What is this button?") is EndRequest.NO
         for own in (CLIP_TEXT, CONFIRM_TEXT, notice_text("Dana", verified=False)):
             assert request(own) is EndRequest.NO
@@ -587,6 +595,7 @@ async def test_the_caller_ends_the_call_by_voice(ai_enabled):
 @pytest.mark.parametrize(
     ("answer", "ends"),
     [("Yes.", True), ("End call.", True), ("Hang up.", True), ("No.", False), ("What?", False),
+     ("Hang up? No.", False), ("End the call? No, thanks.", False), ("No! Hang up!", True),
      ("No, don't hang up.", False), ("Please don't end the call", False), ("Don't.", False)],
 )
 async def test_an_unclear_request_needs_an_answer(answer, ends):
