@@ -34,6 +34,9 @@ duty. If nobody joins in 2 minutes, it tells you that too. You can then ask agai
 say more in the same sentence, the assistant answers that first. In an emergency, call
 the emergency number: a support person cannot replace it.
 
+The assistant understands only English. The Waiting Room says this in English and
+Spanish. The support person may also speak only English.
+
 ### During the call
 
 - Your video is in a small picture-in-picture window; support's video fills the
