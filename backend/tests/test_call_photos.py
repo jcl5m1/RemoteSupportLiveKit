@@ -79,9 +79,9 @@ async def test_photo_upload_is_stored_logged_and_listed(
         f"{bare}?exp={2**40}&sig=%C3%A9",
     ):
         assert (await client.get(path)).status_code == 403, path
-    monkeypatch.setattr(photo_links.time, "time", lambda: 2**33)
-    assert (await client.get(photo["path"])).status_code == 403
-    monkeypatch.undo()
+    with monkeypatch.context() as later:
+        later.setattr(photo_links.time, "time", lambda: 2**33)
+        assert (await client.get(photo["path"])).status_code == 403
 
     listed = (await client.get("/v1/calls/team-sync/recordings")).json()["photos"]
     assert [p["name"] for p in listed] == [photo["name"]]
