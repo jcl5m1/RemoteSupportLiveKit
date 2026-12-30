@@ -255,7 +255,8 @@ MAX_ANSWER_WORDS = 25
 # illness are never in it, because these words are for the AI.
 _HE_IS = r"(?:(?:he|she|it|this|that)(?:'s| is)|they(?:'re| are))"
 _FEAR = re.compile(
-    r"\b(?:(?:please )?help(?: me)?(?: please)?|quick(?:ly)?|hurry(?: up)?"
+    # Speech-to-text often writes "helps" or "helped" for "Help!" before "Hang up!".
+    r"\b(?:(?:please )?help(?:s|ed)?(?: me)?(?: please)?|quick(?:ly)?|hurry(?: up)?"
     r"|oh my god|oh god|for god's sake|stop it|good ?bye|bye(?: bye)?"
     rf"|(?:he|she|they) (?:scares?|frightens?) me|{_HE_IS} (?:scaring|frightening) me"
     r"|(?:i'm|i am) (?:(?:so|very|really) )?(?:scared|afraid|frightened)(?: of (?:him|her|them))?"

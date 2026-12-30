@@ -751,14 +751,14 @@ DANGER = [
     "He is a scammer, disconnect him", "I am scared, please end this call", "Cut the line, it burns!",
     "There are 2 men here, hang up", "Hang up, he is a scammer!", "Fire! Hang up!",
     "Help! There is blood, hang up!", "Help, my chest hurts, hang up", "Help! Hang up! 911!",
-    "Hang up! Помогите!", "Hang up, there is a fire", "Help him, hang up",
+    "Hang up! Помогите!", "Hang up, there is a fire", "Help him, hang up", "He helped hang up my coat",
     "I'm scared of the fire, hang up", "Help! Don't hang up!", "If he is a scammer, hang up",
     "Stop it! The cable burns, disconnect it!", "Help, get rid of him!",
 ]
 # A frightened caller with a supporter without sign-in: these words change nothing.
 FEAR = [
     "He scares me, hang up.", "I am scared, please end this call", "Hang up, he is a scammer!",
-    "Help! Hang up!", "Help me hang up please", "Hang up, quick!", "Oh my God, hang up!",
+    "Help! Hang up!", "Helped Hang Up", "Helps hang up.", "Help me hang up please", "Hang up, quick!", "Oh my God, hang up!",
     "Goodbye, hang up.", "Stop it! Hang up!", "He’s scaring me! End the call!",
     "Hang up! Hang up! They are scammers! Help!", "Help! I don't know him, hang up!",
 ]
