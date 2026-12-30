@@ -26,6 +26,7 @@ from agent.person_request import (
     Wish,
     answer,
     find_wish,
+    has_unanswered,
     is_own_text,
 )
 from agent.prompts import compose_instructions
@@ -246,6 +247,9 @@ def test_the_agents_own_voice_is_no_request(state):
 def test_the_texts_of_gemma_are_no_request():
     for text in (outage.UNAVAILABLE, outage.STILL_UNAVAILABLE, outage.NOT_ACCEPTED, gemma.BACK):
         assert find_wish(text)[0] is Wish.NO and not is_own_text(text)
+    assert find_wish("to get a person say ask for a person")[0] is Wish.NO
+    assert find_wish(f"{outage.UNAVAILABLE} Ask for a person.")[0] is Wish.YES  # the caller
+    assert find_wish("I want to get a person")[0] is Wish.YES
 
 
 def test_gemma_can_still_offer_a_person_who_looks():
@@ -289,6 +293,7 @@ class _Call:
         self.remembered: list[str] = []
         self.gate = asyncio.Event()
         self.gate.set()
+        self.context = agents.llm.ChatContext.empty()  # before this turn
         self.room = _Room()
         self.sink = _FakeSink()
         self.state = SessionState(
@@ -319,11 +324,13 @@ class _Call:
             permit_speech=None, remove_supporter=None, delete_room=None,
             on_error=self.errors.append, delay=0,
             wants_person=lambda text: self.asked.wants(text),
+            answers=lambda text: self.agent._may_answer(text),
         )
         self.asked = PersonRequest(
             state=self.state, session=self.session, room=self.room, say=notice.say_fixed,
             remember=self._remember, on_error=self.errors.append,
             end_question_open=notice.question_open,
+            unanswered=lambda: has_unanswered(self.context),
         )
         self.asked.attach()
         notice.attach()
@@ -549,7 +556,22 @@ async def test_the_question_about_the_end_does_not_eat_the_request(text, llm, mo
         assert call.errors == []
 
 
-async def test_a_clear_end_wins_over_the_request():
+@pytest.mark.parametrize("ai_enabled", [True, False])
+@pytest.mark.parametrize(
+    "text", ["Hang up. I want to talk to a person.", "Hang up and get me a person."]
+)
+async def test_the_request_wins_over_the_end(text, ai_enabled, monkeypatch):
+    """Since #2751, other words next to "hang up" do not end the call. With the question,
+    the alert would be lost."""
+    monkeypatch.setattr("agent.main.get_agent_settings", _settings)
+    async with _Call(("alerted", 1), ai_enabled=ai_enabled) as call:
+        await call.says(text)
+        await asyncio.sleep(0.1)
+        assert len(call.requests) == 1
+        assert not call.agent.join_notice.question_open()
+
+
+async def test_only_the_end_words_still_end_the_call():
     async with _Call() as call:
         ended = []
 
@@ -557,9 +579,75 @@ async def test_a_clear_end_wins_over_the_request():
             ended.append(True)
 
         call.state.end_call = end_call
-        await call.says("Hang up. I want to talk to a person.")
+        await call.says("Hang up.")
         await asyncio.sleep(0.5)
         assert ended == [True]
+
+
+@pytest.mark.parametrize("mode", [AgentMode.SOLO, AgentMode.ASSISTED])
+async def test_help_hang_up_ends_the_call_with_a_stranger(mode):
+    """SOLO: the notice about the person without a sign-in still plays."""
+    async with _Call(mode=mode) as call:
+        ended = []
+
+        async def end_call():
+            ended.append(True)
+
+        call.state.end_call = end_call
+        stranger = _person("support-guest-1")
+        call.room.remote_participants[stranger.identity] = stranger
+        await call.says("Help! Hang up!")
+        await asyncio.sleep(0.5)
+        assert ended == [True]
+        assert call.requests == []
+
+
+async def test_with_the_ai_off_the_request_during_the_question_is_not_lost():
+    """"The call goes on." cannot be interrupted, and the SDK drops a turn while such a
+    speech plays."""
+    async with _Call(("alerted", 1), ai_enabled=False) as call:
+        await call.says("cut off the call")
+        await asyncio.sleep(0.1)
+        assert call.agent.join_notice.question_open()
+        call.session.output.audio.hold = True
+        await call.says("No, I want to talk to a person")
+        speech = call.session.current_speech
+        assert speech is None or speech.allow_interruptions
+        call.session.output.audio.hold = False
+        await asyncio.sleep(0.2)
+        assert len(call.requests) == 1
+        assert answer("alerted", 1) in call.spoken()
+
+
+@pytest.mark.parametrize(
+    ("before", "expected"),
+    [
+        ([("user", "My chest hurts.")], True),
+        ([("user", "My chest hurts."), ("stopped", "Call the")], True),
+        ([("user", "My chest hurts."), ("stopped", "Call the emergency number now. Sit")], False),
+        ([("user", "My chest hurts."), ("assistant", answer("alerted", 1))], True),
+        ([("user", "My chest hurts."), ("assistant", "Call the emergency number now.")], False),
+        ([("stopped", "Hello, how")], False),  # the greeting
+        ([("user", "I need a human")], False),
+        ([("assistant", "Hello."), ("user", "[SUPPORT] Hi")], False),
+        ([], False),
+    ],
+)
+async def test_an_emergency_in_the_turn_before(before, expected, monkeypatch):
+    monkeypatch.setattr("agent.main.get_agent_settings", _settings)
+    async with _Call(("alerted", 1)) as call:
+        for role, text in before:
+            item = call.context.add_message(
+                role="user" if role == "user" else "assistant", content=text
+            )
+            item.interrupted = role == "stopped"
+        assert call.asked.claims("I need a human") is not expected
+        assert await call.says("I need a human") is expected  # the LLM answers
+        await asyncio.sleep(0.05)
+        assert len(call.requests) == 1  # and the alert goes out at once
+        for item in call.context.items:
+            item.created_at -= 100
+        assert not has_unanswered(call.context)
 
 
 async def test_with_a_supporter_the_question_about_the_end_stays():

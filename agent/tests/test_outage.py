@@ -9,6 +9,7 @@ from livekit.agents import StopResponse, llm
 
 from agent import gemma, main, outage
 from agent.main import SupportAgent
+from agent.person_request import answer
 from agent.state import AgentMode
 from tests.test_gemma import Call, _settings, _uds, server  # noqa: F401
 
@@ -654,7 +655,7 @@ def _ctx(*turns: tuple[str, str]) -> llm.ChatContext:
 @pytest.mark.parametrize("words", MISSED + NORMAL[:3])
 def test_each_message_without_advice_has_the_general_sentence(words, still) -> None:
     text = outage.unavailable(_ctx(("user", words)), still=still)
-    assert outage.GENERAL in text and "support person" in text
+    assert outage.GENERAL in text and outage.ASK_PERSON in text
 
 
 @pytest.mark.parametrize("message", [outage.NOT_ACCEPTED, outage.CUT_OFF])
@@ -734,6 +735,23 @@ def test_later_words_about_the_same_danger(later, advice) -> None:
             c.add_message(role="assistant", content="x")
         c.add_message(role="user", content=words)
     assert outage.advice_for(c) == advice
+
+
+def test_a_request_for_a_person_in_an_outage() -> None:
+    """The advice first; person_request.py then says the result of the alert."""
+    end = "The AI assistant is not available right now."
+    for words, text in (
+        ("There is a fire, I need a human.", f"{outage.LEAVE} {end}"),
+        ("My chest hurts, get me a person.", f"{outage.CALL} {end}"),
+        ("My washing machine leaks, get me a person.",
+         f"{end} {outage.GENERAL} I will tell you when the assistant is back."),
+    ):
+        assert outage.unavailable(_ctx(("user", words)), still=False) == text
+    assert outage.ASK_PERSON in outage.UNAVAILABLE and outage.ASK_PERSON in outage.STILL_UNAVAILABLE
+    # In two turns: nobody answered the first one, also not the text about the alert.
+    for between in ([], [("assistant", answer("alerted", 1))]):
+        c = _ctx(("user", "My chest hurts."), *between, ("user", "I need a human."))
+        assert outage.unavailable(c, still=False).startswith(outage.CALL)
 
 
 async def test_a_long_outage(server, monkeypatch) -> None:  # noqa: F811

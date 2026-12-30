@@ -643,7 +643,7 @@ class JoinNotice:
         words = _words(text)
         if request is not EndRequest.NO and _only_end(text):
             return request
-        if request is EndRequest.ASK and self._person_first(text):
+        if request is not EndRequest.NO and self._person_first(text):
             return EndRequest.NO  # "Hang up and get me a person"
         if request is not EndRequest.NO and _DIRECT.search(words):
             return EndRequest.ASK

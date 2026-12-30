@@ -22,6 +22,7 @@ import re
 from livekit.agents import llm
 
 from . import hints
+from .person_request import Wish, find_wish, is_own_text
 
 GENERAL = "If you or another person is in danger, call the local emergency number now."
 CALL = "Call the local emergency number now."
@@ -33,15 +34,15 @@ LEAVE_GAS = (
 DO_NOT_TOUCH = f"If they touch something electric, do not touch them. {CALL}"
 DANGEROUS_THING = f"If it can hurt you, do not touch it. {GENERAL}"
 
+# This works without Gemma (agent/person_request.py). Do not say that a support person can
+# help: nobody got an alert before the caller asks. A caller who asks in the same turn does
+# not hear this sentence, but the result of the alert.
+ASK_PERSON = "To get a person, say: ask for a person."
 UNAVAILABLE = (
-    f"The AI assistant is not available right now. {GENERAL} "
-    "A support person can still help you when they join this call. "
+    f"The AI assistant is not available right now. {GENERAL} {ASK_PERSON} "
     "I will tell you when the assistant is back."
 )
-STILL_UNAVAILABLE = (
-    f"The AI assistant is still not available. {GENERAL} "
-    "A support person can still help you when they join this call."
-)
+STILL_UNAVAILABLE = f"The AI assistant is still not available. {GENERAL} {ASK_PERSON}"
 NOT_ACCEPTED = "Sorry, I could not work with that. Please say it again in a few words."
 CUT_OFF = "Sorry, I lost the connection to the AI assistant."
 
@@ -226,7 +227,8 @@ def advice_for(chat_ctx: llm.ChatContext) -> str | None:
         if not isinstance(item, llm.ChatMessage):
             continue
         if item.role == "assistant":
-            answered = answered or not item.interrupted
+            # The result of an alert is no advice.
+            answered = answered or not (item.interrupted or is_own_text(item.text_content or ""))
         elif item.role == "user":
             text = next((c for c in item.content if isinstance(c, str)), "")
             if text.startswith("[SUPPORT]"):
@@ -250,8 +252,16 @@ def advice_for(chat_ctx: llm.ChatContext) -> str | None:
 def unavailable(chat_ctx: llm.ChatContext, *, still: bool) -> str:
     found = advice_for(chat_ctx)
     if found is None:
-        return STILL_UNAVAILABLE if still else UNAVAILABLE
+        text = STILL_UNAVAILABLE if still else UNAVAILABLE
+        return text.replace(f" {ASK_PERSON}", "") if _asks_person(chat_ctx) else text
     return f"{found} The AI assistant is {'still not available' if still else 'not available right now'}."
+
+
+def _asks_person(chat_ctx: llm.ChatContext) -> bool:
+    for item in reversed(chat_ctx.items):
+        if isinstance(item, llm.ChatMessage) and item.role == "user":
+            return find_wish(item.text_content or "")[0] is not Wish.NO
+    return False
 
 
 def with_advice(chat_ctx: llm.ChatContext, message: str) -> str:

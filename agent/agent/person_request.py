@@ -10,6 +10,8 @@ It also works with the AI off and while the LLM is down.
   the LLM out. For all other sentences, the LLM answers first. The alert goes out at the
   same time, without a word. Its text comes after the answer, or not at all. There is no
   list of emergency words, because such a list always has gaps.
+* "My chest hurts." and then "I need a human" can be two turns. The second one stops the
+  answer to the first one. So the LLM also answers when such words wait for an answer.
 * Each text is short, and the caller can interrupt it.
 * If it is not sure that the caller wants a person, the agent asks. Also after the LLM.
 """
@@ -26,7 +28,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 from livekit import rtc
-from livekit.agents import AgentSession
+from livekit.agents import AgentSession, llm
 
 from .state import AgentMode, SessionState
 
@@ -41,6 +43,8 @@ QUIET_SECONDS = 0.6
 QUIET_MAX_SECONDS = 60.0
 LLM_SECONDS = 20.0
 WAIT_SECONDS = 0.5
+# Older words that got no answer (for example with the AI off) do not count.
+UNANSWERED_SECONDS = 60.0
 
 # --- the words of the caller --------------------------------------------
 
@@ -100,6 +104,8 @@ _OTHER = re.compile(
     r" (?:at|of|near|next|behind|outside|in|on|from|number|hotline|line|page|ticket|resources|group|chat"
     r"|website|manual|licen[sc]e|body|voice)\b"
 )
+# The sentence of the prompt and of outage.py, from the speaker of the phone.
+_HOW_TO_ASK = re.compile(r"\bto get a person\W+say\W+ask for a person\b")
 _FILLER = re.compile(r",?\s*\b(?:um+|uh+|er+|erm|like,)\b,?", re.IGNORECASE)
 # Phrases that carry no message of their own. All other words, also in another language,
 # are for the LLM. If in doubt, leave a phrase out: then the LLM answers too.
@@ -127,6 +133,7 @@ def find_wish(text: str) -> tuple[Wish, bool]:
     """Does the caller want a person, and are there other words that need an answer?"""
     foreign = _has_other_letters(text)
     text = _FILLER.sub(" ", text.lower().replace("’", "'").replace("say:", "say"))
+    text = _HOW_TO_ASK.sub(" ", text)
     found, rest = Wish.NO, []
     for clause in re.split(r"[.!?;,:]+", text):
         words = _tokens(clause)
@@ -197,6 +204,24 @@ def is_own_text(text: str) -> bool:
     return _OWN.fullmatch(text.strip()) is not None
 
 
+def has_unanswered(chat_ctx: llm.ChatContext) -> bool:
+    """Did the caller say something before this turn that nobody answered? An answer that
+    the caller stopped counts from its first complete sentence: the advice is there."""
+    for item in reversed(chat_ctx.items):
+        if not isinstance(item, llm.ChatMessage) or item.role not in ("user", "assistant"):
+            continue
+        if time.time() - item.created_at > UNANSWERED_SECONDS:
+            return False
+        text = item.text_content or ""
+        if item.role == "assistant":
+            stopped = item.interrupted and not re.search(r"[.!?]", text)
+            if not stopped and not is_own_text(text):
+                return False
+        elif not text.startswith("[SUPPORT]") and find_wish(text)[1]:
+            return True
+    return False
+
+
 _SAY_YES = frozenset({"yes", "yeah", "yep", "sure", "ok", "okay", "please", "correct"})
 _SAY_NO = frozenset({"no", "nope", "not", "don't", "never"})
 
@@ -212,6 +237,7 @@ class PersonRequest:
         remember: Callable[[str], Awaitable[object]],
         on_error: Callable[[BaseException], None],
         end_question_open: Callable[[], bool] = lambda: False,
+        unanswered: Callable[[], bool] = lambda: False,
     ) -> None:
         self._state = state
         self._session = session
@@ -220,6 +246,7 @@ class PersonRequest:
         self._remember = remember
         self._on_error = on_error
         self._end_question_open = end_question_open
+        self._unanswered = unanswered
         self._asking: asyncio.Task | None = None
         self._timer: asyncio.Task | None = None
         self._speech: asyncio.Task | None = None
@@ -249,7 +276,7 @@ class PersonRequest:
         if self._state.mode is AgentMode.ASSISTED:
             return False
         wish, more = self._wish(text)
-        return wish is not None and not more
+        return wish is not None and not more and not self._unanswered()
 
     def _wish(self, text: str) -> tuple[Wish | None, bool]:
         """The wish, or None if the words have nothing to do with it."""
@@ -274,6 +301,7 @@ class PersonRequest:
         self._confirm_until = 0.0
         if wish is None:
             return False
+        more = more or self._unanswered()
         llm_first = more and self._state.ai_enabled
         if wish is Wish.YES:
             if self._asking is None or self._asking.done():
