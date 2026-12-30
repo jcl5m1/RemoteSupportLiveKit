@@ -30,20 +30,20 @@ dependencies:
             "I need help"        "I'm support"
                        │        │
           ┌────────────▼──┐  ┌──▼───────────┐
-          │ CallerStart   │  │ SupportSignIn│
-          │ (name entry)  │  └──────┬───────┘
-          └───────┬───────┘         │
-                  │           ┌─────▼──────┐
-          ┌───────▼───────┐   │ SupportJoin│◄── deep link / QR
-          │ ConsentSheet  │   │ code entry │
-          │  (blocking)   │   └─────┬──────┘
-          └───────┬───────┘         │
-                  │                 │
-          ┌───────▼───────┐         │
-          │ WaitingRoom   │         │
-          │ code + QR     │         │
-          └───────┬───────┘         │
-                  └────────┬────────┘
+          │ CallerStart   │  │ SupportJoin  │◄── deep link / QR
+          │ (name entry)  │  │ name + code  │
+          └───────┬───────┘  └──┬───────▲───┘
+                  │             │  ┌────┴─────────┐
+          ┌───────▼───────┐     │  │ SupportSignIn│
+          │ ConsentSheet  │     │  │ (optional)   │
+          │  (blocking)   │     │  └──────────────┘
+          └───────┬───────┘     │
+                  │             │
+          ┌───────▼───────┐     │
+          │ WaitingRoom   │     │
+          │ code + QR     │     │
+          └───────┬───────┘     │
+                  └────────┬────┘
                            ▼
                     ┌─────────────┐
                     │  CallScreen │
@@ -93,10 +93,18 @@ Three entry paths, one resolution:
 3. **Deep link** — `app_links` stream, handled both at cold start
    (`getInitialLink`) and while running (`uriLinkStream`).
 
-All three call `POST /v1/sessions/join`. Handle `404`, `410`, and `409
+All three call `POST /v1/sessions/join` with the person's name. The sign-in is
+optional; `403 sign_in_required` asks for it. The app keeps the private token of
+the join (`services/support_reconnect.dart`) and offers **Reconnect to your last
+call**. Handle `404`, `410`, and `409
 role_occupied` with distinct, plain-language messages.
 
 ### `CallScreen`
+
+The caller sees who joined (`widgets/supporter_banner.dart`): the mark "Not
+verified" or "Signed in", then the name. The route label holds the same text, so
+TalkBack reads it when the screen opens. If a supporter joins later, the app sends
+an announcement.
 
 Layout, both roles:
 

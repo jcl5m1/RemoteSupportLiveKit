@@ -17,6 +17,7 @@ import logging
 
 from livekit import rtc
 
+from . import UNVERIFIED_SUPPORT_PREFIX
 from .prompts import compose_instructions
 from .state import AgentMode
 
@@ -56,8 +57,13 @@ class ControlPlane:
             if packet.topic != CONTROL_TOPIC:
                 return
             participant = getattr(packet, "participant", None)
-            if participant is None or not participant.identity.startswith("support-"):
-                # The fast path bypasses backend auth; re-authorize locally.
+            if (
+                participant is None
+                or not participant.identity.startswith("support-")
+                or participant.identity.startswith(UNVERIFIED_SUPPORT_PREFIX)
+            ):
+                # The fast path bypasses backend auth; re-authorize locally. The
+                # AI switch needs a supporter with sign-in, as in the backend.
                 return
             try:
                 payload = json.loads(packet.data.decode("utf-8"))
@@ -73,12 +79,17 @@ class ControlPlane:
         """Apply the toggle. 'Mute speech, keep transcribing.'"""
         if self._state.ai_enabled == enabled:
             return
-        if not enabled:
-            self._session.interrupt()  # cut off mid-word
-        self._session.output.set_audio_enabled(enabled)  # stop speaking
+        self._state.ai_enabled = enabled
+        try:
+            if not enabled:
+                self._session.interrupt()  # cut off mid-word
+            self._session.output.set_audio_enabled(enabled)  # stop speaking
+        except RuntimeError:
+            # The notice about a supporter is on (join_notice.py). It ends first,
+            # and then switches the audio off.
+            logger.info("the AI goes off after the join notice")
         self._session.output.set_transcription_enabled(True)  # captions stay
         self._session.input.set_audio_enabled(True)  # keep listening
-        self._state.ai_enabled = enabled
         logger.info("ai_enabled toggled to %s", enabled)
 
     async def start_heartbeat(self) -> None:
@@ -121,5 +132,7 @@ class ControlPlane:
         if new_mode == self._state.mode:
             return
         self._state.mode = new_mode
-        await self._agent.update_instructions(compose_instructions(new_mode))
+        await self._agent.update_instructions(
+            compose_instructions(new_mode, support_unverified=self._state.support_unverified)
+        )
         await self._state.report_mode()

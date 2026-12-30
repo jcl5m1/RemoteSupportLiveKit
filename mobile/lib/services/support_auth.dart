@@ -36,7 +36,14 @@ class SupportAuth {
   GoogleSignIn get _google => _googleOverride ?? GoogleSignIn(hostedDomain: 'lgitech.net');
 
   User? get currentUser => _auth.currentUser;
-  bool get isSignedIn => _auth.currentUser != null;
+  /// False also when Firebase did not start: a join with a code needs no sign-in.
+  bool get isSignedIn {
+    try {
+      return _auth.currentUser != null;
+    } catch (_) {
+      return false;
+    }
+  }
 
   /// Interactive Google sign-in. Returns the Firebase user on success.
   Future<User> signIn() async {

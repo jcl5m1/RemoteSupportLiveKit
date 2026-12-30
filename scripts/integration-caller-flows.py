@@ -174,7 +174,7 @@ def _test_consent_idempotent(env: dict[str, str], service_key: str) -> None:
     session = _api_request(
         "POST",
         "/v1/sessions",
-        {"device_id": caller_id},
+        {"device_id": caller_id, "display_name": "Flow Test"},
         api_key=service_key,
     )
     session_id = session["session_id"]
@@ -198,7 +198,7 @@ def _test_decline_fallback_disabled(env: dict[str, str], service_key: str) -> No
     session = _api_request(
         "POST",
         "/v1/sessions",
-        {"device_id": caller_id},
+        {"device_id": caller_id, "display_name": "Flow Test"},
         api_key=service_key,
     )
     session_id = session["session_id"]

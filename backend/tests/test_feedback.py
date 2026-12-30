@@ -150,9 +150,14 @@ async def test_purge_deletes_it_and_a_late_retry_stays_out(app, client, db, monk
 async def test_session_keeps_the_app_version(client, db) -> None:
     new = await client.post(
         "/v1/sessions",
-        json={"device_id": "d1", "app_version": "261230_010203", "app_platform": "android"},
+        json={
+            "device_id": "d1",
+            "display_name": "Sam",
+            "app_version": "261230_010203",
+            "app_platform": "android",
+        },
     )
-    old = await client.post("/v1/sessions", json={"device_id": "d1"})
+    old = await client.post("/v1/sessions", json={"device_id": "d1", "display_name": "Sam"})
     found = [
         await db.get(Session, uuid.UUID(r.json()["session_id"])) for r in (new, old)
     ]

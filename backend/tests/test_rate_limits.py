@@ -17,10 +17,12 @@ async def test_create_session_rate_limit(db, client, monkeypatch):
     monkeypatch.setattr("app.routers.sessions.client_ip", lambda _request: ip)
 
     for i in range(5):
-        resp = await client.post("/v1/sessions", json={"device_id": device_id})
+        resp = await client.post(
+            "/v1/sessions", json={"device_id": device_id, "display_name": "Sam"}
+        )
         assert resp.status_code == 201, f"request {i + 1} should succeed"
 
-    resp = await client.post("/v1/sessions", json={"device_id": device_id})
+    resp = await client.post("/v1/sessions", json={"device_id": device_id, "display_name": "Sam"})
     assert resp.status_code == 429
     assert resp.json()["error"]["code"] == "rate_limit"
 

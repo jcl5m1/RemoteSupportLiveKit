@@ -54,14 +54,14 @@ class ApiClient {
   /// window of unrecorded audio at the head of a call.
   Future<Map<String, dynamic>> createSession({
     required String deviceId,
-    String? displayName,
+    required String displayName,
     String locale = 'en-US',
   }) async {
     final resp = await _post(
       '/v1/sessions',
       data: {
         'device_id': deviceId,
-        if (displayName != null) 'display_name': displayName,
+        'display_name': displayName,
         'locale': locale,
         'app_version': appVersion,
         'app_platform': defaultTargetPlatform.name.toLowerCase(),
@@ -88,29 +88,40 @@ class ApiClient {
     return resp.data as Map<String, dynamic>;
   }
 
-  /// POST /v1/sessions/join — support only.
+  /// POST /v1/sessions/join — with a join code, no sign-in is necessary. With
+  /// [idToken] the supporter is verified. [deviceSecret] becomes the private
+  /// token of this device: if the answer gets lost, send the same join again.
   /// Handle 404 code_not_found, 410 code_expired, 409 role_occupied with
   /// distinct plain-language messages. Without [consent] the server refuses
   /// with 403 consent_required; the details hold the text to show.
   Future<Map<String, dynamic>> joinSession({
     required String joinCode,
-    required String idToken,
+    required String displayName,
+    required String deviceSecret,
+    String? idToken,
     ConsentAnswer? consent,
-    String? displayName,
   }) async {
     final resp = await _post(
       '/v1/sessions/join',
       token: idToken,
       data: {
         'join_code': joinCode,
-        if (displayName != null) 'display_name': displayName,
+        'display_name': displayName,
+        'device_secret': deviceSecret,
         if (consent != null) 'consent': consent.toJson(),
       },
     );
     return resp.data as Map<String, dynamic>;
   }
 
-  /// POST /v1/sessions/{id}/token/refresh
+  /// POST /v1/sessions/{id}/support/reconnect — new room credentials for the
+  /// device that joined. 401: not this device; 410: the call has ended.
+  Future<Map<String, dynamic>> reconnectSupport(String sessionId, String supportToken) async {
+    final resp = await _post('/v1/sessions/$sessionId/support/reconnect', token: supportToken);
+    return resp.data as Map<String, dynamic>;
+  }
+
+  /// POST /v1/sessions/{id}/token/refresh — returns the room credentials.
   Future<Map<String, dynamic>> refreshToken(
     String sessionId, {
     String? idToken,

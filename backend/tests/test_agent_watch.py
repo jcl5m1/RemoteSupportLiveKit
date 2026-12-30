@@ -1,13 +1,16 @@
-"""A live call that lost its agent gets a new one (#2689)."""
+"""A live call without an agent gets one (#2689, #2685)."""
 
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from livekit import api
+from livekit.protocol.agent import Job, JobState, JobStatus
+from livekit.protocol.agent_dispatch import AgentDispatchState
 from sqlalchemy import select, text
 
 from app.models import (
@@ -28,6 +31,14 @@ class _LiveKit:
         self.people = people  # None: the room does not exist
         self.sent: list[api.CreateAgentDispatchRequest] = []
         self.room = self.agent_dispatch = self
+        self.dispatches: list[api.AgentDispatch] = []
+        self.deleted: list[str] = []
+
+    async def list_dispatch(self, room_name):
+        return self.dispatches
+
+    async def delete_dispatch(self, dispatch_id, room_name):
+        self.deleted.append(dispatch_id)
 
     async def list_participants(self, request):
         if self.people is None:
@@ -49,7 +60,10 @@ async def _clean(app):
         await db.commit()
 
 
-async def _call(*, agent_left: float | None = 60, caller_left=None, agent=True, **fields):
+async def _call(
+    *, agent_left: float | None = 60, caller_left=None, agent=True, caller_joined=300, **fields
+):
+    now = datetime.now(UTC)  # not at the import: the suite takes a minute
     sid = uuid.uuid4()
     fields.setdefault("state", SessionState.ACTIVE)
     async with agent_watch.AsyncSessionLocal() as db:
@@ -61,13 +75,14 @@ async def _call(*, agent_left: float | None = 60, caller_left=None, agent=True, 
         ):
             if role is ParticipantRole.AGENT and not agent:
                 continue
+            joined = caller_joined if role is ParticipantRole.CALLER else 300
             db.add(
                 SessionParticipant(
                     session_id=sid,
                     role=role,
                     identity=identity,
-                    joined_at=NOW - timedelta(seconds=300),
-                    left_at=None if left is None else NOW - timedelta(seconds=left),
+                    joined_at=now - timedelta(seconds=joined),
+                    left_at=None if left is None else now - timedelta(seconds=left),
                 )
             )
         await db.commit()
@@ -90,7 +105,9 @@ async def test_a_lost_agent_is_sent_again_with_the_same_data(app) -> None:
     [
         ({"agent_left": None}, ["caller-1"]),  # the agent is there
         ({"agent_left": 3}, ["caller-1"]),  # LiveKit can still send one
-        ({"agent": False}, ["caller-1"]),  # test calls have none on purpose
+        # Test calls have none on purpose.
+        ({"agent": False, "recording_enabled": False}, ["caller-1"]),
+        ({"agent": False, "caller_joined": 1}, ["caller-1"]),  # it is still coming
         ({"caller_left": 5}, []),
         ({"state": SessionState.COMPLETED}, ["caller-1"]),
         ({}, ["caller-1", "agent-AJ_2"]),  # LiveKit was faster than the webhook
@@ -105,11 +122,42 @@ async def test_no_second_agent_and_no_agent_without_a_caller(app, call, people) 
     assert lk.sent == []
 
 
+async def test_a_call_that_never_got_an_agent_gets_one(app) -> None:
+    await _call(agent=False)
+    lk = _LiveKit(["caller-1"])
+    lk.dispatches = [api.AgentDispatch(id="AD_0", agent_name="support-agent")]  # no job
+    assert await agent_watch.watch_once(lk) == 1
+    assert lk.deleted == ["AD_0"]  # it must not bring a second agent later
+
+
+@pytest.mark.parametrize(
+    ("status", "age", "sent"),
+    [
+        (JobStatus.JS_PENDING, 2, 0),
+        (JobStatus.JS_RUNNING, 2, 0),
+        (JobStatus.JS_RUNNING, 60, 1),  # it had time to join
+        (JobStatus.JS_FAILED, 2, 1),
+    ],
+)
+async def test_an_agent_on_its_way_is_not_doubled(app, status, age, sent) -> None:
+    await _call()
+    lk = _LiveKit(["caller-1"])
+    started = time.time_ns() - int(age * 1e9)
+    job = Job(state=JobState(status=status, started_at=started))
+    lk.dispatches = [
+        api.AgentDispatch(
+            id="AD_0", agent_name="support-agent", state=AgentDispatchState(jobs=[job])
+        )
+    ]
+    assert await agent_watch.watch_once(lk) == sent
+    assert len(lk.sent) == len(lk.deleted) == sent
+
+
 async def test_an_agent_that_always_crashes_stays_out(app, monkeypatch) -> None:
     sid = await _call()
     monkeypatch.setattr(agent_watch, "RETRY_SECONDS", 0.0)
     lk = _LiveKit(["caller-1"])
-    for _ in range(12):
+    for _ in range(20):
         await agent_watch.watch_once(lk)
     assert len(lk.sent) == agent_watch.MAX_TRIES
     async with agent_watch.AsyncSessionLocal() as db:

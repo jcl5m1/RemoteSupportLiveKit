@@ -292,7 +292,9 @@ async def test_camera_notes_of_the_agent() -> None:
     class Sink:
         def emit(self, **_) -> None: ...
 
-    state = SimpleNamespace(mode=AgentMode.SOLO, ai_enabled=True, caller_identity="c")
+    state = SimpleNamespace(
+        mode=AgentMode.SOLO, ai_enabled=True, caller_identity="c", support_unverified=False
+    )
     assert NO_CAMERA_NOTE in SupportAgent(state, sink=Sink()).instructions
     agent = SupportAgent(state, sink=Sink(), camera=CallerCamera("c"))
     assert VISION_NOTE in agent.instructions and NO_CAMERA_NOTE not in agent.instructions

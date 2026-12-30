@@ -142,6 +142,7 @@ async def test_support_token(
 
         session.support_identity = support_identity
         session.support_user_id = TEST_SUPPORT_USER_ID
+        session.join_code_used_at = datetime.now(UTC)
 
         # Create the room if the caller has not yet consented.
         if session.state == SessionState.PENDING:
@@ -169,6 +170,7 @@ async def test_support_token(
             role=ParticipantRole.SUPPORT,
             identity=support_identity,
             display_name="Test Support",
+            verified=True,
             joined_at=datetime.now(UTC),
         )
         db.add(participant)
@@ -196,6 +198,7 @@ async def test_support_token(
             display_name="Test Support",
             session_id=session.id,
             ttl_seconds=settings.livekit_token_ttl_seconds,
+            verified=True,
         )
 
         await db.commit()

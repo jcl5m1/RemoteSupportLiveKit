@@ -1026,7 +1026,8 @@ async def join_session(room, backend: Backend, result: dict, now, creds: dict) -
     """Modes gemma and prod: session and consent as the phone app. The backend
     creates the room and dispatches the standard agent."""
     created = await backend.call("POST", "/v1/sessions", body={
-        "device_id": f"sim-call-{uuid.uuid4().hex[:12]}", "locale": "en-US"})
+        "device_id": f"sim-call-{uuid.uuid4().hex[:12]}", "display_name": "Simulated caller",
+        "locale": "en-US"})
     session_id, token = created["session_id"], created["caller_session_token"]
     result["session_id"] = session_id
     creds.update(session_id=session_id, token=token)  # for the transcript and the end call

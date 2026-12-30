@@ -26,8 +26,9 @@ import logging
 import os
 import sys
 from collections.abc import Awaitable, Callable
+from typing import Literal
 
-from livekit import agents, rtc
+from livekit import agents, api, rtc
 from livekit.agents import Agent, AgentSession, llm, room_io
 from ulid import ULID
 
@@ -36,6 +37,7 @@ from .config import get_agent_settings
 from .control import ControlPlane
 from .failures import AnswerWatch, FailureReporter, wire_failure_sources
 from .feedback import FeedbackFlow
+from .join_notice import JoinNotice
 from .prompts import compose_instructions, is_direct_address
 from .replay import RESUMED
 from .state import AgentMode, SessionState
@@ -68,9 +70,17 @@ class SupportAgent(Agent):
         self._sink = sink
         self._camera = camera
         self._early_refused = False  # the last request for a turn was not made
+        # The picture of the last request: when its frame came, None without a frame.
+        # False: the request still waits for a frame.
+        self._picture: float | None | Literal[False] = False
         self._turn_checked: str | None = None  # id of the turn that passed the hook
         self.feedback: FeedbackFlow | None = None  # set when the session exists
-        super().__init__(instructions=self._with_vision(compose_instructions(state.mode)))
+        self.join_notice: JoinNotice | None = None
+        super().__init__(
+            instructions=self._with_vision(
+                compose_instructions(state.mode, support_unverified=state.support_unverified)
+            )
+        )
 
     def _with_vision(self, instructions: str) -> str:
         return instructions + (VISION_NOTE if self._camera is not None else NO_CAMERA_NOTE)
@@ -115,12 +125,20 @@ class SupportAgent(Agent):
             text = last.text_content or ""
             self._early_refused = not self._may_answer(text) or (
                 last.id != self._turn_checked
-                and self.feedback is not None
-                and self.feedback.claims(text)
+                and any(
+                    flow is not None and flow.claims(text)
+                    for flow in (self.feedback, self.join_notice)
+                )
             )
             if self._early_refused:
                 return
             if self._camera is not None:
+                self._picture = False
+                await self._camera.wait_for_frame()
+                self._early_refused = not self._may_answer(text)
+                if self._early_refused:  # AI off or a support person since then
+                    return
+                self._picture = self._camera.stamp
                 chat_ctx = self._camera.with_picture(chat_ctx)
         async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
             yield chunk
@@ -139,6 +157,10 @@ class SupportAgent(Agent):
         # The transcript gets this turn from ``user_input_transcribed``
         # (_wire_transcript_sources). Do not emit it here too.
 
+        # "End the call" and its confirmation: no reply, and no feedback text.
+        if self.join_notice is not None and self.join_notice.claims_turn():
+            raise agents.StopResponse()
+
         # Before the gates below: feedback also works with the AI off and
         # without a wake phrase.
         if self.feedback is not None and self.feedback.on_turn(new_message):
@@ -147,10 +169,17 @@ class SupportAgent(Agent):
         if not self._may_answer(new_message.text_content or ""):
             raise agents.StopResponse()
         self._turn_checked = new_message.id
-        if self._early_refused:
+        # A caller can ask before the first camera frame, or switch the camera off.
+        old_picture = (
+            self._camera is not None
+            and self._picture is not False
+            and self._camera.outdated(self._picture)
+        )
+        if self._early_refused or old_picture:
             # The AI may answer since a moment ago (AI switched on, the support
-            # person left, or the words were no feedback). The SDK would use the early answer, which is empty. It
-            # makes a new request when the context changes: a new id is enough.
+            # person left, or the words were no feedback). The SDK would use the
+            # early answer, which is empty or has the wrong picture. It makes a new
+            # request when the context changes: a new id is enough.
             self._early_refused = False
             if turn_ctx.items:
                 turn_ctx.items[-1] = turn_ctx.items[-1].model_copy(
@@ -236,6 +265,8 @@ async def _run_session(
         tts=tts,
         turn_handling=agents.TurnHandlingOptions(
             turn_detection=agents.inference.TurnDetector(**turn_kwargs),
+            # The caller can say "end the call" during the notice (join_notice.py).
+            interruption={"discard_audio_if_uninterruptible": False},
         ),
         **extra,
         userdata=state,
@@ -291,6 +322,30 @@ async def _run_session(
 
     set_mode = _wire_mode_transitions(ctx, session, agent, state, support_stt)
     await set_mode(_mode_at_start(ctx.room, state))
+    rooms = ctx.api.room
+    agent.join_notice = JoinNotice(
+        session=session,
+        state=state,
+        sink=sink,
+        room=ctx.room,
+        # Not the voice with the tone fallback: tones are not a notice.
+        speech=None if settings.use_dummy_tts else models.make_tts(settings.tts_model, settings),
+        permit_speech=lambda identity, allowed: rooms.update_participant(
+            api.UpdateParticipantRequest(
+                room=ctx.room.name,
+                identity=identity,
+                permission=api.ParticipantPermission(
+                    can_subscribe=True, can_publish=allowed, can_publish_data=allowed
+                ),
+            )
+        ),
+        remove_supporter=lambda identity: rooms.remove_participant(
+            api.RoomParticipantIdentity(room=ctx.room.name, identity=identity)
+        ),
+        delete_room=lambda: rooms.delete_room(api.DeleteRoomRequest(room=ctx.room.name)),
+        on_error=lambda exc: reporter.error("join_notice", exc),
+    )
+    agent.join_notice.attach()
     await control.start_heartbeat()
 
     # In SOLO mode the instructions tell the agent to greet; because the input
@@ -349,17 +404,20 @@ def _wire_mode_transitions(
     """
 
     async def _set_mode(mode: AgentMode) -> None:
-        if state.mode == mode:
-            return
+        changed = state.mode != mode
         state.mode = mode
-        await agent.update_instructions(compose_instructions(mode))
-        await state.report_mode()
+        # Also without a mode change: the next supporter can be an unverified one.
+        await agent.update_instructions(
+            compose_instructions(mode, support_unverified=state.support_unverified)
+        )
+        if changed:
+            await state.report_mode()
 
     @ctx.room.on("participant_connected")
     def _on_connect(p: rtc.RemoteParticipant):
         if p.identity == state.caller_identity and agent.feedback is not None:
             agent.feedback.on_caller_back()
-        if p.identity.startswith("support-") and state.mode is not AgentMode.ASSISTED:
+        if p.identity.startswith("support-"):
             state.support_identity = p.identity
             asyncio.create_task(_set_mode(AgentMode.ASSISTED))
 

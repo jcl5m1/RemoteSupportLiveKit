@@ -163,11 +163,24 @@ def require_support_user(
         ) from exc
 
 
-def require_service_key(x_service_key: Annotated[str | None, Header()] = None) -> None:
+def optional_support_user(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
+) -> SupportPrincipal | None:
+    """None without a token. A bad token is still an error: a supporter whose
+    sign-in failed must not join as a person without sign-in by accident."""
+    return None if credentials is None else require_support_user(credentials)
+
+
+def is_service_key(key: str | None) -> bool:
     # Constant-time compare: a plain `!=` leaks the key prefix via timing.
-    if x_service_key is None or not hmac.compare_digest(
-        x_service_key, settings.service_api_key
-    ):
+    # Bytes, because compare_digest refuses a str with characters outside ASCII.
+    return key is not None and hmac.compare_digest(
+        key.encode(), settings.service_api_key.encode()
+    )
+
+
+def require_service_key(x_service_key: Annotated[str | None, Header()] = None) -> None:
+    if not is_service_key(x_service_key):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail={"code": "invalid_service_key", "message": "X-Service-Key header required"},
@@ -217,24 +230,10 @@ async def require_session_access(request: Request, session_id: uuid.UUID) -> Non
             pass
 
     # Service key.
-    if hmac.compare_digest(
-        request.headers.get("X-Service-Key", ""), settings.service_api_key
-    ):
+    if is_service_key(request.headers.get("X-Service-Key")):
         return
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail={"code": "unauthorized", "message": "Valid authorization required"},
     )
-
-
-# A small helper for rate-limit telemetry (IP + device id) without Redis.
-def caller_rate_limit_context(request: Request, device_id: str | None = None) -> dict:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        ip = forwarded.split(",")[0].strip()
-    elif request.client:
-        ip = request.client.host
-    else:
-        ip = "unknown"
-    return {"ip": ip, "device_id": device_id}

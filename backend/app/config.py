@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     # The backend sends a new agent into a live call that lost its agent for this
     # long (#2689). LiveKit can be faster: then there is nothing to do.
     agent_return_seconds: float = 12.0
+    # The same for a call that never got one (#2685): no worker was free.
+    agent_first_seconds: float = 5.0
 
     # --- Database ------------------------------------------------------
     database_url: str
@@ -55,6 +57,10 @@ class Settings(BaseSettings):
     # --- Session policy ------------------------------------------------
     join_code_length: int = 6
     join_code_ttl_seconds: int = 1800
+    # Wrong join codes in one hour (services/join_guard.py): from one address
+    # without sign-in, and from all addresses before supporters must sign in.
+    join_max_wrong_per_address: int = 10
+    join_max_wrong_total: int = 50
     livekit_token_ttl_seconds: int = 900
     room_empty_timeout_seconds: int = 300
     room_departure_timeout_seconds: int = 60

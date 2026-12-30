@@ -83,7 +83,7 @@ AgentSession audio output ─► VoiceTap ─► speaker track in the room
 - **Retry:** the worker tries again for 7 days, then it deletes the file and logs
   `upload_expired`. The backend's answers 409, 410, 413 and 422 are final.
 - **Deletion:** the file is in the session's folder, so the purge and the
-  retention rule delete it. The backend refuses a file for a purged session, and
+  retention job delete it. The backend refuses a file for a purged session, and
   the worker then deletes its copy.
 - **LiveKit Cloud:** the session starts with `record=False`, so a dashboard
   switch cannot send the audio to LiveKit observability.
@@ -271,7 +271,7 @@ transcript.
 | `recorder_failed` | backend | our own recorder did not confirm a person in time. Codes: `no_confirmation`, `stopped`, `disk_full` (#2635). |
 | `dropped_connection` | backend | a person left with a LiveKit reason that is not a hang-up (for example `CONNECTION_TIMEOUT`), or could not finish the connection |
 | `unclean_end` | backend | the idle sweeper closed the session (`room_gone`, `abandoned_room`), or the caller never joined |
-| `agent_missing` | backend | the agent never joined the call |
+| `agent_missing` | backend | the agent never joined the call, or it was lost and did not come back (code `not_back`) |
 | `agent_error` | agent, backend | an STT, LLM or TTS error that the SDK does not retry, a crash of the job, or a lost agent connection |
 | `agent_no_answer` | agent | no agent voice `NO_ANSWER_SECONDS` (20) after the caller stopped, or the caller left after a long wait |
 | `agent_slow_answer` | agent | the agent voice started later than `SLOW_ANSWER_SECONDS` (6) after the caller stopped |

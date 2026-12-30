@@ -1,6 +1,7 @@
 // In-call screen. Layout from docs/07-flutter-app.md § CallScreen.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
@@ -11,6 +12,7 @@ import '../widgets/call_controls.dart';
 import '../widgets/caption_overlay.dart';
 import '../widgets/participant_video.dart';
 import '../widgets/rec_indicator.dart';
+import '../widgets/supporter_banner.dart';
 import '../widgets/transcript_panel.dart';
 import 'call_summary.dart';
 
@@ -22,11 +24,38 @@ class CallScreen extends ConsumerStatefulWidget {
 }
 
 class _CallScreenState extends ConsumerState<CallScreen> {
+  Supporter? _supporter; // the caller's side only
+  late final String _openingLabel;
+
   @override
   void initState() {
     super.initState();
     WakelockPlus.enable();
+    _supporter = _supporterIn(ref.read(callControllerProvider));
+    final waits = ref.read(callControllerProvider).waitsForNotice;
+    _openingLabel = _supporter?.announcement ?? (waits ? waitForNoticeText : 'In call');
   }
+
+  Supporter? _supporterIn(CallState state) {
+    final person = state.remoteHuman;
+    if (state.myRole != Role.caller || person == null) return null;
+    return Supporter.fromToken(person.name, person.attributes);
+  }
+
+  /// A supporter who joins or comes back while this screen is open.
+  void _onState(CallState? before, CallState now) {
+    if (before != null && before.waitsForNotice != now.waitsForNotice) {
+      final muted = !ref.read(callControllerProvider.notifier).microphoneOn;
+      _announce(now.waitsForNotice ? waitForNoticeText : '$canSpeakText${muted ? ' You are muted.' : ''}');
+    }
+    if (before?.remoteHuman?.sid == now.remoteHuman?.sid) return;
+    final supporter = _supporterIn(now);
+    setState(() => _supporter = supporter);
+    if (supporter != null) _announce(supporter.announcement);
+  }
+
+  void _announce(String text) =>
+      SemanticsService.sendAnnouncement(View.of(context), text, Directionality.of(context));
 
   @override
   void dispose() {
@@ -36,6 +65,7 @@ class _CallScreenState extends ConsumerState<CallScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(callControllerProvider, _onState);
     final state = ref.watch(callControllerProvider);
     final controller = ref.read(callControllerProvider.notifier);
     final isSupport = state.myRole == Role.support;
@@ -54,7 +84,14 @@ class _CallScreenState extends ConsumerState<CallScreen> {
     final remote = state.remoteHuman;
     final local = controller.room?.localParticipant;
 
-    return Scaffold(
+    // The screen reader speaks the label when the screen opens, as the consent
+    // question does: the caller hears who joined.
+    return Semantics(
+      scopesRoute: true,
+      namesRoute: true,
+      explicitChildNodes: true,
+      label: _openingLabel,
+      child: Scaffold(
       backgroundColor: Colors.black,
       body: SafeArea(
         child: Stack(
@@ -75,7 +112,7 @@ class _CallScreenState extends ConsumerState<CallScreen> {
             if (local != null)
               Positioned(
                 right: 16,
-                top: 80,
+                top: 100,
                 width: 120,
                 height: 160,
                 child: ClipRRect(
@@ -92,6 +129,10 @@ class _CallScreenState extends ConsumerState<CallScreen> {
               child: _StatusBar(state: state),
             ),
 
+            // Who joined, and if the person is verified. Always visible.
+            if (_supporter != null)
+              Positioned(top: 48, left: 16, right: 16, child: SupporterBanner(supporter: _supporter!)),
+
             // Caption overlay.
             Positioned(
               left: 16,
@@ -101,7 +142,7 @@ class _CallScreenState extends ConsumerState<CallScreen> {
             ),
 
             // Support-only transcript panel drag handle.
-            if (isSupport)
+            if (isSupport && state.signedIn)
               DraggableScrollableSheet(
                 initialChildSize: 0.12,
                 minChildSize: 0.12,
@@ -132,7 +173,8 @@ class _CallScreenState extends ConsumerState<CallScreen> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     CallControlsWidget(controller: controller),
-                    if (isSupport) ...[
+                    // The server lets only signed-in supporters switch the AI.
+                    if (isSupport && state.signedIn) ...[
                       const SizedBox(height: 8),
                       AiToggleWidget(
                         enabled: state.aiEnabled,
@@ -149,6 +191,9 @@ class _CallScreenState extends ConsumerState<CallScreen> {
               ),
             ),
 
+            if (state.waitsForNotice)
+              const Positioned(top: 48, left: 16, right: 16, child: WaitForNoticeBanner()),
+
             // Connectivity banner.
             if (state.status == ConnectionStatus.reconnecting)
               const Positioned(
@@ -164,6 +209,7 @@ class _CallScreenState extends ConsumerState<CallScreen> {
               ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -185,7 +231,18 @@ class _StatusBar extends StatelessWidget {
             if (state.recording) const SizedBox(width: 12),
             if (state.myRole == Role.caller || state.myRole == Role.support)
               _AiIndicator(enabled: state.aiEnabled),
-            const Spacer(),
+            const SizedBox(width: 12),
+            Expanded(
+              // The supporter sees the name of the caller here.
+              child: state.myRole == Role.support && (state.remoteHuman?.name ?? '').isNotEmpty
+                  ? Text(
+                      'Caller: ${state.remoteHuman!.name}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white),
+                    )
+                  : const SizedBox.shrink(),
+            ),
             Text(
               state.agentMode.name.toUpperCase(),
               style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),

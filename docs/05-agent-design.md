@@ -72,6 +72,30 @@ task and subscribing to video would waste bandwidth and money.
 `close_on_disconnect=False` because a mobile caller will drop and re-attach; we
 don't want the job torn down on a 3-second tunnel.
 
+## Who joins, and "end the call" (#2624)
+
+`agent/join_notice.py` speaks a fixed text when a supporter comes into the room, in
+every mode and with the AI off. Without sign-in it says "Not verified" first, then
+the name, then "This name is not verified" and how to end the call. The caller
+cannot interrupt this text by accident. The notice uses the speech service without the tone fallback. If that fails, the
+agent plays a recorded clip (`agent/assets/not_verified.ogg`). After the notice, the
+agent permits the supporter to speak (`update_participant`). At each new connection it
+takes this right away first. If the clip or the permission fails, the agent removes the
+supporter. There is one notice for each person: it stops when the person leaves, and
+it never closes the call.
+
+The caller can say "Hang up" or "End the call" at any time, also during the text. `end_request`
+uses fixed phrases for each sentence. "Do not hang up" does nothing. If the words are
+not clear, for example "Disconnect", the agent asks "Do you want to end the call? Say
+yes." The agent then calls `POST /v1/sessions/{id}/end`, or closes the room itself if
+the backend fails.
+
+`start_options` in `agent/main.py` makes the caller's audio the only input.
+
+The name is untrusted. It is never in the prompt, the chat context or the
+transcript. The speech of a supporter without sign-in is in the transcript, but the AI
+does not get it, and the prompt has other fixed rules. They also cannot switch the AI off.
+
 ## Mode state machine
 
 ```
@@ -267,7 +291,8 @@ The caller says "feedback" in a support session and leaves a comment (#2617,
   (`SupportAgent.on_exit`), because livekit-agents cancels it.
 - With the AI off, the agent turns its audio on only for the fixed prompts.
 - `StopResponse` keeps the turns of the dialog away from the LLM context.
-  livekit-agents can still start an early LLM call for such a turn and drop it.
+  `FeedbackFlow.claims` keeps them out of the early LLM request too, and
+  `replay.py` out of the context after a restart (#2684).
 
 ## Transcript sink
 
@@ -300,6 +325,30 @@ The worker is stateless per job (NFR-5). On job start it fetches
 turns. It will not be a byte-perfect reconstruction of the prior context, and
 that is acceptable — the transcript is the durable artifact, the LLM context is
 a cache.
+
+If the agent job dies during a call, a new agent comes: LiveKit sends one, or the
+backend does (`services/agent_watch.py`) when no agent is in the call
+`AGENT_RETURN_SECONDS` (12) after the old one left. LiveKit needs about 20 s to
+see that a killed agent is gone, so the caller has no agent for about 30 s. The
+backend also sends one when a call has no agent 5 s after the caller joined
+(`AGENT_FIRST_SECONDS`): LiveKit offers a dispatch only once, and a worker with a
+busy CPU refuses it (#2685). It first deletes the old dispatch, so a call never
+gets two agents.
+
+The new agent takes the mode from the people in the room, says one short sentence and
+does not greet again. `replay.py` gives it the old words, without the words that
+the AI never had: AI off, a support person leads, or spoken feedback (#2689). A
+hard kill can lose the transcript of the last 2 s.
+
+### Camera picture (off in production)
+
+With `AGENT_VISION=true`, each LLM request gets the newest camera frame. If the
+camera is on and no frame is here yet, the request waits for it, at most 1 s.
+A fully black frame counts as no frame: some clients send it until the camera
+starts.
+Without a frame, the request says so (`NO_FRAME`), and the AI must not guess. An
+early answer is not used if the camera was switched on or off since, or if its
+picture is more than 2 s older than the newest one (#2691).
 
 A 30-second heartbeat re-reads session state from the backend and reconciles any
 divergence in `ai_enabled`. This is the backstop that makes a lost metadata

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hmac
 import uuid
 from datetime import UTC, datetime
 
@@ -16,6 +15,7 @@ from ..deps import (
     AuthError,
     SupportTokenPayload,
     _get_verifier,
+    is_service_key,
     require_support_user,
 )
 from ..models import AgentEvent, Session
@@ -43,9 +43,7 @@ async def _require_service_or_support(request: Request) -> SupportTokenPayload |
         except AuthError:
             pass
 
-    if hmac.compare_digest(
-        request.headers.get("X-Service-Key", ""), settings.service_api_key
-    ):
+    if is_service_key(request.headers.get("X-Service-Key")):
         return None
 
     raise HTTPException(

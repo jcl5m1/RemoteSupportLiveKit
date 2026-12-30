@@ -85,6 +85,29 @@ void main() {
     expect(find.text('Ready to join?'), findsOneWidget);
   });
 
+  testWidgets('a screen reader says the label of each field, also with a text in it', (t) async {
+    final handle = t.ensureSemantics();
+    await t.pumpWidget(lobby(code: 'team-standup'));
+    await t.pumpAndSettle();
+    expect(t.getSemantics(find.byKey(const Key('nameInput'))).label, startsWith('Name'));
+    expect(t.getSemantics(find.byKey(const Key('callCodeInput'))).label, startsWith('Meeting code'));
+    handle.dispose();
+  });
+
+  testWidgets('a name is necessary to join', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    await t.pumpWidget(lobby(code: 'team-standup'));
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.byKey(const Key('joinCallBtn')));
+    await t.tap(find.byKey(const Key('joinCallBtn')));
+    await t.pumpAndSettle();
+    expect(find.text('Enter your name to join the call.'), findsOneWidget);
+    expect(find.byType(LobbyScreen), findsOneWidget);
+    await t.enterText(find.byKey(const Key('nameInput')), 'Bo');
+    await t.pump();
+    expect(find.text('Enter your name to join the call.'), findsNothing);
+  });
+
   testWidgets('copy button copies the meeting link', (t) async {
     String? copied;
     t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {

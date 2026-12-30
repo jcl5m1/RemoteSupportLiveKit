@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import logging
+import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials
 from livekit import api
 from livekit.api.twirp_client import TwirpError
 from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import metrics, schemas
 from ..config import get_settings
@@ -18,22 +23,27 @@ from ..db import AsyncSessionLocal
 from ..deps import (
     CallerTokenPayload,
     SupportTokenPayload,
+    bearer_from_request,
+    is_service_key,
     issue_caller_token,
+    optional_support_user,
     require_admin,
     require_caller_session,
-    require_support_user,
+    security,
 )
 from ..models import ConsentEvent, DataPurge, Recording, Session, SessionParticipant, SessionState
-from ..services import consent, dispatch, storage
+from ..services import consent, dispatch, join_guard, room_people, storage
 from ..services.livekit_tokens import (
     ParticipantRole,
     build_token,
     make_caller_identity,
     make_support_identity,
+    make_unverified_support_identity,
     room_name_for,
 )
+from ..services.names import require_name, require_unverified_name
 from ..services.rate_limit import check_rate_limit, client_ip
-from ..services.room_codes import claim_code, normalize_code
+from ..services.room_codes import claim_code
 
 router = APIRouter(prefix="/v1/sessions", tags=["sessions"])
 settings = get_settings()
@@ -57,12 +67,15 @@ async def public_config():
         firebase_api_key=settings.firebase_web_api_key or None,
         firebase_auth_domain=settings.firebase_auth_domain,
         firebase_project_id=settings.firebase_project_id,
+        join_without_sign_in=not await join_guard.sign_in_required(),
     )
 
 
 @router.post("", status_code=201, response_model=schemas.CreateSessionResponse)
 async def create_session(body: schemas.CreateSessionRequest, request: Request):
-    """Create a session. Auth: none. Rate limit: 5/min/IP, 20/hour/device."""
+    """Create a session. Auth: none, but a name is necessary.
+    Rate limit: 5/min/IP, 20/hour/device."""
+    name = require_name(body.display_name)
     ip = client_ip(request)
     if not await check_rate_limit(
         key=f"create_session:ip:{ip}", limit=5, window_seconds=60
@@ -83,6 +96,7 @@ async def create_session(body: schemas.CreateSessionRequest, request: Request):
             state=SessionState.PENDING,
             app_version=body.app_version,
             app_platform=body.app_platform,
+            caller_name=name,
         )
         db.add(session)
         await db.flush()
@@ -142,6 +156,13 @@ async def record_consent(
             _error("not_found", "Session not found", status.HTTP_404_NOT_FOUND)
         assert session is not None
 
+        if session.ended_at is not None or session.state in (
+            SessionState.COMPLETED,
+            SessionState.FAILED,
+            SessionState.PURGED,
+        ):
+            _error("call_ended", "The call has ended", status.HTTP_410_GONE)
+
         # Idempotency: return existing decision.
         existing = await db.execute(
             select(ConsentEvent.id)
@@ -167,6 +188,7 @@ async def record_consent(
             role=consent.CALLER,
             session_id=session_id,
             identity=session.caller_identity,
+            display_name=session.caller_name,
         )
 
         if not body.accepted:
@@ -201,7 +223,7 @@ def _test_skip_metered(request: Request) -> bool:
     return (
         settings.allow_test_endpoints
         and request.headers.get("X-Test-Skip-Metered") == "1"
-        and hmac.compare_digest(request.headers.get("X-Service-Key", ""), settings.service_api_key)
+        and is_service_key(request.headers.get("X-Service-Key"))
     )
 
 
@@ -256,7 +278,7 @@ async def _consent_response(lkapi: api.LiveKitAPI, session: Session) -> schemas.
         room_name=session.room_name,
         identity=session.caller_identity,
         role=ParticipantRole.CALLER,
-        display_name=None,
+        display_name=session.caller_name,
         session_id=session.id,
         ttl_seconds=settings.livekit_token_ttl_seconds,
     )
@@ -274,23 +296,136 @@ async def _consent_response(lkapi: api.LiveKitAPI, session: Session) -> schemas.
     )
 
 
+def _hash_support_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _support_credentials(session: Session, name: str | None) -> schemas.LiveKitCredentials:
+    assert session.support_identity is not None
+    ttl = settings.livekit_token_ttl_seconds
+    return schemas.LiveKitCredentials(
+        ws_url=settings.livekit_url,
+        token=build_token(
+            room_name=session.room_name,
+            identity=session.support_identity,
+            role=ParticipantRole.SUPPORT,
+            display_name=name,
+            session_id=session.id,
+            ttl_seconds=ttl,
+            verified=session.support_user_id is not None,
+            # Without sign-in: silent until the caller heard who joined.
+            can_publish=session.support_user_id is not None,
+        ),
+        room_name=session.room_name,
+        identity=session.support_identity,
+        expires_at=datetime.now(UTC) + timedelta(seconds=ttl),
+    )
+
+
+def _join_response(session: Session, name: str | None, token: str) -> schemas.JoinResponse:
+    return schemas.JoinResponse(
+        session_id=session.id,
+        livekit=_support_credentials(session, name),
+        ai_enabled=session.ai_enabled,
+        agent_mode=session.agent_mode,
+        recording_enabled=session.recording_enabled,
+        caller_display_name=session.caller_name,
+        verified=session.support_user_id is not None,
+        support_session_token=token,
+    )
+
+
+async def _joined_before(
+    db: AsyncSession,
+    session: Session,
+    support: SupportTokenPayload | None,
+    device_secret: str | None,
+) -> SessionParticipant | None:
+    """The supporter of the call, if the same device sends the join again."""
+    if (
+        device_secret is None
+        or session.support_token_hash is None
+        or session.ended_at is not None
+        or session.support_user_id != (support.user_id if support is not None else None)
+        or not hmac.compare_digest(session.support_token_hash, _hash_support_token(device_secret))
+        or await consent.session_version(db, session.id, consent.SUPPORT) is None
+    ):
+        return None
+    result = await db.execute(
+        select(SessionParticipant).where(
+            SessionParticipant.session_id == session.id,
+            SessionParticipant.role == ParticipantRole.SUPPORT,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+def _caller_not_ready() -> NoReturn:
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={
+            "error": {
+                "code": "caller_not_ready",
+                "message": "The caller or the assistant is not in the call yet. Wait a "
+                "moment and try again, or sign in with Google.",
+                "details": {},
+            }
+        },
+    )
+
+
+async def _check_unverified_join(lkapi: api.LiveKitAPI, session_id: uuid.UUID) -> None:
+    """The caller must hear who joins (docs/08). A signed-in supporter can still
+    join early or without the agent.
+
+    Runs before the join takes the row lock: many requests with one right code
+    must not hold database connections while LiveKit answers.
+    """
+    if not await check_rate_limit(
+        key=f"join-guest:session:{session_id}", limit=20, window_seconds=60
+    ):
+        _error("rate_limit", "Too many join attempts for this call",
+               status.HTTP_429_TOO_MANY_REQUESTS)
+    async with AsyncSessionLocal() as db:
+        session = await db.get(Session, session_id)
+    if (
+        session is None
+        or session.state != SessionState.ACTIVE
+        or not await room_people.caller_can_hear_the_agent(
+            lkapi, session.room_name, session.caller_identity
+        )
+    ):
+        _caller_not_ready()
+
+
 @router.post("/join", response_model=schemas.JoinResponse)
 async def join_session(
     body: schemas.JoinRequest,
     request: Request,
-    support: SupportTokenPayload = Depends(require_support_user),
+    support: SupportTokenPayload | None = Depends(optional_support_user),
 ):
-    """Support joins by code or session id. Auth: support user."""
+    """A supporter joins one call.
+
+    With ``join_code``: no sign-in is necessary, but a name is. The first
+    supporter uses up the code (services/join_guard.py has the limits). With
+    ``session_id``: auth support user.
+    """
+    if support is None and body.session_id is not None:
+        _error("sign_in_required", "Sign in with Google to join by this link",
+               status.HTTP_401_UNAUTHORIZED)
+
     ip = client_ip(request)
+    # Separate counters: people without sign-in must not use up the limit of
+    # signed-in supporters behind the same address.
     if not await check_rate_limit(
-        key=f"join:ip:{ip}", limit=100, window_seconds=3600
+        key=f"join:ip:{ip}" if support else f"join-guest:ip:{ip}", limit=100, window_seconds=3600
     ):
         _error(
             "rate_limit",
             "Too many join attempts from this IP",
             status.HTTP_429_TOO_MANY_REQUESTS,
         )
-    if not await check_rate_limit(
+    if support is not None and not await check_rate_limit(
         key=f"join:user:{support.user_id}", limit=10, window_seconds=60
     ):
         _error(
@@ -305,48 +440,53 @@ async def join_session(
             "Exactly one of join_code or session_id must be set",
         )
 
+    if support is None:
+        name = require_unverified_name(body.display_name)
+    else:
+        # Older apps send no name; the account has one.
+        name = require_name(
+            body.display_name, support.display_name, support.email.partition("@")[0]
+        )
+
     lkapi: api.LiveKitAPI = request.app.state.lkapi
+    session_id = body.session_id
+    if session_id is None:
+        session_id = await join_guard.look_up(
+            body.join_code or "",
+            ip,
+            signed_in=support is not None,
+            token_hash=_hash_support_token(body.device_secret) if body.device_secret else None,
+        )
+
+    if support is None:
+        await _check_unverified_join(lkapi, session_id)
+        if body.consent is None:
+            raise consent.required_error()
 
     async with AsyncSessionLocal() as db:
-        if body.session_id is not None:
-            session_result = await db.execute(
-                select(Session)
-                .where(Session.id == body.session_id)
-                .where(Session.state.in_([SessionState.PENDING, SessionState.ACTIVE]))
-            )
-        else:
-            code = normalize_code(body.join_code or "")
-            if len(code) != settings.join_code_length:
-                _error(
-                    "code_not_found", "Invalid join code length", status.HTTP_404_NOT_FOUND
-                )
-            session_result = await db.execute(
-                select(Session)
-                .where(Session.join_code == code)
-                .where(Session.state.in_([SessionState.PENDING, SessionState.ACTIVE]))
-            )
-        session = session_result.scalar_one_or_none()
-        if session is None:
+        # The lock decides between two supporters with the same code: the second
+        # one waits here and then sees that the code is used.
+        session = await db.get(Session, session_id, with_for_update=True)
+        if session is None or session.state not in (SessionState.PENDING, SessionState.ACTIVE):
             _error("code_not_found", "Join code not found", status.HTTP_404_NOT_FOUND)
         assert session is not None
+        if session.support_identity is not None:
+            person = await _joined_before(db, session, support, body.device_secret)
+            if person is None:
+                _error(
+                    "role_occupied", "Support role is already occupied", status.HTTP_409_CONFLICT
+                )
+            assert person is not None and body.device_secret is not None
+            return _join_response(session, person.display_name, body.device_secret)
 
-        # Session-id joins follow operator links that may outlive the 6-char
-        # code, so the join-code TTL only applies to code-based joins.
-        if body.session_id is None and (
-            session.join_code_expires_at
-            and session.join_code_expires_at < datetime.now(UTC)
-        ):
-            _error("code_expired", "Join code has expired", status.HTTP_410_GONE)
-
-        if session.state not in (SessionState.PENDING, SessionState.ACTIVE):
-            _error("session_not_joinable", "Session is not joinable", status.HTTP_409_CONFLICT)
-
-        support_identity = make_support_identity(support.user_id)
-        if session.support_identity and session.support_identity != support_identity:
-            _error("role_occupied", "Support role is already occupied", status.HTTP_409_CONFLICT)
+        support_identity = (
+            make_support_identity(support.user_id)
+            if support is not None
+            else make_unverified_support_identity()
+        )
 
         # Before any change to the session: a supporter who does not agree
-        # leaves no trace except the stored answer.
+        # leaves no trace except the stored answer, and the code stays valid.
         await consent.check_answer(
             db,
             request,
@@ -354,83 +494,87 @@ async def join_session(
             role=consent.SUPPORT,
             session_id=session.id,
             identity=support_identity,
-            display_name=body.display_name,
+            display_name=name,
         )
 
+        support_token = body.device_secret or secrets.token_urlsafe(32)
+        now = datetime.now(UTC)
         session.support_identity = support_identity
-        session.support_user_id = support.user_id
+        session.support_user_id = support.user_id if support is not None else None
+        session.support_token_hash = _hash_support_token(support_token)
+        session.join_code_used_at = now
+        # The unique index also enforces one support per session.
+        db.add(
+            SessionParticipant(
+                session_id=session.id,
+                role=ParticipantRole.SUPPORT,
+                identity=support_identity,
+                display_name=name,
+                verified=support is not None,
+                joined_at=now,
+            )
+        )
+        await db.flush()
 
         # If the caller has not yet consented, the session is still pending.
-        # We allow support to join early so they are ready; the room only exists
-        # after consent. State transitions happen via webhooks once the caller
-        # connects.
+        # We allow signed-in support to join early so they are ready; the room
+        # only exists after consent. State transitions happen via webhooks once
+        # the caller connects.
         if session.state == SessionState.PENDING:
             session.state = SessionState.ACTIVE
             await _start_room(lkapi, session)
-        else:
-            # Ensure room metadata reflects the updated session.
-            await dispatch.update_room_metadata(lkapi, session)
 
-        # Upsert participant row. The unique index enforces one support per session.
-        existing_support = await db.execute(
-            select(SessionParticipant).where(
+        # Commit before the answer of LiveKit is necessary: other requests wait for
+        # this row.
+        await db.commit()
+        metrics.JOINS_ATTEMPTED.labels(result="success").inc()
+        response = _join_response(session, name, support_token)
+
+    try:
+        await dispatch.update_room_metadata(lkapi, session)
+    except Exception as exc:  # noqa: BLE001 -- the agent reads the session again by itself
+        logger.warning("room metadata not updated after a support join: %s", exc)
+    return response
+
+
+@router.post("/{session_id}/support/reconnect", response_model=schemas.LiveKitCredentials)
+async def reconnect_support(session_id: uuid.UUID, request: Request):
+    """New LiveKit token for the supporter's device, for the same identity.
+
+    Auth: the ``support_session_token`` from the join, as the bearer token. It
+    works only while the call is on.
+    """
+    token = bearer_from_request(request) or ""
+    async with AsyncSessionLocal() as db:
+        session = await db.get(Session, session_id)
+        if (
+            session is None
+            or session.support_token_hash is None
+            or not hmac.compare_digest(session.support_token_hash, _hash_support_token(token))
+        ):
+            _error("unauthorized", "This device cannot reconnect to the call",
+                   status.HTTP_401_UNAUTHORIZED)
+        assert session is not None
+        if session.state != SessionState.ACTIVE or session.ended_at is not None:
+            _error("call_ended", "The call has ended", status.HTTP_410_GONE)
+        # Only after the check of the token: nobody else can use up this limit.
+        if not await check_rate_limit(
+            key=f"support-reconnect:{session_id}", limit=10, window_seconds=60
+        ):
+            _error("rate_limit", "Too many new connections. Wait a minute and try again.",
+                   status.HTTP_429_TOO_MANY_REQUESTS)
+        if await consent.session_version(db, session.id, consent.SUPPORT) is None:
+            raise consent.required_error()
+        result = await db.execute(
+            select(SessionParticipant.display_name).where(
                 SessionParticipant.session_id == session.id,
                 SessionParticipant.role == ParticipantRole.SUPPORT,
             )
         )
-        if existing_support.scalar_one_or_none() is not None:
-            _error("role_occupied", "Support role is already occupied", status.HTTP_409_CONFLICT)
-
-        participant = SessionParticipant(
-            session_id=session.id,
-            role=ParticipantRole.SUPPORT,
-            identity=support_identity,
-            display_name=body.display_name,
-            joined_at=datetime.now(UTC),
-        )
-        db.add(participant)
-
-        await db.commit()
-
-        caller_display_name = None
-        caller_result = await db.execute(
-            select(SessionParticipant).where(
-                SessionParticipant.session_id == session.id,
-                SessionParticipant.role == ParticipantRole.CALLER,
-            )
-        )
-        caller_participant = caller_result.scalar_one_or_none()
-        if caller_participant:
-            caller_display_name = caller_participant.display_name
-
-        expires_at = datetime.now(UTC) + timedelta(
-            seconds=settings.livekit_token_ttl_seconds
-        )
-        token = build_token(
-            room_name=session.room_name,
-            identity=support_identity,
-            role=ParticipantRole.SUPPORT,
-            display_name=body.display_name,
-            session_id=session.id,
-            ttl_seconds=settings.livekit_token_ttl_seconds,
-        )
-
-        response = schemas.JoinResponse(
-            session_id=session.id,
-            livekit=schemas.LiveKitCredentials(
-                ws_url=settings.livekit_url,
-                token=token,
-                room_name=session.room_name,
-                identity=support_identity,
-                expires_at=expires_at,
-            ),
-            ai_enabled=session.ai_enabled,
-            agent_mode=session.agent_mode,
-            recording_enabled=session.recording_enabled,
-            caller_display_name=caller_display_name,
-        )
-        metrics.JOINS_ATTEMPTED.labels(result="success").inc()
-        return response
+        name = result.scalar_one_or_none()
+    # Also without the agent in the room: the token of a supporter without sign-in
+    # permits only listening, until the agent is back and repeats the notice.
+    return _support_credentials(session, name)
 
 
 @router.post("/{session_id}/token/refresh", response_model=schemas.LiveKitCredentials)
@@ -450,6 +594,9 @@ async def refresh_token(
         assert session is not None
         assert session.caller_identity is not None
 
+        if session.ended_at is not None:
+            _error("call_ended", "The call has ended", status.HTTP_410_GONE)
+
         # A token lets the caller publish, so it needs the same "yes" as the
         # first one. Any accepted version counts: a call that started under an
         # older text must survive a deploy.
@@ -463,7 +610,7 @@ async def refresh_token(
             room_name=session.room_name,
             identity=session.caller_identity,
             role=ParticipantRole.CALLER,
-            display_name=None,
+            display_name=session.caller_name,
             session_id=session.id,
             ttl_seconds=settings.livekit_token_ttl_seconds,
         )
@@ -518,6 +665,7 @@ async def get_session(
                     role=p.role,
                     identity=p.identity,
                     display_name=p.display_name,
+                    verified=p.verified,
                     joined_at=p.joined_at,
                     left_at=p.left_at,
                 )
@@ -545,11 +693,17 @@ async def get_session(
 async def end_session(
     session_id: uuid.UUID,
     request: Request,
-    caller: CallerTokenPayload = Depends(require_caller_session),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
-    """Delete the LiveKit room, which cascades to egress and the agent job."""
-    if caller.session_id != session_id:
-        _error("forbidden", "Token does not authorize this session", status.HTTP_403_FORBIDDEN)
+    """Delete the LiveKit room, which cascades to egress and the agent job.
+
+    Auth: the caller, or the service key when the caller asks the agent to end
+    the call.
+    """
+    if not is_service_key(request.headers.get("X-Service-Key")):
+        caller = require_caller_session(credentials)
+        if caller.session_id != session_id:
+            _error("forbidden", "Token does not authorize this session", status.HTTP_403_FORBIDDEN)
 
     lkapi: api.LiveKitAPI = request.app.state.lkapi
 
@@ -559,6 +713,11 @@ async def end_session(
             _error("not_found", "Session not found", status.HTTP_404_NOT_FOUND)
         assert session is not None
 
+        # First the state: nobody can come back while the room closes.
+        session.state = SessionState.COMPLETED
+        session.ended_at = datetime.now(UTC)
+        await db.commit()
+
         try:
             await lkapi.room.delete_room(api.DeleteRoomRequest(room=session.room_name))
         except TwirpError as exc:
@@ -567,9 +726,6 @@ async def end_session(
             if exc.status != status.HTTP_404_NOT_FOUND:
                 raise
             logger.info("end_session: room %s already gone", session.room_name)
-        session.state = SessionState.COMPLETED
-        session.ended_at = datetime.now(UTC)
-        await db.commit()
 
     return {"status": "ending"}
 
@@ -613,6 +769,8 @@ async def purge_session_data(
         # Clear sensitive fields but keep the skeleton row.
         session.state = SessionState.PURGED
         session.join_code = None
+        session.caller_name = None
+        session.support_token_hash = None
         session.caller_identity = None
         session.support_identity = None
         session.support_user_id = None

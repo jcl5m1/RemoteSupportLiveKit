@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 
 from livekit import rtc
 from livekit.agents import llm
@@ -92,6 +93,23 @@ NO_FRAME = (
 
 # Send a frame at most this size to the LLM (pixels on the longer side).
 MAX_SIDE = 1024
+# With the camera on, a request waits this long for the first frame.
+FIRST_FRAME_SECONDS = 1.0
+# An older frame is not what the caller shows now: the video stopped.
+MAX_FRAME_AGE = 5.0
+# An early answer (made before the end of the turn) with an older picture than
+# this is made again.
+MAX_EARLY_AGE = 2.0
+
+
+def is_blank(frame: rtc.VideoFrame) -> bool:
+    """True for the fully black frames that some clients send until the camera
+    starts. A real picture, also of a dark room, has some light in it."""
+    if frame.type != rtc.VideoBufferType.I420:
+        return False
+    light = memoryview(frame.data).cast("B")[: frame.width * frame.height]
+    step = max(1, len(light) // 2000)
+    return max(light[::step], default=0) <= 16  # 16 is black in video
 
 
 class CallerCamera:
@@ -100,9 +118,66 @@ class CallerCamera:
     def __init__(self, identity: str) -> None:
         self._identity = identity
         self._task: asyncio.Task | None = None
-        self.latest: rtc.VideoFrame | None = None
+        self._room: rtc.Room | None = None
+        self._frame: rtc.VideoFrame | None = None
+        self._frame_at = 0.0
+        self._arrived = asyncio.Event()
+
+    @property
+    def latest(self) -> rtc.VideoFrame | None:
+        return self._frame if self.stamp is not None else None
+
+    @latest.setter
+    def latest(self, frame: rtc.VideoFrame | None) -> None:
+        self._frame, self._frame_at = frame, time.monotonic()
+        if frame is None:
+            self._arrived.clear()
+        else:
+            self._arrived.set()
+
+    @property
+    def stamp(self) -> float | None:
+        """When the frame came that a request would get now. None: no frame."""
+        if self._frame is None or time.monotonic() - self._frame_at > MAX_FRAME_AGE:
+            return None
+        return self._frame_at
+
+    @property
+    def is_on(self) -> bool:
+        """The caller sends video, also if no frame is here yet."""
+        caller = self._room.remote_participants.get(self._identity) if self._room else None
+        return caller is not None and any(
+            p.kind == rtc.TrackKind.KIND_VIDEO and not p.muted
+            for p in caller.track_publications.values()
+        )
+
+    async def wait_for_frame(self) -> None:
+        """A caller can ask before the first frame is here. Camera off: no wait."""
+        if self.stamp is not None or not self.is_on:
+            return
+        self._arrived.clear()  # a frame that is too old
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._arrived.wait(), FIRST_FRAME_SECONDS)
+
+    def outdated(self, stamp: float | None) -> bool:
+        """True if a request with the frame of ``stamp`` (None: without a frame)
+        is not what a request would be now."""
+        now = self.stamp
+        if stamp is None or now is None:
+            return stamp is not now
+        return now - stamp > MAX_EARLY_AGE
 
     def attach(self, room: rtc.Room) -> None:
+        self._room = room
+
+        @room.on("track_muted")
+        def _on_muted(participant, publication) -> None:
+            if (
+                participant.identity == self._identity
+                and publication.kind == rtc.TrackKind.KIND_VIDEO
+            ):
+                self.latest = None  # the caller switched the camera off
+
         @room.on("track_subscribed")
         def _on_subscribed(track, _publication, participant) -> None:
             self._maybe_watch(track, participant)
@@ -133,7 +208,7 @@ class CallerCamera:
         stream = rtc.VideoStream(track)
         try:
             async for event in stream:
-                self.latest = event.frame
+                self.latest = None if is_blank(event.frame) else event.frame
         except asyncio.CancelledError:
             raise
         except Exception:
