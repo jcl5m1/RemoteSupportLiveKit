@@ -86,10 +86,10 @@ scripts/gemma/alarm-remote.sh remove 28palomas-rtx3090
   When memory is critical, the health monitor stops other jobs first. A job with
   prio prod is its last but one choice, and then systemd starts Gemma again.
 - **Slot:** Gemma has its own class (`rs-gemma`), not the `gpu` slot. A job of
-  60 GiB can run beside it. A larger job needs an agreed window (`live pause`).
+  about 55 to 60 GiB can run beside it (less when other jobs run). A larger job needs an agreed window (`live pause`).
 - **Restart:** after a crash, when Gemma does not answer 4 checks in a row, and at
   boot (user unit with linger). Before the start it waits for 30 GiB of free
-  memory, because heavy does not count GPU memory on this machine.
+  memory. heavy counts the GPU memory (#2736), but it does not limit it.
 - **Alarm:** `alarm.sh` on gx10 asks for one token from the production server every
   3 minutes. `alarm-remote.sh` on 28palomas looks every 5 minutes if gx10 and that
   check are alive. Thus an alarm also comes when all of gx10 is off.
