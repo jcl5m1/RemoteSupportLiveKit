@@ -348,7 +348,7 @@ async def _run_session(
             api.RoomParticipantIdentity(room=ctx.room.name, identity=identity)
         ),
         answers=agent._may_answer,
-        on_gate=lambda: set_mode(state.mode),  # the prompt
+        on_gate=lambda: _refresh_prompt(set_mode, state),
         delete_room=lambda: rooms.delete_room(api.DeleteRoomRequest(room=ctx.room.name)),
         on_error=lambda exc: reporter.error("join_notice", exc),
     )
@@ -397,6 +397,14 @@ def _mode_at_start(room: rtc.Room, state: SessionState) -> AgentMode:
     if state.caller_identity in people:
         return AgentMode.SOLO
     return state.mode
+
+
+async def _refresh_prompt(
+    set_mode: Callable[[AgentMode], Awaitable[None]], state: SessionState
+) -> None:
+    """Read the mode only when this runs. The room calls its handlers in no fixed order,
+    so at a join or a leave the mode possibly changes after the call of this function."""
+    await set_mode(state.mode)
 
 
 def _wire_mode_transitions(

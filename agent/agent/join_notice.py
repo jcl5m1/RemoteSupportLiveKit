@@ -33,6 +33,7 @@ import re
 import time
 import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from livekit import rtc

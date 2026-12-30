@@ -31,7 +31,7 @@ from agent.join_notice import (
     notice_text,
     spoken_name,
 )
-from agent.main import SupportAgent, _mode_at_start, _wire_mode_transitions
+from agent.main import SupportAgent, _mode_at_start, _refresh_prompt, _wire_mode_transitions
 from agent.prompts import (
     SUPPORT_FACING,
     UNVERIFIED_SUPPORT_FACING,
@@ -1674,13 +1674,20 @@ def test_the_prompt_while_the_supporter_waits():
         assert compose_instructions(mode, supporter_waits=True) == compose_instructions(mode)
 
 
-async def test_the_prompt_follows_the_gate(quick):
+@pytest.mark.parametrize("notice_first", [True, False])
+async def test_the_prompt_follows_the_gate(quick, notice_first):
     async with _Call() as call:
         room = call.room
         agent = SupportAgent(call.state, sink=_FakeSink())
         set_mode = _wire_mode_transitions(SimpleNamespace(room=room), None, agent, call.state, None)
-        # main.py wires the mode first; the event order decides.
-        call.notice._on_gate = lambda: set_mode(call.state.mode)
+        call.notice._on_gate = lambda: _refresh_prompt(set_mode, call.state)
+        # The room keeps its handlers in a set: test both orders.
+        for event in ("participant_connected", "participant_disconnected"):
+            room._events[event] = sorted(
+                room._events[event],
+                key=lambda f: ("JoinNotice" in f.__qualname__) is not notice_first,
+            )
+            assert len(room._events[event]) == 2
         call.speaker.hold = True
         room.join(UNVERIFIED)
         await asyncio.sleep(0.05)
@@ -1688,3 +1695,11 @@ async def test_the_prompt_follows_the_gate(quick):
         call.speaker.release()
         await call.settle()
         assert "silent listener" in agent.instructions
+        call.speaker.hold = True
+        room.join(leaver := _person("support-guest-2", "Eve", "false"))
+        room.leave(leaver)
+        room.leave(UNVERIFIED)
+        await asyncio.sleep(0.05)
+        assert call.state.mode is AgentMode.SOLO and not call.state.supporter_waits
+        assert "silent listener" not in agent.instructions
+        call.speaker.release()
