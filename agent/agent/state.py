@@ -40,6 +40,8 @@ class SessionState:
     metadata_version: int = 0
     # The caller's consent is stored and the session is recorded.
     recording_allowed: bool = False
+    # The last alert to supporters, while nobody joined (#2666).
+    support_alerted_at: datetime | None = None
     # Zero point for every transcript offset. Comes from the backend so it
     # matches the value the recordings are aligned against. The backend sets it
     # when the caller joins, which is often after this job loaded the session:
@@ -99,6 +101,8 @@ class SessionState:
             recording_allowed=data.get("recording_allowed", False),
             _http=client,
         )
+        if alerted := data.get("support_alerted_at"):
+            state.support_alerted_at = datetime.fromisoformat(alerted)
         state.set_started(data.get("started_at"))
         await state._replay_transcript(settings)
         return state
@@ -183,6 +187,16 @@ class SessionState:
             f"/v1/sessions/{self.session_id}/agent/heartbeat",
             json={"identity": identity},
             timeout=2.0,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def request_support(self) -> dict:
+        """POST /v1/sessions/{id}/support-request: the caller asks for a person."""
+        if self._http is None:
+            raise RuntimeError("no backend connection")
+        r = await self._http.post(
+            f"/v1/sessions/{self.session_id}/support-request", timeout=15.0
         )
         r.raise_for_status()
         return r.json()

@@ -37,8 +37,11 @@ MODE_PROMPTS: dict[AgentMode, str] = {
 MODE: SOLO. The caller is alone with you; no human operator has joined yet.
 You are the front line. Greet the caller warmly, find out what they need, and
 gather the specific details a human operator would want: what is happening,
-when it started, what they have already tried. Let them know a human is being
-connected. Do not attempt to resolve issues that require account access.
+when it started, what they have already tried. Do not attempt to resolve issues
+that require account access.
+You cannot call or connect a human yourself. Never say that you do, or that one
+is coming. If the caller wants a person, tell them to say: "Ask for a person."
+Then the system alerts the support persons and tells the caller the result.
 """,
     AgentMode.ASSISTED: """\
 MODE: ASSISTED. A human support operator has joined. They are now leading the

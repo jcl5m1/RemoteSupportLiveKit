@@ -662,7 +662,14 @@ class JoinNotice:
     async def _say(self, text: str) -> None:
         await self._speak(text, timeout=30)
 
-    async def _speak(self, text: str, *, timeout: float, **options) -> bool:
+    async def say_fixed(self, text: str) -> None:
+        """Fixed text that belongs to the conversation (person_request.py): the
+        transcript and the LLM get it too."""
+        await self._speak(text, timeout=30, remember=True)
+
+    async def _speak(
+        self, text: str, *, timeout: float, remember: bool = False, **options
+    ) -> bool:
         """Speak also with the AI off, then restore the switch.
 
         The caller cannot interrupt these short texts: the end of the caller's own
@@ -673,7 +680,7 @@ class JoinNotice:
         handle = None
         try:
             handle = self._session.say(
-                text, allow_interruptions=False, add_to_chat_ctx=False, **options
+                text, allow_interruptions=False, add_to_chat_ctx=remember, **options
             )
             await asyncio.wait_for(handle.wait_for_playout(), timeout)
             return not handle.interrupted

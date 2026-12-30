@@ -38,6 +38,7 @@ from .control import ControlPlane
 from .failures import AnswerWatch, FailureReporter, wire_failure_sources
 from .feedback import FeedbackFlow
 from .join_notice import JoinNotice
+from .person_request import PersonRequest
 from .prompts import compose_instructions, is_direct_address
 from .replay import RESUMED
 from .state import AgentMode, SessionState
@@ -74,6 +75,7 @@ class SupportAgent(Agent):
         self._turn_checked: str | None = None  # id of the turn that passed the hook
         self.feedback: FeedbackFlow | None = None  # set when the session exists
         self.join_notice: JoinNotice | None = None
+        self.person_request: PersonRequest | None = None
         super().__init__(
             instructions=self._with_vision(
                 compose_instructions(state.mode, support_unverified=state.support_unverified)
@@ -125,7 +127,7 @@ class SupportAgent(Agent):
                 last.id != self._turn_checked
                 and any(
                     flow is not None and flow.claims(text)
-                    for flow in (self.feedback, self.join_notice)
+                    for flow in (self.feedback, self.join_notice, self.person_request)
                 )
             )
             if self._early_refused:
@@ -162,6 +164,12 @@ class SupportAgent(Agent):
         # Before the gates below: feedback also works with the AI off and
         # without a wake phrase.
         if self.feedback is not None and self.feedback.on_turn(new_message):
+            raise agents.StopResponse()
+
+        # "I want to talk to a person": the answer is fixed text.
+        if self.person_request is not None and self.person_request.on_turn(
+            new_message.text_content or ""
+        ):
             raise agents.StopResponse()
 
         if not self._may_answer(new_message.text_content or ""):
@@ -338,6 +346,14 @@ async def _run_session(
     agent.join_notice.attach()
     agent.join_notice.start_heartbeat()
     ctx.add_shutdown_callback(agent.join_notice.stop_heartbeat)
+    agent.person_request = PersonRequest(
+        state=state,
+        room=ctx.room,
+        say=agent.join_notice.say_fixed,
+        on_error=lambda exc: reporter.error("person_request", exc),
+    )
+    agent.person_request.attach()
+    ctx.add_shutdown_callback(agent.person_request.aclose)
     await control.start_heartbeat()
 
     # In SOLO mode the instructions tell the agent to greet; because the input
