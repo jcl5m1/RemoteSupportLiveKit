@@ -63,6 +63,7 @@ class AgentSettings(BaseSettings):
     llm_first_token_seconds: float = 4.0
     llm_probe_seconds: float = 5.0
     llm_max_tokens: int = 300
+    llm_temperature: float = 0.2  # low: fewer invented details
     local_tts_url: str = "http://100.87.240.10:8400"
     # End-of-turn detector: "auto" (LiveKit Inference v1, falling back to the
     # on-device model) or "v1-mini" (always on-device, needs no LiveKit Cloud).

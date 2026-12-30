@@ -97,6 +97,7 @@ def _local_llm(spec: str, settings: AgentSettings, client) -> llm.LLM:
         model=spec[len(PREFIX):],
         client=client,
         max_completion_tokens=settings.llm_max_tokens,
+        temperature=settings.llm_temperature,
         # Gemma 4: answer at once, without a thinking part.
         extra_body={"chat_template_kwargs": {"enable_thinking": False}},
     )

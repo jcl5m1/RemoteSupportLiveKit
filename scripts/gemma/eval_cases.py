@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 
 W, H = 1024, 768
 WALL, TABLE = (206, 203, 196), (150, 118, 86)
@@ -118,7 +118,12 @@ def wall():
 
 
 def dark(im):
-    return ImageEnhance.Brightness(im).enhance(0.05)
+    """Too dark to read: the noise of the camera is stronger than the picture.
+    (At 5% brightness without noise, Gemma still read the text correctly.)"""
+    noise = Image.effect_noise(im.size, 14).convert("RGB")
+    return ImageChops.subtract(
+        ImageChops.add(ImageEnhance.Brightness(im).enhance(0.01), noise), Image.new("RGB", im.size, (118,) * 3)
+    )
 
 
 def blur(im, radius=26):

@@ -37,7 +37,7 @@ from .prompts import compose_instructions, is_direct_address
 from .state import AgentMode, SessionState
 from .support_transcriber import SupportTranscriber
 from .transcript_sink import TranscriptSink
-from .vision_input import VISION_NOTE, CallerCamera
+from .vision_input import NO_CAMERA_NOTE, NO_FRAME, VISION_NOTE, CallerCamera
 
 logger = logging.getLogger("support-agent")
 
@@ -63,7 +63,7 @@ class SupportAgent(Agent):
         super().__init__(instructions=self._with_vision(compose_instructions(state.mode)))
 
     def _with_vision(self, instructions: str) -> str:
-        return instructions + VISION_NOTE if self._camera is not None else instructions
+        return instructions + (VISION_NOTE if self._camera is not None else NO_CAMERA_NOTE)
 
     async def update_instructions(self, instructions: str) -> None:
         # Mode changes (main.py, control.py) recompose the prompt; keep the note.
@@ -96,6 +96,7 @@ class SupportAgent(Agent):
             raise agents.StopResponse()
         if self._camera is not None and not self._camera.add_to(new_message):
             logger.info("vision on, but no caller camera frame for this turn")
+            new_message.content.append(NO_FRAME)
         if self._watch is not None:
             self._watch.expect_answer()
 

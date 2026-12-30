@@ -68,6 +68,26 @@ def make_client(
     )
 
 
+def newest_picture_only(chat_ctx: llm.ChatContext) -> llm.ChatContext:
+    """A copy with only the newest picture. An old picture can be out of date,
+    and the server refuses a request with too many pictures."""
+    copy = chat_ctx.copy()
+    found = False
+    for i in range(len(copy.items) - 1, -1, -1):
+        item = copy.items[i]
+        if not isinstance(item, llm.ChatMessage):
+            continue
+        if not any(isinstance(c, llm.ImageContent) for c in item.content):
+            # A caller turn without a picture also makes older pictures old.
+            found = found or item.role == "user"
+            continue
+        if found:
+            kept = [c for c in item.content if not isinstance(c, llm.ImageContent)]
+            copy.items[i] = item.model_copy(update={"content": kept})
+        found = True
+    return copy
+
+
 class GuardedLLM(llm.LLM):
     """``inner`` with a time limit and a spoken message. ``inner=None``: no
     usable LLM is configured, so each turn gets the message."""
@@ -194,7 +214,7 @@ class _GuardedStream(llm.LLMStream):
         sent = False
         try:
             stream = guard._inner.chat(
-                chat_ctx=self._chat_ctx,
+                chat_ctx=newest_picture_only(self._chat_ctx),
                 tools=self._tools,
                 conn_options=APIConnectOptions(max_retry=0, timeout=guard._first),
                 **self._extra,
