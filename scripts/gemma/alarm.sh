@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # Alarm when Gemma does not answer the production server (#2634).
 #
-# It asks for a real short answer FROM THE SERVER, through the tunnel, as the
-# agent does. Thus it finds a fault of Gemma, the tunnel, the key and the
-# network. rs-gemma-alarm.timer runs it (testmode.sh live on).
+# It asks FROM THE SERVER, through the tunnel, as the agent does.
+# rs-gemma-alarm.timer runs it every 3 minutes (testmode.sh live on).
+# Most checks use /health: it finds a fault of Gemma, the tunnel and the network, and
+# it is no use of the model. A real answer stops lower GPU jobs for about 75 s (#2807),
+# so only every fifth check asks for one. It also finds a wrong key and a slow or hung
+# model. After a slow or failed check, each check asks for a real answer.
 # The alarm is a worklog message. It repeats every 6 hours, and a message says
 # when Gemma answers again.
 #
 # Two more alarms (#2789):
 # - Slow: the answer of 24 tokens (about the plan and the first words of a real
-#   answer) needs more than SLOW_SECONDS in SLOW_CHECKS checks in a row. The alarm
-#   names the other GPU jobs. A check does not count when Gemma had other requests
+#   answer) needs more than SLOW_SECONDS, SLOW_CHECKS times in a row. After the first
+#   slow answer, the same check asks again at once. The alarm names the other GPU jobs. A check does not count when Gemma had other requests
 #   and there is no call: those are our own tests.
 # - Gap: the tunnel was down for GAP_SECONDS or more between two checks.
 #   testmode.sh and tunnel.sh write the times to tunnel.log.
@@ -31,12 +34,14 @@ TO=${ALARM_TO:-ci-remotesupportlivekit@gx10-645d}
 SLOW=$STATE-slow          # "slow checks in a row, fast checks in a row"
 SLOW_SENT=$STATE-slow-sent
 SEEN=$STATE-requests      # finished requests of Gemma after our last check
+HEALTH=$STATE-health      # checks with /health after the last real answer
 GAP_SENT=$STATE-gap-sent  # its time: gaps before it are reported
 TUNNEL_LOG=${GEMMA_TUNNEL_LOG:-${GEMMA_HOME:-$HOME/rs-gemma}/tunnel.log}
 LOCAL=${GEMMA_SOCK:-${GEMMA_HOME:-$HOME/rs-gemma}/run/llm.sock}
-SLOW_SECONDS=${SLOW_SECONDS:-3}
+SLOW_SECONDS=${SLOW_SECONDS:-2}   # normal: 1.0 s (15 answers, 2026-12-31)
 SLOW_CHECKS=${SLOW_CHECKS:-3}
 GAP_SECONDS=${GAP_SECONDS:-60}
+HEALTH_CHECKS=${HEALTH_CHECKS:-4}   # between two real answers
 
 # Prints the seconds of the answer, measured on the server (without our SSH).
 # The key goes through stdin on both sides, so ps does not show it.
@@ -48,6 +53,18 @@ answers() {
       -d '{\"model\":\"gemma\",\"max_tokens\":24,\"messages\":[{\"role\":\"user\",\"content\":\"Count from 1 to 30.\"}]}' \
       http://gemma/v1/chat/completions" 2>/dev/null
 }
+
+healthy() {
+  ssh -n -i "$KEY" -o BatchMode=yes -o ConnectTimeout=10 "$HOST" \
+    "sudo curl -fsS -m 5 -o /dev/null --unix-socket '$SOCK' http://gemma/health" 2>/dev/null
+}
+slow_count() { local n=0; read -r n _ 2>/dev/null <"$SLOW" || true; echo "${n:-0}"; }
+# True when this check must ask for a real answer.
+real_due() {
+  [ ! -e "$HEALTH" ] || [ -e "$STATE" ] || [ -e "$SLOW_SENT" ] || [ "$(slow_count)" != 0 ] ||
+    [ "$(cat "$HEALTH")" -ge "$HEALTH_CHECKS" ]
+}
+note_requests() { local n; n=$(requests); echo "${n% *}" >"$SEEN"; }
 
 # Finished and running requests of Gemma. It needs no answer of the model.
 requests() {
@@ -89,7 +106,7 @@ check_slow() {  # $1: seconds of the answer, $2: requests before it
     slow=$((slow + 1)) fast=0
     echo "slow: $1 s ($slow in a row)"
     if [ "$slow" -ge "$SLOW_CHECKS" ] && ! recent "$SLOW_SENT"; then
-      send "Alarm: Gemma is slow. A short answer needed more than $SLOW_SECONDS s in $slow checks in a row (now $1 s). After 4 s without text, callers hear that the AI is not available. Other jobs on the GPU of gx10: $(gpu_jobs). Do not stop a job of another agent: ask its owner. Guide: docs/14-gemma.md (#2789)." &&
+      send "Alarm: Gemma is slow. A short answer needed more than $SLOW_SECONDS s $slow times in a row (now $1 s). After 4 s without text, callers hear that the AI is not available. Other jobs on the GPU of gx10: $(gpu_jobs). Do not stop a job of another agent: ask its owner. Guide: docs/14-gemma.md (#2789)." &&
         touch "$SLOW_SENT"
     fi
   else
@@ -131,13 +148,31 @@ mkdir -p "$(dirname "$HEARTBEAT")"
 case $(cat "$MODE" 2>/dev/null) in
   paused*) echo "paused $(date +%s)" >"$HEARTBEAT"; echo "agreed window, no check"; exit 0 ;;
 esac
+if ! real_due && healthy; then
+  echo $(($(cat "$HEALTH") + 1)) >"$HEALTH"
+  echo "ok $(date +%s)" >"$HEARTBEAT"; echo "ok (/health)"
+  note_requests
+  check_gaps
+  exit 0
+fi
 for try in 1 2 3; do
   before=$(requests)
   if seconds=$(answers); then
     if [ -e "$STATE" ]; then send "Gemma answers the production server again (#2634)." && rm -f "$STATE"; fi
     echo "ok $(date +%s)" >"$HEARTBEAT"; echo "ok ${seconds:-0} s"
+    echo 0 >"$HEALTH"
+    was=$(slow_count)
     check_slow "${seconds:-0}" "$before"
-    after=$(requests); echo "${after% *}" >"$SEEN"
+    note_requests
+    # Slow: ask again at once. The count stays the same when only our own tests use Gemma.
+    while now=$(slow_count); [ "$now" -gt "$was" ] && [ "$now" -lt "$SLOW_CHECKS" ]; do
+      was=$now
+      sleep "${REPEAT_SECONDS:-5}"
+      before=$(requests)
+      seconds=$(answers) || break   # the next check asks for a real answer again
+      check_slow "${seconds:-0}" "$before"
+      note_requests
+    done
     check_gaps
     exit 0
   fi

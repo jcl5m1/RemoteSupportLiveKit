@@ -74,6 +74,9 @@ Look first, on the VM: `sudo grep ^LLM_MODEL= agent.env`. If it shows `local:gem
   Then run `scripts/gemma/golive.sh answer` on gx10. `agent:b7e7006` is a fixed tag.
   `agent:before-2755` is the fixed image from before the release `6f393a6` (2026-12-30). It has
   Gemma and the heartbeat, and works with the backend `9bdc59f`.
+- **To undo the first-aid text of #2788 (2026-12-31):** the same commands as for #2742
+  below, with two changes: the list is only `agent:50dc346`, and `before-first-aid` takes
+  the place of `before-2742` (two times). The backend did not change.
 - **To undo the release of #2806, #2793 and #2795 (2026-12-31):** the same commands as for
   #2742 below, with two changes: the list is `agent:7a01799 backend:7a01799`, and
   `before-2806` takes the place of `before-2742` (two times). The release has no migration.

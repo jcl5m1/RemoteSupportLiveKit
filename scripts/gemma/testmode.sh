@@ -235,7 +235,7 @@ EOF
       systemctl --user disable --now rs-gemma-alarm.timer rs-gemma-live.service 2>/dev/null || true
       systemctl --user stop rs-gemma-alarm.service rs-gemma-resume.timer 2>/dev/null || true
       rm -f "$units"/rs-gemma-{live.service,alarm.service,alarm.timer} "${ALARM_STATE:-$HOME/.local/state/rs-gemma-alarm}" "$HOME/.local/state/rs-gemma-heartbeat"
-      rm -f "${ALARM_STATE:-$HOME/.local/state/rs-gemma-alarm}"-{slow,slow-sent,requests,gap-sent,gap-sent-late}
+      rm -f "${ALARM_STATE:-$HOME/.local/state/rs-gemma-alarm}"-{slow,slow-sent,requests,health,gap-sent,gap-sent-late}
       systemctl --user daemon-reload
       echo "live mode is off. If production uses Gemma, callers hear that the AI is not available." ;;
     *) echo "usage: testmode.sh live on|off|pause MIN|resume|guard MIN|guard off" >&2; exit 2 ;;
