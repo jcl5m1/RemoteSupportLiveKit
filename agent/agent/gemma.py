@@ -34,9 +34,10 @@ import openai as openai_sdk
 from livekit.agents import DEFAULT_API_CONNECT_OPTIONS, APIConnectOptions, llm
 
 from . import hints, outage, plan
+from .claims import Claims, can_become_claim
 from .fit import SMALL_TOKENS, fit
 from .hints import with_rule
-from .person_request import HOW_TO_ASK, Wish, find_wish, is_own_text
+from .person_request import HOW_TO_ASK, Wish, alert_went_out, earlier_alert, find_wish, is_own_text
 
 logger = logging.getLogger("support-agent.gemma")
 
@@ -96,8 +97,9 @@ class ReplyFilter:
     - after the answer, how to ask for a person, if the caller asked for one in this
       turn (``alerted``): the alert is out
 
-    Text goes on as soon as it can not be such a sentence: the first sentence
-    without a delay, later ones when they are complete.
+    And false claims, also in the first sentence: agent/claims.py says the truth there.
+
+    A sentence goes on when it is complete. The voice waits for that too.
     """
 
     def __init__(
@@ -107,6 +109,7 @@ class ReplyFilter:
         asked_person: bool = False,
         wants_it: bool = True,
         alerted: bool = False,
+        claims: Claims | None = None,
     ) -> None:
         self._support_ok = support_ok
         self._asked_person = asked_person
@@ -114,7 +117,7 @@ class ReplyFilter:
         self._alerted = alerted
         self._said = ""
         self._held = ""
-        self._first_done = False
+        self._claims = claims or Claims()
 
     def keep_warnings(self) -> None:
         """There is a danger in this turn: "Do not drink it" is not needless."""
@@ -123,17 +126,6 @@ class ReplyFilter:
     def feed(self, text: str) -> str:
         out = ""
         self._held += text
-        if not self._first_done:
-            match = _SENTENCE_END.search(self._held)
-            if match is None:
-                out, self._held = self._held, ""
-                self._said += out
-                # The end of the sentence can be at the end of this piece.
-                self._first_done = bool(re.search(r"[.!?][\"'\u201d]?\s*$", self._said))
-                return out
-            out, self._held = self._held[: match.end()], self._held[match.end():]
-            self._said += out
-            self._first_done = True
         while match := _SENTENCE_END.search(self._held):
             out += self._check(self._held[: match.end()])
             self._held = self._held[match.end():]
@@ -141,9 +133,22 @@ class ReplyFilter:
 
     def flush(self) -> str:
         held, self._held = self._held, ""
-        return self._check(held) if held.strip() else ""
+        out = self._check(held) if held.strip() else ""
+        end = self._claims.end(self._said)
+        self._said += end
+        return out + end
+
+    def lost(self) -> str:
+        """The connection is lost: the words that wait here, if they can not be the start
+        of a false claim. They can be half of an instruction."""
+        held, self._held = self._held, ""
+        return "" if not held.strip() or can_become_claim(held) else self._check(held)
 
     def _check(self, sentence: str) -> str:
+        sentence = self._claims.clean(sentence, self._said)
+        if not self._said.strip():  # the first sentence always stays
+            self._said += sentence
+            return sentence
         if _WARNING.search(self._said) and _MOVE.search(sentence):
             logger.info("left out a camera movement after a warning")
             return ""
@@ -167,6 +172,7 @@ def reply_filter(chat_ctx: llm.ChatContext) -> ReplyFilter:
     """The filter for the answer to the last caller turn of ``chat_ctx``."""
     said_before = picture = False
     question = ""
+    earlier = earlier_alert(chat_ctx)
     for item in chat_ctx.items:
         if not isinstance(item, llm.ChatMessage):
             continue
@@ -178,11 +184,18 @@ def reply_filter(chat_ctx: llm.ChatContext) -> ReplyFilter:
         elif item.role == "user":
             question = item.text_content or ""
             picture = any(isinstance(c, llm.ImageContent) for c in item.content)
+    alerted = find_wish(question, earlier)[0] is Wish.YES
     return ReplyFilter(
         support_ok=not (said_before or picture),
         asked_person=bool(_ASKS_PERSON.search(question)),
         wants_it=bool(_WANTS_IT.search(question)),
-        alerted=find_wish(question)[0] is Wish.YES,
+        alerted=alerted,
+        claims=Claims(
+            asked=alerted,
+            earlier=earlier,
+            sent=alert_went_out(chat_ctx),
+            danger=lambda: outage.advice_for(chat_ctx),
+        ),
     )
 
 
@@ -419,6 +432,7 @@ class _GuardedStream(llm.LLMStream):
             return
 
         self._sent = False
+        self._words = ReplyFilter()
         try:
             async with asyncio.timeout(_TOTAL_S):
                 for limit in (None, SMALL_TOKENS):
@@ -446,14 +460,14 @@ class _GuardedStream(llm.LLMStream):
             code = type(exc).__name__
         guard.mark_down(code)
         if self._sent:
-            self._say(" " + outage.with_advice(self._chat_ctx, outage.CUT_OFF))
+            self._say(f"{self._words.lost()} " + outage.with_advice(self._chat_ctx, outage.CUT_OFF))
         else:
             self._say(guard.message(self._chat_ctx))
 
     async def _answer(self, ctx: llm.ChatContext) -> bool:
         """One request to Gemma. False: it gave no text."""
         guard = self._guard
-        words = reply_filter(self._chat_ctx)
+        words = self._words = reply_filter(self._chat_ctx)
         rule = await self._plan(ctx)
         if rule is not None:
             words.keep_warnings()

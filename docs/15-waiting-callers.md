@@ -58,6 +58,18 @@ a sign-in is there, the end of the call is more important than the request. A re
 a person also closes the question "Do you want to end the call?". While the question is open, the agent does
 not ask about the alert: a "yes" must have one meaning.
 
+"Send the alert again" is always a request (#2806). "Tell them again" is one only after an
+alert in this call, and "Try again" only as the next words after our text about an alert.
+The caller gets the normal result: a new alert, `waiting` or `limit`.
+
+**The LLM can not say that it sent an alert** (`agent/agent/claims.py`). It sometimes said
+"I have sent another alert" when no alert went out. The code takes such words out of the
+reply ("I notified the team", "Someone is on the way", "I'm connecting you now") and says
+the truth: "I have not sent an alert.", or "I sent an alert earlier. I do not know if
+somebody will join." In a danger: "I cannot call anybody. Call the local emergency number
+now." The other words of the sentence stay, first of all an instruction. The rules know only
+common English sentences, so a rare form can still pass.
+
 There is no list of emergency words, because such a list always has gaps. The texts are
 short (at most 18 words), and the caller can interrupt them. A new text replaces an old
 one. When a supporter joins, the text stops and the spoken notice comes.

@@ -22,7 +22,7 @@ import re
 from livekit.agents import llm
 
 from . import hints
-from .person_request import Wish, find_wish, is_own_text
+from .person_request import Wish, earlier_alert, find_wish, is_own_text
 
 GENERAL = "If you or another person is in danger, call the local emergency number now."
 CALL = "Call the local emergency number now."
@@ -263,7 +263,7 @@ def unavailable(chat_ctx: llm.ChatContext, *, still: bool) -> str:
 def _asks_person(chat_ctx: llm.ChatContext) -> bool:
     for item in reversed(chat_ctx.items):
         if isinstance(item, llm.ChatMessage) and item.role == "user":
-            return find_wish(item.text_content or "")[0] is not Wish.NO
+            return find_wish(item.text_content or "", earlier_alert(chat_ctx))[0] is not Wish.NO
     return False
 
 
