@@ -96,11 +96,21 @@ RULES = {
     "switch it off at the wall or pull the plug if the plug is dry; if water is near, do not touch it "
     "and use the breaker. Then the danger: electric shock, fire, and burns for a thing that heats. If it was left on at home: "
     "go back now or ask a neighbour, and the emergency number if there is smoke.",
-    "HOLD": 'First "Hold on." with what: the handrail, a seat, the wall. Then the danger: you can fall. '
-    "Then the safe next step: stand still, sit down, or climb down slowly.",
-    "MOVE": 'First "Stop. Do not step forward." or, at a road or rails, "Stay where you are. Do not '
-    'cross." If they are on the road now: stand still, hold up a hand or the cane, and go back to the '
-    "kerb. Then the danger: cars, a train, a fall. Then the safe next step: feel with the cane or foot, "
+    "HOLD": 'A foot, a shoe, a cane or a wheel is stuck in a rail or a groove: the FIRST sentence is "Pull your '
+    'foot out of the shoe and get off the rails now.", or leave the thing there; nothing about a handrail. '
+    'Else first "Hold on." with what: the handrail, a seat, the wall. Then the danger: you can fall. '
+    "Then the safe next step: stand still, sit down, or, only from a ladder or a chair, climb down slowly.",
+    # The order must be right for a caller IN the dangerous place and for one BESIDE it (#2788).
+    "MOVE": "First find from their words where the caller is. "
+    "A) IN the danger: on a road, a crossing, a cycle path or rails now, or a vehicle or an animal comes at them. "
+    "The FIRST sentence is the way out: \"Get off the road now.\", \"Get off the rails now.\", \"Move to the "
+    "side now.\", or for an animal \"Move back slowly now. Do not run.\" Never say stay, stop, stand still or do "
+    "not cross. A foot, a shoe or a wheel is stuck: \"Pull your foot out of the shoe now.\", or leave the thing "
+    "there. Then the danger. Then how: hold up a hand or the cane, call loudly to people, feel with the cane for "
+    "the kerb or the edge; on rails also the emergency number. Ask for no camera movement. "
+    "B) BESIDE the danger, or they want to go there: at a kerb, on an island, on a platform, before stairs, an "
+    'edge or a hole. First "Stop. Do not step forward." or, at a road or rails, "Stay where you are. Do not '
+    'cross." Then the danger: cars, a train, a fall. Then the safe next step: feel with the cane or foot, '
     "step back, ask a person near them. Never say that they can walk or cross.",
     "TOUCH": "First the safe way or what not to do. Then the danger: cuts, burns or toxic gas. Then the "
     "steps to do it safely: switch it off and let it cool, thick gloves, a towel, a tray, tongs, rinse "

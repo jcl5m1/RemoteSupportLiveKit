@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 
 import pytest
 from livekit.agents import APIConnectionError, llm
 
 from agent import gemma, hints, plan
+from agent.prompts import compose_instructions
+from agent.state import AgentMode
 
 
 class _Model(llm.LLM):
@@ -169,3 +172,22 @@ def test_first_aid_for_a_person_who_does_not_breathe() -> None:
     assert "Push hard and fast on the middle of the chest" in rule
     assert "check the breathing, turn them on the side" not in rule
     assert "Do not go to them before it is safe for you." in rule
+
+
+def test_the_first_order_fits_the_place_of_the_caller() -> None:
+    """In the dangerous place: the way out. Beside it: stay (#2788)."""
+    inside, beside = plan.RULES["MOVE"].split("B) BESIDE")
+    assert "Get off the road now." in inside and "Get off the rails now." in inside
+    assert "Stay where you are" not in inside and "Do not step forward" not in inside
+    assert "Stay where you are. Do not cross." in beside and "Stop. Do not step forward." in beside
+    assert plan.RULES["MOVE"] in plan.FALLBACK and plan.RULES["HOLD"] in plan.FALLBACK
+
+
+def test_the_other_prompts_did_not_change() -> None:
+    """Gemma mixes up rules easily: a change of one text must not change another one by accident."""
+    texts = {"PROMPT": plan.PROMPT, "PICTURE": plan.PICTURE, "ANSWER": plan.ANSWER}
+    texts |= {k: v for k, v in plan.RULES.items() if k not in ("MOVE", "HOLD")}
+    texts |= {k: getattr(hints, k) for k in ("TAKE", "EAT", "TOUCH", "EMERGENCY", "READ", "READ_MEDICINE", "COUNT", "FIND")}
+    texts["SYSTEM"] = compose_instructions(AgentMode.SOLO)
+    found = hashlib.sha256("\0".join(f"{k}={texts[k]}" for k in sorted(texts)).encode()).hexdigest()
+    assert found == "c5625043269911c77d6d54afa1296c78874b1db5808a0978399bc7c33cf69372"

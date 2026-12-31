@@ -80,7 +80,8 @@ EAT = (
     "you can read, or the smell or the time that they told you. If you cannot read a date, say that."
 )
 GO = (
-    'Say first "Stay where you are." and "Do not cross." or "Do not step forward." Then name what is '
+    'If they are ON the road, a cycle path or rails now, say first "Get off the road now." or "Get off the '
+    'rails now." Else say first "Stay where you are." and "Do not cross." or "Do not step forward." Then name what is '
     "in the way, with colour and place: a car, stairs, water, an edge. If the picture is too dark "
     "or there is no picture, say what can be there: cars, steps, a train. Never say that it is free."
 )
