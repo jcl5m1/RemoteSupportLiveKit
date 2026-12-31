@@ -67,6 +67,10 @@ class AgentSettings(BaseSettings):
     # (agent/plan.py). After this time, the answer starts without it.
     llm_plan: bool = True
     llm_plan_seconds: float = 1.2
+    # For a danger: a sentence at once, then an answer from hidden notes (agent/reason.py).
+    # Later than llm_think_seconds after that sentence, the text of agent/plan.py is used.
+    llm_think: bool = True
+    llm_think_seconds: float = 4.0
     llm_temperature: float = 0.2  # low: fewer invented details
     local_tts_url: str = "http://100.87.240.10:8400"
     # End-of-turn detector: "auto" (LiveKit Inference v1, falling back to the

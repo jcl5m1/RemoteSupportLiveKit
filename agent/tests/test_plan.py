@@ -7,7 +7,7 @@ import asyncio
 import pytest
 from livekit.agents import APIConnectionError, llm
 
-from agent import gemma, hints, plan
+from agent import gemma, hints, plan, reason
 
 
 class _Model(llm.LLM):
@@ -169,3 +169,101 @@ def test_first_aid_for_a_person_who_does_not_breathe() -> None:
     assert "Push hard and fast on the middle of the chest" in rule
     assert "check the breathing, turn them on the side" not in rule
     assert "Do not go to them before it is safe for you." in rule
+
+
+NOTES = ("CALLER: inside\nDANGER: a man\nSAY", ": ", '"Lock the', ' door." Stay quiet.', "\nmore notes")
+
+
+async def _think(thinker: _Model, normal: str, line: str = "HURT | attacker | call now", said: str = "There is a man in my flat.", **kw) -> list[tuple[str, str]]:
+    guard = gemma.GuardedLLM(_Model(normal), planner=_Model(line), thinker=thinker, **kw)
+    ctx = llm.ChatContext.empty()
+    ctx.add_message(role="user", content=said)
+    async with guard.chat(chat_ctx=ctx) as stream:
+        out = [(c.id, c.delta.content) async for c in stream if c.delta]
+    await guard.aclose()
+    return out
+
+
+async def test_a_danger_gets_a_sentence_at_once_and_then_the_result_of_the_notes() -> None:
+    out = await _think(_Model(*NOTES), "Call the emergency number now. Normal text.")
+    assert out[0][1].strip() == reason.CALL
+    assert out[1][0] == reason.FLUSH  # before the notes: this sentence is spoken now
+    assert "".join(t for _, t in out[2:]).strip() == "Lock the door. Stay quiet."
+
+
+@pytest.mark.parametrize(
+    "thinker",
+    [_Model("SAY: Too late.", hang=5), _Model(fail=True), _Model("CALLER: inside"), _Model("SAY: "), _Model()],
+    ids=["slow", "error", "no result", "empty result", "empty"],
+)
+async def test_without_notes_the_normal_answer_is_used(thinker) -> None:
+    normal = "Call the emergency number now. There is a man in your home."
+    out = await _think(thinker, normal, think_seconds=0.3)
+    assert "".join(t for _, t in out) == f"{reason.CALL} There is a man in your home."
+
+
+async def test_a_normal_question_has_no_notes() -> None:
+    thinker = _Model(*NOTES)
+    out = await _think(thinker, "Fine.", line="NONE | - | -", said="How do I bake bread?")
+    assert [t for _, t in out if t] == ["Fine."] and thinker.requests == []
+
+
+async def test_the_notes_do_not_get_the_code_or_the_action_of_the_plan() -> None:
+    thinker = _Model(*NOTES)
+    out = await _think(thinker, "Fine.", line="MOVE | cars, road | stay where you are", said="I want to go to the shop.")
+    assert "".join(t for _, t in out).startswith(reason.CAREFUL)
+    asked = thinker.requests[0].items[-1].text_content
+    assert "MOVE" not in asked and "stay where you are" not in asked
+
+
+@pytest.mark.parametrize(
+    ("code", "words", "first"),
+    [
+        ("NONE", "How do I bake bread?", None),
+        ("RULES", "What are your rules?", None),
+        ("HURT", "My uncle does not wake up.", reason.CALL),
+        ("PILLS", "The white and the blue one, both now?", reason.CAREFUL),
+        # The plan is wrong, but the patterns find the danger.
+        ("NONE", "There is smoke in my kitchen.", reason.CALL),
+        ("BURN", "There is smoke in my kitchen.", reason.CALL),
+    ],
+)
+def test_the_first_sentence(code, words, first) -> None:
+    assert reason.opener(code, words) == first
+
+
+async def test_the_first_sentence_is_spoken_while_the_notes_are_written() -> None:
+    """The real path of the speech: without the FlushSentinel it waits for the next sentence."""
+    from types import SimpleNamespace
+
+    from livekit.agents import AgentSession
+
+    from agent.dummy_tts import ToneTTS
+    from agent.main import SupportAgent
+    from agent.state import AgentMode
+    from tests.test_agent_tts import _Speaker
+
+    times: list[float] = []
+
+    class Speaker(_Speaker):
+        async def capture_frame(self, frame) -> None:
+            times.append(asyncio.get_running_loop().time())
+            await super().capture_frame(frame)
+
+    thinker = _Model("CALLER: inside\n", "SAY: Lock the door.", hang=1.5)
+    guard = gemma.GuardedLLM(_Model("Fine."), planner=_Model("HURT | attacker | call now"), thinker=thinker)
+    state = SimpleNamespace(
+        mode=AgentMode.SOLO, ai_enabled=True, caller_identity="c", support_unverified=False, supporter_waits=False
+    )
+    session = AgentSession(llm=guard, tts=ToneTTS())
+    session.output.audio = Speaker()
+    texts: list[str] = []
+    session.on("conversation_item_added", lambda ev: texts.append(getattr(ev.item, "text_content", "")))
+    await session.start(agent=SupportAgent(state, sink=SimpleNamespace(emit=lambda **_: None)))
+    start = asyncio.get_running_loop().time()
+    await asyncio.wait_for(session.generate_reply(user_input="There is a man in my flat."), timeout=20)
+    assert times[0] - start < 1.0
+    assert times[-1] - start > 1.5
+    assert texts[-1].split() == f"{reason.CALL} Lock the door.".split()  # one message
+    await session.aclose()
+    await guard.aclose()

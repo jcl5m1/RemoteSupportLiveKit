@@ -32,7 +32,7 @@ from livekit import agents, api, rtc
 from livekit.agents import Agent, AgentSession, llm, room_io
 from ulid import ULID
 
-from . import gemma, models, voice_tap
+from . import gemma, models, reason, voice_tap
 from .config import get_agent_settings
 from .control import ControlPlane
 from .failures import AnswerWatch, FailureReporter, wire_failure_sources
@@ -165,7 +165,10 @@ class SupportAgent(Agent):
                 self._picture = self._camera.stamp
                 chat_ctx = self._camera.with_picture(chat_ctx)
         async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
-            yield chunk
+            if isinstance(chunk, llm.ChatChunk) and chunk.id == reason.FLUSH:
+                yield agents.FlushSentinel()  # speak the first sentence now
+            else:
+                yield chunk
 
     async def on_user_turn_completed(self, turn_ctx, new_message) -> None:
         """The direct-address gate (FR-3.5, docs/05 § direct address).

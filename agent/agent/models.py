@@ -114,7 +114,7 @@ def make_agent_llm(
 ) -> GuardedLLM:
     """LLM of the support agent, with a spoken message while Gemma is down.
     A wrong setting also gives the message: the call must not be silent."""
-    from . import plan
+    from . import plan, reason
     from .gemma import GuardedLLM
 
     options = {
@@ -143,11 +143,16 @@ def make_agent_llm(
     planner = None
     if settings.llm_plan:
         planner = _local_llm(spec, settings, client, max_tokens=plan.MAX_TOKENS, temperature=0.0)
+    thinker = None
+    if settings.llm_plan and settings.llm_think:
+        thinker = _local_llm(spec, settings, client, max_tokens=reason.MAX_TOKENS, temperature=0.0)
     return GuardedLLM(
         _local_llm(spec, settings, client),
         probe=probe,
         planner=planner,
         plan_seconds=settings.llm_plan_seconds,
+        thinker=thinker,
+        think_seconds=settings.llm_think_seconds,
         **options,
     )
 

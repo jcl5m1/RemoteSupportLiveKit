@@ -33,7 +33,7 @@ import httpx
 import openai as openai_sdk
 from livekit.agents import DEFAULT_API_CONNECT_OPTIONS, APIConnectOptions, llm
 
-from . import hints, outage, plan
+from . import hints, outage, plan, reason
 from .claims import Claims
 from .fit import SMALL_TOKENS, fit
 from .hints import with_rule
@@ -334,10 +334,14 @@ class GuardedLLM(llm.LLM):
         on_refused: Callable[[str], None] | None = None,
         planner: llm.LLM | None = None,
         plan_seconds: float = 1.2,
+        thinker: llm.LLM | None = None,
+        think_seconds: float = 4.0,
     ) -> None:
         super().__init__()
         self._planner = planner
         self._plan_seconds = plan_seconds
+        self._thinker = thinker
+        self._think_seconds = think_seconds
         self._inner = inner
         self._first = first_token_seconds
         self._gap = gap_seconds
@@ -434,11 +438,23 @@ class GuardedLLM(llm.LLM):
             await self._inner.aclose()
 
 
+def _last_words(ctx: llm.ChatContext) -> str:
+    last = next((i for i in reversed(ctx.items) if isinstance(i, llm.ChatMessage) and i.role == "user"), None)
+    return next((c for c in last.content if isinstance(c, str)), "") if last is not None else ""
+
+
+def _has_picture(ctx: llm.ChatContext) -> bool:
+    return any(
+        isinstance(c, llm.ImageContent) for i in ctx.items if isinstance(i, llm.ChatMessage) for c in i.content
+    )
+
+
 class _GuardedStream(llm.LLMStream):
     def __init__(self, guard: GuardedLLM, *, chat_ctx, tools, conn_options, extra) -> None:
         super().__init__(guard, chat_ctx=chat_ctx, tools=tools, conn_options=conn_options)
         self._guard = guard
         self._extra = extra
+        self._code = ""  # of the plan; empty when there is none
 
     def _say(self, text: str) -> None:
         self._event_ch.send_nowait(
@@ -487,6 +503,7 @@ class _GuardedStream(llm.LLMStream):
             logger.warning("the plan is not usable")
             return self._without_plan(ctx)
         logger.debug("plan code %s", parsed[0])
+        self._code = parsed[0]
         found = hints.rule_of(ctx)
         # "What does the label say?" is no wish to take it.
         if parsed[0] in ("PILLS", "FOOD", "HOWTO") and hints.is_normal(found):
@@ -544,6 +561,11 @@ class _GuardedStream(llm.LLMStream):
         rule = await self._plan(ctx)
         if rule is not None:
             words.keep_warnings()
+        opener = None
+        if guard._thinker is not None and self._code and not _has_picture(ctx):
+            opener = reason.opener(self._code, _last_words(ctx))
+        if opener is not None:
+            return await self._think(ctx, rule, words, opener)
         stream = guard._inner.chat(
             chat_ctx=with_rule(ctx, rule),
             tools=self._tools,
@@ -566,6 +588,59 @@ class _GuardedStream(llm.LLMStream):
         if self._sent and (rest := words.flush()):
             self._say(rest)
         return self._sent
+
+    async def _think(self, ctx: llm.ChatContext, rule: str | None, words: ReplyFilter, opener: str) -> bool:
+        """``opener`` at once, then the result of the hidden notes (agent/reason.py). The
+        normal answer is made at the same time, for notes that are late or empty."""
+        guard = self._guard
+        self._say(words.feed(opener + " "))
+        self._sent = True
+        self._event_ch.send_nowait(
+            llm.ChatChunk(id=reason.FLUSH, delta=llm.ChoiceDelta(role="assistant", content=""))
+        )
+        loop = asyncio.get_running_loop()
+        end = loop.time() + guard._think_seconds
+        normal = asyncio.create_task(self._normal(ctx, rule))
+        said, spoken = "", reason.Spoken()
+        try:
+            async with guard._thinker.chat(
+                chat_ctx=reason.request(plan.request(ctx), opener),
+                conn_options=APIConnectOptions(max_retry=0, timeout=guard._first),
+            ) as stream:
+                chunks = aiter(stream)
+                while True:
+                    limit = guard._gap if said else end - loop.time()
+                    try:
+                        chunk = await asyncio.wait_for(anext(chunks), timeout=max(limit, 0.001))
+                    except StopAsyncIteration:
+                        break
+                    piece = spoken.feed((chunk.delta and chunk.delta.content) or "")
+                    if piece:
+                        said += piece
+                        self._say(words.feed(piece))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("no result of the notes: %s", type(exc).__name__)
+        finally:
+            if said.strip() or asyncio.current_task().cancelling():
+                normal.cancel()
+                await asyncio.gather(normal, return_exceptions=True)
+        if not said.strip():
+            text = await normal
+            self._say(words.feed(reason.without_call(text) if opener == reason.CALL else text))
+        if rest := words.flush():
+            self._say(rest)
+        return True
+
+    async def _normal(self, ctx: llm.ChatContext, rule: str | None) -> str:
+        guard, text = self._guard, ""
+        async with asyncio.timeout(guard._first + guard._gap):
+            async with guard._inner.chat(
+                chat_ctx=with_rule(ctx, rule),
+                conn_options=APIConnectOptions(max_retry=0, timeout=guard._first),
+            ) as stream:
+                async for chunk in stream:
+                    text += (chunk.delta and chunk.delta.content) or ""
+        return text
 
     async def _metrics_monitor_task(self, event_aiter) -> None:
         # ``inner`` reports its own metrics; they are forwarded.
