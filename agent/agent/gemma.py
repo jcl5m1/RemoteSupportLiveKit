@@ -37,7 +37,16 @@ from . import hints, outage, plan
 from .claims import Claims
 from .fit import SMALL_TOKENS, fit
 from .hints import with_rule
-from .person_request import HOW_TO_ASK, Wish, alert_went_out, earlier_alert, find_wish, is_own_text
+from .person_request import (
+    HOW_TO_ASK,
+    Alert,
+    PersonRequest,
+    Wish,
+    alert_went_out,
+    earlier_alert,
+    find_wish,
+    is_own_text,
+)
 
 logger = logging.getLogger("support-agent.gemma")
 
@@ -61,7 +70,11 @@ _WARNING = re.compile(
 _MOVE = re.compile(
     r"\b(closer|nearer)\b|\b(move|turn|point|hold|bring|tilt)\b[^.!?]*\b(camera|phone)\b", re.IGNORECASE
 )
-_SENTENCE_END = re.compile(r"[.!?][\"'\u201d]?(?=\s)")
+# "At 5 p.m. today" and "Dr. Smith" go on. "At 5 p.m. Then ..." ends there.
+_SENTENCE_END = re.compile(
+    r"(?<!\b[ap]\.m)(?<!\b[AP]\.M)(?<!\be\.g)(?<!\bi\.e)(?<!\bDr)(?<!\bMr)(?<!\bMrs)(?<!\bMs)(?<!\bSt)[.!?][\"'\u201d]?(?=\s)"
+    r"|(?<=\b[ap]\.m)\.(?=\s+[A-Z])|(?<=\b[AP]\.M)\.(?=\s+[A-Z])"
+)
 # Gemma likes to end each answer with this sentence. It is said only when it is
 # news for the caller.
 _SUPPORT = re.compile(
@@ -174,7 +187,8 @@ class ReplyFilter:
 
 # The caller says that somebody called the emergency number.
 _CALLED = re.compile(
-    r"\b(?:called|phoned|dialed|dialled) (?:9-?1-?1|112|999|(?:the |an |for (?:the |an )?)?(?:ambulance|police|fire|emergency|paramedics))"
+    r"(?<!not )(?<!n't )(?<!never )(?<!nobody )(?<!no one )(?<!if i )\b(?:called|phoned|dialed|dialled|on the (?:phone|line) with)"
+    r" (?:9-?1-?1|112|999|(?:the |an |for (?:the |an )?)?(?:ambulance|police|fire|emergency|paramedics))"
     r"|\b(?:ambulance|police|paramedics|fire (?:department|brigade)|firefighters) (?:is|are) (?:already |now )?(?:coming|on|here|there)\b",
     re.IGNORECASE,
 )
@@ -190,13 +204,24 @@ _ABOUT_HELP = re.compile(
 )
 
 
+_NOT_REACHED = re.compile(
+    r"\b(?:nobody|no one)(?: has| is)? (?:answer|pick|com)|\b(?:not|n't|never) (?:answer|pick|go through|connect|com)|\bbusy\b", re.IGNORECASE
+)
+
+
+def is_called(words: str) -> bool:
+    words = words.replace("\u2019", "'")
+    return _CALLED.search(words) is not None and _NOT_REACHED.search(words) is None
+
+
 def asks_to_read(question: str) -> bool:
     question = question.replace("\u2019", "'")
     return _READ.search(question) is not None and _ABOUT_HELP.search(question) is None
 
 
-def reply_filter(chat_ctx: llm.ChatContext) -> ReplyFilter:
-    """The filter for the answer to the last caller turn of ``chat_ctx``."""
+def reply_filter(chat_ctx: llm.ChatContext, person: PersonRequest | None = None) -> ReplyFilter:
+    """The filter for the answer to the last caller turn of ``chat_ctx``. ``person`` knows
+    more about an alert than the texts: its result can wait for this answer."""
     said_before = picture = called = False
     question = heard = ""
     earlier = earlier_alert(chat_ctx)
@@ -212,13 +237,20 @@ def reply_filter(chat_ctx: llm.ChatContext) -> ReplyFilter:
             said_before = said_before or ("support person" in text and not is_own_text(text))
         elif item.role == "user":
             question = item.text_content or ""
-            called = called or _CALLED.search(question) is not None
+            called = called or is_called(question)
             picture = any(isinstance(c, llm.ImageContent) for c in item.content)
 
     def danger() -> bool:
         if asks_to_read(question) and outage.advice(question) is None:
             return False
         return outage.danger_now(chat_ctx)
+
+    def asked() -> bool:
+        return alerted if person is None else person.is_open(question)
+
+    def alert() -> Alert:
+        told = Alert.SENT if alert_went_out(chat_ctx) else Alert.NO
+        return told if person is None else max(told, person.alert)
 
     alerted = find_wish(question, earlier)[0] is Wish.YES
     return ReplyFilter(
@@ -227,9 +259,10 @@ def reply_filter(chat_ctx: llm.ChatContext) -> ReplyFilter:
         wants_it=bool(_WANTS_IT.search(question)),
         alerted=alerted,
         claims=Claims(
-            asked=alerted,
+            asked=asked,
             earlier=earlier,
-            sent=alert_went_out(chat_ctx),
+            alert=alert,
+            picture=picture,
             on=not asks_to_read(question) or danger(),
             called=called,
             heard=heard,
@@ -314,6 +347,7 @@ class GuardedLLM(llm.LLM):
         self._on_up = on_up
         self._on_refused = on_refused
         self._refused = False
+        self.person_request: PersonRequest | None = None  # main.py sets it
         self._down = False
         self._probe_task: asyncio.Task | None = None
         self._message_since: float | None = None
@@ -506,7 +540,7 @@ class _GuardedStream(llm.LLMStream):
     async def _answer(self, ctx: llm.ChatContext) -> bool:
         """One request to Gemma. False: it gave no text."""
         guard = self._guard
-        words = self._words = reply_filter(self._chat_ctx)
+        words = self._words = reply_filter(self._chat_ctx, guard.person_request)
         rule = await self._plan(ctx)
         if rule is not None:
             words.keep_warnings()

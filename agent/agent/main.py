@@ -412,6 +412,7 @@ async def _run_session(
         earlier=lambda: earlier_alert(agent.chat_ctx),
     )
     agent.person_request.attach()
+    llm_guard.person_request = agent.person_request
     ctx.add_shutdown_callback(agent.person_request.aclose)
     await control.start_heartbeat()
 

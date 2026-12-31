@@ -2,6 +2,7 @@
 
 import itertools
 import re
+from types import SimpleNamespace
 
 import pytest
 from livekit.agents import llm
@@ -17,7 +18,7 @@ from agent.claims import (
     Kind,
     find_claim,
 )
-from agent.person_request import NO_ANSWER, answer
+from agent.person_request import NO_ANSWER, Alert, answer
 
 FALSE = [
     "I have sent another alert.",
@@ -452,11 +453,13 @@ TRUTH = re.compile(
 )
 
 
-def reply(text: str, *turns: tuple[str, str], size: int = 7) -> str:
+def reply(text: str, *turns: tuple[str, str], size: int = 7, picture=False, person=None) -> str:
     ctx = llm.ChatContext()
     for role, content in turns or (("user", "Okay."),):
         ctx.add_message(role=role, content=content)
-    words = gemma.reply_filter(ctx)
+    if picture:
+        ctx.items[-1].content.append(llm.ImageContent(image="data:image/png;base64,AA"))
+    words = gemma.reply_filter(ctx, person)
     words.keep_warnings()
     out = "".join(words.feed(text[i : i + size]) for i in range(0, len(text), size))
     return (out + words.flush()).strip()
@@ -576,3 +579,56 @@ def test_a_lost_connection() -> None:
         words = gemma.ReplyFilter()
         assert words.feed(held) == ""
         assert words.lost() == held
+
+
+def test_somebody_in_the_picture() -> None:
+    road = ("user", "Can I cross the road now?")
+    for text in ("Stop. Someone is coming.", "Somebody is coming.", "Stop. A person is here."):
+        assert reply(text, road, picture=True) == text
+        assert reply(text, road).startswith(text)  # never replaced
+    assert NOT_SENT in reply("Stop. I have alerted the team.", road, picture=True)
+
+
+@pytest.mark.parametrize(
+    ("words", "is_called"),
+    [
+        ("My wife called 911 and she says they are coming.", True),
+        ("The ambulance is here. He does not breathe.", True),
+        ("I am on the phone with 911. He does not breathe.", True),
+        ("There is a fire. I have not called 911.", False),
+        ("There is a fire. Nobody called the fire department.", False),
+        ("There is a fire. I called 911 but nobody answers.", False),
+    ],
+)
+def test_the_caller_called_already(words: str, is_called: bool) -> None:
+    for text in ("Help is on the way. Stay with him.", "They are coming. Stay calm.", "Someone is coming."):
+        assert (reply(text, ("user", words)) == text) is is_called
+    said = reply("Stay calm, I have called 911.", ("user", words))
+    assert NOT_CALLED in said and (outage.CALL not in said) is is_called
+
+
+def test_the_state_of_the_request() -> None:
+    """The result can wait for this answer, so it is not in the texts yet."""
+    text = "Press the clip, I have alerted the team."
+    for state, is_open, truth in (
+        (Alert.NO, False, NOT_SENT),
+        (Alert.UNKNOWN, False, NOT_KNOWN),
+        (Alert.SENT, False, SENT_EARLIER),
+        (Alert.NO, True, None),
+        (Alert.SENT, True, None),
+    ):
+        person = SimpleNamespace(alert=state, is_open=lambda _, o=is_open: o)
+        said = reply(text, ("user", "Okay, what next?"), person=person)
+        assert said == text if truth is None else said.startswith(f"{text} Correction: {truth}")
+
+
+def test_the_correction_comes_after_the_sentence() -> None:
+    for text in (
+        "I have alerted the team at 5 p.m. today, so press on the wound.",
+        "I have alerted the team with Dr. Smith, so press on the wound.",
+    ):
+        for size in (1, 500):
+            assert reply(text, size=size).startswith(f"{text} Correction: {NOT_SENT}")
+    assert reply("I have alerted the team at 5 p.m. Then rest.", size=1).startswith(
+        f"I have alerted the team at 5 p.m. Correction: {NOT_SENT} Then rest."
+    )

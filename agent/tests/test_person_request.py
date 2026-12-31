@@ -22,6 +22,7 @@ from agent.person_request import (
     NO_ANSWER,
     QUESTION,
     UNKNOWN,
+    Alert,
     Earlier,
     PersonRequest,
     Wish,
@@ -452,6 +453,27 @@ async def test_no_claim_when_the_backend_fails(failure):
         await call.says("Ask for a person.")
         assert await call.heard(1) == [UNKNOWN]
         assert len(call.errors) == 1
+
+
+async def test_the_state_for_the_claim_check(monkeypatch):
+    """#2806: "yes" to the question, and a result that waits for the answer of the LLM."""
+    monkeypatch.setattr("agent.main.get_agent_settings", _settings)
+    async with _Call(("alerted", 1)) as call:
+        assert not call.asked.is_open("Okay.") and call.asked.alert is Alert.NO
+        call.asked._tell(QUESTION)
+        assert await call.heard(1) == [QUESTION]
+        words = "Yes, and how do I open the lid?"
+        assert call.asked.is_open(words)  # the LLM can start before the turn is complete
+        call.gate.clear()
+        await call.says(words)
+        assert call.asked.is_open("Okay.") and call.asked.alert is Alert.NO
+        call.gate.set()
+        await asyncio.sleep(0.1)
+        assert call.asked.alert is Alert.SENT and call.asked.is_open("Okay.")  # not said yet
+        await _reply(call, words)
+        await call.heard(3)
+        await asyncio.sleep(0.1)
+        assert not call.asked.is_open("Okay.")
 
 
 async def test_nobody_answers():

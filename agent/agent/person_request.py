@@ -264,6 +264,14 @@ def is_own_text(text: str) -> bool:
     return _OWN.fullmatch(text.strip()) is not None
 
 
+class Alert(enum.IntEnum):
+    """What really happened in this call."""
+
+    NO = 0
+    UNKNOWN = 1  # it can have gone out
+    SENT = 2
+
+
 _NO_ALERT_TEXTS = frozenset({QUESTION, NO_ALERT})
 
 
@@ -345,6 +353,8 @@ class PersonRequest:
         self._tasks: set[asyncio.Task] = set()
         self._last_button = ""
         self._confirm_until = 0.0
+        self.alert = Alert.NO if state.support_alerted_at is None else Alert.SENT
+        self._result_waits = False
         self._answers = 0  # texts of the agent so far
 
     def attach(self) -> None:
@@ -363,6 +373,15 @@ class PersonRequest:
         return self._state.mode is not AgentMode.ASSISTED and (
             find_wish(text, self._earlier())[0] is Wish.YES
         )
+
+    def is_open(self, text: str) -> bool:
+        """Does a result come after the answer to these words? Also for "yes" to our
+        question. Without a side effect."""
+        if self._state.mode is AgentMode.ASSISTED or self._supporter_here():
+            return False
+        asking = self._asking is not None and not self._asking.done()
+        waits = self._result_waits and self._speech is not None and not self._speech.done()
+        return asking or waits or self._wish(text)[0] is Wish.YES
 
     def claims(self, text: str) -> bool:
         """True if these words need no answer of the LLM. While a supporter is in the
@@ -460,11 +479,16 @@ class PersonRequest:
             self._result(await self._state.request_support(), after=before if after_answer else None)
         except Exception:
             # The server can have sent it, also if its answer got lost.
+            self.alert = max(self.alert, Alert.UNKNOWN)
             self._tell(UNKNOWN, after=before if after_answer else None)
             raise
 
     def _result(self, result: dict, *, gate: bool = False, after: int | None = None) -> None:
         text = answer(result["state"], result["people"])
+        if result["state"] in ("alerted", "waiting"):
+            self.alert = Alert.SENT
+        elif result["state"] in ("unknown", "sending"):
+            self.alert = max(self.alert, Alert.UNKNOWN)
         if result["state"] not in ("waiting", "sending"):  # these are about the old alert
             self._stop_timer()
         if result["state"] == "alerted" and not self._supporter_here():
@@ -488,6 +512,7 @@ class PersonRequest:
             after = self._answers
         if self._speech is not None:
             self._speech.cancel()
+        self._result_waits = text not in _NO_ALERT_TEXTS
         self._speech = self._spawn(self._speak(text, gate or after is not None, after))
 
     async def _speak(self, text: str, gate: bool, after: int | None) -> None:

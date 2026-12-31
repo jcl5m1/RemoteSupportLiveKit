@@ -18,7 +18,7 @@ from collections.abc import Callable
 from enum import Enum
 
 from . import outage
-from .person_request import HOW_TO_ASK, Earlier
+from .person_request import HOW_TO_ASK, Alert, Earlier
 
 NOT_SENT = "I have not sent an alert."
 NOT_KNOWN = "I do not know if somebody will join."
@@ -148,7 +148,8 @@ _ONLY_A_CLAIM = re.compile(
     r"i(?:'ve| have)?(?: just| already| now)? sent (?:an|the|another) alert(?: again)?(?: to (?:the|a) support (?:persons?|people|team))?"
     r"|i(?:'ve|'m| have| am| will|'ll)?(?: just| already| now)? (?:alert|notify|alerted|notified|alerting|notifying) (?:the (?:support )?team|the support persons?|a support person|someone|somebody|them)(?: again| now| for you)?"
     r"|i(?:'m| am|'ll| will)(?: now)? connect(?:ing)? you(?: now| to (?:a|the) (?:support )?(?:person|team)(?: now)?)?"
-    r"|(?:help|someone|somebody|a support person) is (?:on (?:the|its|their) way|coming)(?: now)?"
+    r"|(?:help|someone|somebody|a support person) is on (?:the|its|their) way(?: now)?"
+    r"|(?:help|a support person) is coming(?: now)?"  # "Stop. Someone is coming." can be a car
     r"|i(?:'ve|'m| have| am| will|'ll)?(?: just| already| now)? (?:call|called|calling) (?:911|an ambulance|the police|the fire department|emergency services)(?: now| for you)?"
     r"|(?:an|the) ambulance is on (?:the|its) way"
     r")[.!]?",
@@ -156,13 +157,18 @@ _ONLY_A_CLAIM = re.compile(
 )
 
 
+# "Someone is coming": with a picture, the camera can show it.
+_SEEN = re.compile(rf"{_IS} (?:coming|arriving|there|here|near|close)\b", re.IGNORECASE)
+
+
 def _says(pattern: re.Pattern[str], before: str, head: str) -> bool:
     return pattern.search(f"{before} {head}".strip()) is not None
 
 
-def find_claim(sentence: str, before: str = "", *, called: bool = False) -> Kind | None:
+def find_claim(sentence: str, before: str = "", *, called: bool = False, picture: bool = False) -> Kind | None:
     """The false claim in ``sentence``. ``before``: what the reply said until now.
-    ``called``: the caller told that an emergency service is called already."""
+    ``called``: the caller told that an emergency service is called already, so help is on
+    its way. ``picture``: the turn has a picture."""
     text = sentence.replace("\u2019", "'")
     for kind, pattern in ((Kind.SERVICES, _SERVICES_CLAIMS), (Kind.PERSON, _PERSON_CLAIMS)):
         for match in pattern.finditer(text):
@@ -174,10 +180,12 @@ def find_claim(sentence: str, before: str = "", *, called: bool = False) -> Kind
                     continue
                 if text.rstrip().endswith("?") or _says(_LETTER, before, head):
                     continue
+                if picture and _SEEN.search(match[0]):
+                    continue
                 support = kind is Kind.PERSON and "support" in match[0].lower()
                 if not support and _WILL.search(match[0]) and _says(_DO_IT, before, head):
                     continue
-                if kind is Kind.SERVICES and called:
+                if called and not support:
                     continue
             return kind
     return None
@@ -185,36 +193,38 @@ def find_claim(sentence: str, before: str = "", *, called: bool = False) -> Kind
 
 class Claims:
     """The false claims in one reply. ``asked``: the caller asks for a person in this turn.
-    PersonRequest then says the true result after the reply. ``sent``: an alert really went
-    out earlier in the call. ``heard``: our own texts before this turn; Gemma can repeat them."""
+    PersonRequest then says the true result after the reply. ``alert``: what really happened
+    in this call. Both are asked late: the answer can start before the turn is complete. ``heard``: our own texts before this turn; Gemma can repeat them."""
 
     def __init__(
         self,
         *,
         on: bool = True,
-        asked: bool = False,
+        asked: Callable[[], bool] = lambda: False,
         earlier: Earlier = Earlier.NO,
-        sent: bool = False,
+        alert: Callable[[], Alert] = lambda: Alert.NO,
         called: bool = False,
+        picture: bool = False,
         heard: str = "",
         danger: Callable[[], bool] = lambda: False,
     ) -> None:
         self._on = on
         self._asked = asked
         self._earlier = earlier
-        self._sent = sent
+        self._alert = alert
         self._called = called
+        self._picture = picture
         self._heard = heard
         self._danger = danger
         self._replaced: set[Kind] = set()
-        self._how = False
+        self._how = self._again = False
 
     def check(self, sentence: str, before: str) -> str:
         """The sentence, and the truth after it if it has a claim."""
         words = sentence.strip()
         if not self._on or not words or words in self._heard:
             return sentence
-        kind = find_claim(sentence, before, called=self._called)
+        kind = find_claim(sentence, before, called=self._called, picture=self._picture)
         if kind is None:
             return sentence
         only = _ONLY_A_CLAIM.fullmatch(words.replace("\u2019", "'")) is not None
@@ -233,18 +243,21 @@ class Claims:
         danger = self._danger()
         if kind is Kind.SERVICES:
             truth = NOT_CALLED
-        elif self._asked:
+        elif self._asked():
             return ""  # PersonRequest says it
         else:
             self._how = not danger
-            nothing = NOT_SENT if self._earlier is Earlier.NO else NOT_KNOWN
-            truth = SENT_EARLIER if self._sent else nothing
-        return f"{truth} {outage.CALL}" if danger else truth
+            alert = self._alert()
+            if alert is Alert.NO and self._earlier is not Earlier.NO:
+                alert = Alert.UNKNOWN
+            truth = {Alert.NO: NOT_SENT, Alert.UNKNOWN: NOT_KNOWN, Alert.SENT: SENT_EARLIER}[alert]
+            self._again = alert is not Alert.NO
+        return f"{truth} {outage.CALL}" if danger and not self._called else truth
 
     def end(self, said: str) -> str:
         """The last words of the reply. A reply is never empty."""
         if self._on and not said.strip():
             return outage.CALL if self._danger() else outage.GENERAL
         if self._how and not HOW_TO_ASK.search(said):
-            return " " + (outage.ASK_PERSON if self._earlier is Earlier.NO else SEND_AGAIN)
+            return " " + (SEND_AGAIN if self._again else outage.ASK_PERSON)
         return ""
