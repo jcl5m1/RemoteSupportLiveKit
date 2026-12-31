@@ -129,6 +129,12 @@ What the caller hears in special cases:
 - **An agreed window** (`live pause`): the message for all of that time. Human
   support continues.
 
+## The filter after each answer
+
+`ReplyFilter` in `agent/agent/gemma.py` leaves out sentences that do not help. It also
+adds the truth after a false claim about an alert or about help on its way (docs/15, "What the caller
+hears"). A sentence goes to the voice and to the captions when it is complete.
+
 ## The hidden plan before each answer
 
 `agent/agent/plan.py`: a short request (about 0.5 s) finds the danger and the

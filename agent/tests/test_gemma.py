@@ -424,9 +424,10 @@ def test_what_the_filter_knows_of_the_call() -> None:
     assert made(wire, ("assistant", [SUPPORT]), ask) == (False, True)
 
 
-def test_the_first_sentence_has_no_delay() -> None:
+def test_a_sentence_goes_on_when_it_is_complete() -> None:
+    """Also the first one: it can be a false claim (#2806). The voice waits for it too."""
     words = gemma.ReplyFilter()
-    assert [words.feed(w).strip() for w in ("I ", "see ", "it. ")] == ["I", "see", "it."]
+    assert [words.feed(w).strip() for w in ("I ", "see ", "it. ")] == ["", "", "I see it."]
 
 
 def test_the_phone_is_free_for_the_emergency_call() -> None:
