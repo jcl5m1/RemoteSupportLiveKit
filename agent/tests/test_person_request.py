@@ -22,9 +22,12 @@ from agent.person_request import (
     NO_ANSWER,
     QUESTION,
     UNKNOWN,
+    Alert,
+    Earlier,
     PersonRequest,
     Wish,
     answer,
+    earlier_alert,
     find_wish,
     has_unanswered,
     is_own_text,
@@ -374,6 +377,7 @@ class _Call:
             remember=self._remember, on_error=self.errors.append,
             end_question_open=notice.question_open,
             unanswered=lambda: has_unanswered(self.context),
+            earlier=lambda: earlier_alert(self.context),
         )
         self.asked.attach()
         notice.attach()
@@ -451,10 +455,44 @@ async def test_no_claim_when_the_backend_fails(failure):
         assert len(call.errors) == 1
 
 
+async def test_the_state_for_the_claim_check(monkeypatch):
+    """#2806: "yes" to the question, and a result that waits for the answer of the LLM."""
+    monkeypatch.setattr("agent.main.get_agent_settings", _settings)
+    async with _Call(("alerted", 1)) as call:
+        assert not call.asked.is_open("Okay.") and call.asked.alert is Alert.NO
+        call.asked._tell(QUESTION)
+        assert await call.heard(1) == [QUESTION]
+        words = "Yes, and how do I open the lid?"
+        assert call.asked.is_open(words)  # the LLM can start before the turn is complete
+        call.gate.clear()
+        await call.says(words)
+        assert call.asked.is_open("Okay.") and call.asked.alert is Alert.NO
+        call.gate.set()
+        await asyncio.sleep(0.1)
+        assert call.asked.alert is Alert.SENT and call.asked.is_open("Okay.")  # not said yet
+        await _reply(call, words)
+        await call.heard(3)
+        await asyncio.sleep(0.1)
+        assert not call.asked.is_open("Okay.")
+
+
 async def test_nobody_answers():
     async with _Call(("alerted", 1, 0.3)) as call:
         await call.says("Ask for a person.")
         assert await call.heard(2) == [answer("alerted", 1), NO_ANSWER]
+
+
+async def test_an_alert_again_after_nobody_came():
+    """#2806: "Try again." is a request only after our text about an alert."""
+    async with _Call(("alerted", 1), ("limit", 0)) as call:
+        await call.says("Try again.")
+        assert call.requests == []
+        call.context.add_message(role="assistant", content=NO_ANSWER)
+        assert not await call.says("Try again.")  # the LLM does not answer
+        assert await call.heard(1) == [answer("alerted", 1)]
+        await call.says("Send the alert again.")
+        assert await call.heard(2) == [answer("alerted", 1), answer("limit", 0)]
+        assert len(call.requests) == 2
 
 
 @pytest.mark.parametrize("event", ["supporter", "caller left"])
@@ -844,3 +882,117 @@ async def test_the_llm_does_not_get_the_request():
         ctx.items.append(await _turn("I want to talk to a person"))
         chunks = [c async for c in call.agent.llm_node(ctx, [], None)]
         assert chunks == []
+
+
+AGAIN = [
+    "Send the alert again.",
+    "Can you send the alert again?",
+    "Send another alert.",
+    "Please send another alert",
+    "Alert them again please.",
+    "Nobody came, send the alert one more time.",
+    "Nobody came send the alert again",
+    "Ask again for a person.",
+    "Try again to get somebody.",
+    "Please try to get somebody again",
+    "Can you try to reach someone?",
+    "Could you send out a new alert please?",
+    "I want you to send the alert again",
+    "I'd like to send another alert",
+    "Resend the alert",
+    "Repeat the alert please",
+    "You have to alert them again",
+    "Can we send another alert?",
+    "Trigger the alert again",
+    "OK, send one more alert.",
+    "Yes, send the alert again.",
+]
+# Only after an alert in this call.
+AFTER_ALERT = [
+    "Tell them again.",
+    "Can you call them again?",
+    "Ask them again.",
+    "Can you alert them one more time?",
+    "Send another one.",
+    "Please notify the team again",
+    "Try to call them again",
+    "Remind them again",
+    "Ping support again",
+]
+# Only as the next words after our text about an alert.
+BARE_AGAIN = [
+    "Call somebody else.",
+    "Get me somebody",
+    "Now call them.",
+    "Try again.",
+    "Try it again please.",
+    "Nobody came. Try it again please.",
+    "Nobody came try it again",
+    "Again please",
+    "One more time.",
+    "Can you do it again?",
+    "Send it again",
+    "Once more, please",
+]
+NOT_AGAIN = [
+    "I want to call him.",
+    "I want to tell them again",
+    "How do I tell them again?",
+    "How can I alert them?",
+    "Can I try again?",
+    "Should I try again?",
+    "Can we call him?",
+    "Can you repeat it?",
+    "Repeat it",
+    "Please repeat it.",
+    "Can you repeat that again?",
+    "Can you find him in the picture?",
+    "Do not try again.",
+    "Send the message again.",
+    "Can you send the email again?",
+    "The app sends the message again and again",
+    "I will try again.",
+    "Let me try again",
+    "I tried it again and it does not work",
+    "Should I press the button again?",
+    "Read it again please.",
+    "Can you say that again?",
+    "Tell me again.",
+    "Ask me again later",
+    "Do not send the alert again.",
+    "Don't alert them again",
+    "Please don't send another alert",
+    "The phone calls them again and again",
+    "My phone sends an alert every morning",
+    "How do I turn off the alert on my phone?",
+    "There is an alert on my screen again",
+    "The smoke alarm rings again",
+    "The app should send an alert",
+    "They try to call me again",
+    "Tell me about them",
+    "The alert came again",
+    "I sent the alert again",
+    "I sent an alert to one support person",
+    "I will tell you if nobody joins",
+    "To send an alert again",
+    "send an alert again say ask for a person",
+    "Nobody has joined yet. To send an alert again, say: ask for a person.",
+    "Please ask again in two minutes.",
+    "I already sent an alert to 2 support persons. Please wait a little longer.",
+]
+
+
+def test_send_the_alert_again() -> None:
+    """#2806"""
+    for text in AGAIN:
+        assert all(find_wish(text, e) == (Wish.YES, False) for e in Earlier), text
+    for text in AFTER_ALERT:
+        assert all(find_wish(text, e) == (Wish.YES, False) for e in (Earlier.ALERT, Earlier.LAST)), text
+    for text in BARE_AGAIN:
+        assert find_wish(text, Earlier.LAST) == (Wish.YES, False), text
+        assert text.startswith("Nobody came") or find_wish(text)[0] is not Wish.YES, text
+
+
+def test_other_words_with_again() -> None:
+    for text in NOT_AGAIN:
+        assert all(find_wish(text, e)[0] is not Wish.YES for e in Earlier), text

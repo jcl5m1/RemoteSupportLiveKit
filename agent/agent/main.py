@@ -38,7 +38,7 @@ from .control import ControlPlane
 from .failures import AnswerWatch, FailureReporter, wire_failure_sources
 from .feedback import FeedbackFlow
 from .join_notice import JoinNotice
-from .person_request import PersonRequest, has_unanswered
+from .person_request import PersonRequest, earlier_alert, has_unanswered
 from .prompts import compose_instructions, is_direct_address
 from .replay import RESUMED
 from .state import AgentMode, SessionState
@@ -409,8 +409,10 @@ async def _run_session(
         on_error=lambda exc: reporter.error("person_request", exc),
         end_question_open=agent.join_notice.question_open,
         unanswered=lambda: has_unanswered(agent.chat_ctx),
+        earlier=lambda: earlier_alert(agent.chat_ctx),
     )
     agent.person_request.attach()
+    llm_guard.person_request = agent.person_request
     ctx.add_shutdown_callback(agent.person_request.aclose)
     await control.start_heartbeat()
 

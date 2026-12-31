@@ -116,9 +116,18 @@ scripts/gemma/alarm-remote.sh remove 28palomas-rtx3090
 - **Restart:** after a crash, when Gemma does not answer 4 checks in a row, and at
   boot (user unit with linger). Before the start it waits for 30 GiB of free
   memory. heavy counts the GPU memory (#2736), but it does not limit it.
-- **Alarm:** `alarm.sh` on gx10 asks for one token from the production server every
+- **Alarm:** `alarm.sh` on gx10 asks for a short answer from the production server every
   3 minutes. `alarm-remote.sh` on 28palomas looks every 5 minutes if gx10 and that
   check are alive. Thus an alarm also comes when all of gx10 is off.
+- **Alarm for slow answers (#2789):** an answer of 24 tokens needs more than 3 s in
+  3 checks in a row. The message names the other jobs on the GPU. A check does not
+  count when Gemma had other requests and no call is active: those are our own tests.
+- **Alarm for gaps of the tunnel (#2789):** the tunnel was down for 60 s or more
+  between two checks. One message in 6 hours at most, with the number of gaps. The
+  times are in `~/rs-gemma/tunnel.log`. Test of all alarms: `scripts/gemma/test_alarm.sh`.
+- **Guard (#2789):** `testmode.sh live guard MIN` takes the two GPU slots of heavy, so
+  that no new GPU job starts beside Gemma for that time (180 min at most). `guard off`
+  ends it. It does not stop a running job, and it does not see a job without heavy.
 - **Load:** 1 to 4 calls at the same time have the same delay. With 6 to 8, the
   first sentence is up to 3 s later. With 12, the first replies fail.
 
@@ -126,8 +135,18 @@ What the caller hears in special cases:
 
 - **gx10 restarts during a call:** the message, within about 4 s after the next
   question. In live mode Gemma starts by itself, and callers hear that the AI is back.
+- **The network of gx10 is lost** (12-30, 17:59 UTC, about 2 minutes): the old socket
+  stays on the server, but nobody answers. The caller hears the message about 5 s
+  after the question (1.2 s for the plan and 4 s for the first text). The agent asks
+  again every 5 s and says that the AI is back.
 - **An agreed window** (`live pause`): the message for all of that time. Human
   support continues.
+
+## The filter after each answer
+
+`ReplyFilter` in `agent/agent/gemma.py` leaves out sentences that do not help. It also
+adds the truth after a false claim about an alert or about help on its way (docs/15, "What the caller
+hears"). A sentence goes to the voice and to the captions when it is complete.
 
 ## The hidden plan before each answer
 

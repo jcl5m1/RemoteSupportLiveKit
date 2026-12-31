@@ -182,6 +182,33 @@ async def test_message_then_recovery(server, mode) -> None:
         assert len(call.down) == 2
 
 
+async def test_dead_tunnel_and_the_new_one(tmp_path) -> None:
+    """12-30, 17:59 UTC (#2789): gx10 lost its network. The socket of the old tunnel
+    stays on the server and takes requests, but nobody answers. The new tunnel has
+    its own socket, and llm.sock is a link to it (scripts/gemma/tunnel.sh)."""
+    link, old, new = (tmp_path / n for n in ("llm.sock", "llm-1.sock", "llm-2.sock"))
+    link.symlink_to(old.name)
+    dead, back = FakeGemma(str(old)), FakeGemma(str(new))
+    await dead.start()
+    async with Call(_uds(FakeGemma(str(link)))) as call:
+        assert await call.turn() == "Press the red button."
+        dead.mode = "hang"
+        start = asyncio.get_running_loop().time()
+        assert await call.turn() == outage.UNAVAILABLE
+        waited = asyncio.get_running_loop().time() - start
+        assert waited < 1.2 + 0.4 + 1  # the plan, the first text, and some room
+        await asyncio.sleep(0.6)  # some probes on the dead tunnel
+        assert not call.up.is_set()
+        await back.start()  # the old socket stays, as after a lost network
+        link.unlink()
+        link.symlink_to(new.name)
+        await asyncio.wait_for(call.up.wait(), timeout=2)
+        assert await call.turn() == "Press the red button."
+        assert back.requests and len(call.down) == 1
+    await dead.stop()
+    await back.stop()
+
+
 async def test_host_is_off_from_the_start(tmp_path) -> None:
     settings = _settings(local_llm_uds=str(tmp_path / "none.sock"), local_llm_url="http://gemma/v1")
     async with Call(settings) as call:
@@ -424,9 +451,10 @@ def test_what_the_filter_knows_of_the_call() -> None:
     assert made(wire, ("assistant", [SUPPORT]), ask) == (False, True)
 
 
-def test_the_first_sentence_has_no_delay() -> None:
+def test_a_sentence_goes_on_when_it_is_complete() -> None:
+    """Also the first one: it can be a false claim (#2806). The voice waits for it too."""
     words = gemma.ReplyFilter()
-    assert [words.feed(w).strip() for w in ("I ", "see ", "it. ")] == ["I", "see", "it."]
+    assert [words.feed(w).strip() for w in ("I ", "see ", "it. ")] == ["", "", "I see it."]
 
 
 def test_the_phone_is_free_for_the_emergency_call() -> None:

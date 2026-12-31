@@ -55,6 +55,14 @@ class Wish(enum.IntEnum):
     YES = 2
 
 
+class Earlier(enum.IntEnum):
+    """Did the caller hear about an alert in this call? Then "try again" is a request."""
+
+    NO = 0
+    ALERT = 1
+    LAST = 2  # the last text of the agent was about it
+
+
 _KIND = r"(?:(?:real|live|actual|human|support|customer support|customer service) )"
 # Clear also without "talk to": "I want a human".
 _CLEAR = (
@@ -80,6 +88,41 @@ _REQUEST = re.compile(
     rf"|(?:i (?:really |just |still )?(?:want|need|would like|prefer)|i'd (?:like|prefer|rather have)) {_A}(?:{_CLEAR}|person)"
     rf"|{_ANYONE} (?:that |who )?i (?:can|could) (?:talk|speak) (?:to|with))(?![\w'])"
 )
+# "Send the alert again" (#2806). The caller must ask for it: "the app should send an
+# alert", "the phone calls them again" are no requests.
+_AGAIN = r"(?:again|once more|once again|one more time|another time|a second time|a third time)"
+_CMD = (
+    r"(?:^|\b(?:please|can you|could you|will you|would you|can't you|i (?:want|need|told|asked) you to"
+    r"|you (?:should|must|have to|need to)|and|then|now|just|so|but|again|yes|ok|okay|no|hey"
+    r"|(?:nobody|no one)(?: has| is)? (?:came|come|coming|joined|answered|here)"
+)
+_ORDER = rf"{_CMD}) )"  # to the agent
+_CMD += r"|i (?:want|would like|need) to|i'd like to|(?:can|could) (?:i|we)|let's|let us) )"
+_THEM = (
+    r"(?:them|him|her|everyone|everybody|someone(?: else)?|somebody(?: else)?|anyone(?: else)?|anybody(?: else)?"
+    r"|the others|(?:the |your )?(?:support )?(?:team|staff|people|persons?|supporters?)|(?:the )?support)"
+)
+_ALERT_AGAIN = re.compile(
+    rf"{_CMD}(?:(?:re ?send|send|repeat|trigger)(?: out)?(?: them| him| her)?(?: out)?"
+    r" (?:the |an |another |a new |a second |one more |that |your )(?:(?:same|new|support) )?alerts?(?: out)?"
+    rf"|try (?:{_AGAIN} )?to (?:get|reach|find|call|contact|alert)(?: me)? (?:{_ANYONE}|{_THEM})"
+    rf"|(?:ask|call|look) {_AGAIN} for {_A}{_ANYONE})(?![\w'])"
+    rf"|{_ORDER}(?:alert|notify) (?!everyone|everybody|him|her){_THEM}(?![\w'])"
+)
+# Only after an alert in this call.
+_AFTER_ALERT = re.compile(
+    rf"{_ORDER}(?:(?:call|tell|ask|alert|notify|contact|page|ping|message|ring|try|reach|get|inform|remind)(?: for)? {_THEM} {_AGAIN}"
+    rf"|(?:send|make|do|give)(?: them)? (?:another|a new|a second|one more) (?:one|request|call|message|notification)"
+    rf"|(?:repeat|renew|re ?send) (?:the|my|that) (?:request|call|notification))(?![\w'])"
+)
+# "Now call them", "Get me somebody": only as the next words after our text about an alert.
+_JUST_AFTER = re.compile(
+    rf"{_ORDER}(?:(?:call|contact|reach) (?!him\b|her\b){_THEM}|(?:get|find|call|contact|reach|send|bring)(?: me| in)? {_ANYONE})(?![\w'])"
+)
+# "I will try again" is no request.
+_BARE_AGAIN = re.compile(
+    rf"(?:{_ORDER}|^)(?:(?:try|send|do)(?: it| that)? {_AGAIN}|send it|{_AGAIN}|try {_AGAIN})(?: please| now)*$"
+)
 _ALONE = re.compile(
     rf"{_A}(?:{_KIND}+(?:person|human|agent|operator|representative)|operator|representative"
     r"|(?:person|human|agent)(?= please))(?: please| now)*"
@@ -94,7 +137,7 @@ _BEFORE = re.compile(
 # The words after that keep the meaning. With other words, the person can be somebody
 # else ("the operator manual", "support for my bank"): ask the caller.
 _AFTER = re.compile(
-    r" (?:please|now|right|here|instead|again|today|quickly|fast|immediately|soon|thanks|thank|and|or|but|not"
+    r" (?:once|one more time|another time|a second time|a third time|please|now|right|here|instead|again|today|quickly|fast|immediately|soon|thanks|thank|and|or|but|not"
     r"|because|since|about|who|that|then|so|i|i'm|i've|my|there|there's|help|hurry|[0-9]+"
     r"|to (?:help|talk|speak|look|come|assist|see|me)|for (?:help|this|me|that)"
     r"|(?:from|at|with) (?:support|your|the support)|in this call|on the (?:phone|line))\b"
@@ -108,7 +151,7 @@ _OTHER = re.compile(
 # the phone, it comes back with other punctuation, or without "say". After "I want", the
 # words are the caller's own.
 HOW_TO_ASK = re.compile(
-    r"(?:\bto (?:get a person|send an alert again)\W+says?\b"
+    r"(?:\b(?:to get a person|(?:to )?send an alert again)\W+says?\b"
     r"|(?<!want )(?<!like )(?<!need )(?<!wish )(?<!have )(?<!how )(?<!try )(?<!trying )"
     r"\bto (?:get a person|send an alert again)\b)\W+ask for (?:a )?person\b",
     re.IGNORECASE,
@@ -119,6 +162,7 @@ _FILLER = re.compile(r",?\s*\b(?:um+|uh+|er+|erm|like,)\b,?", re.IGNORECASE)
 _EMPTY = re.compile(
     r"(?:(?:hey|hi|hello|good (?:morning|afternoon|evening)|assistant|agent|ai|yes|yeah|no|ok|okay"
     r"|please|now|right now|again|so|and|then|just|thanks|thank you|can you|could you|will you"
+    r"|once more|once again|one more time|another time|still|yet|(?:nobody|no one)(?: has| is)? (?:came|come|coming|joined|answered|here)"
     r"|would you|why|is there|i'm|a|the|i (?:do not|don't) want to (?:talk|speak)(?: to you)?|not a robot"
     r")(?: |$))*"
 )
@@ -136,8 +180,14 @@ def _has_other_letters(text: str) -> bool:
     return any(ch.isalpha() and not ch.isascii() for ch in text)
 
 
-def find_wish(text: str) -> tuple[Wish, bool]:
-    """Does the caller want a person, and are there other words that need an answer?"""
+def find_wish(text: str, earlier: Earlier = Earlier.NO) -> tuple[Wish, bool]:
+    """Does the caller want a person, and are there other words that need an answer?
+    ``earlier``: "call them again" is a request only after an alert (``earlier_alert``)."""
+    patterns = [_REQUEST, _ALERT_AGAIN]
+    if earlier >= Earlier.ALERT:
+        patterns.append(_AFTER_ALERT)
+    if earlier is Earlier.LAST:
+        patterns.append(_JUST_AFTER)
     foreign = _has_other_letters(text)
     text = _FILLER.sub(" ", text.lower().replace("’", "'").replace("say:", "say"))
     text = HOW_TO_ASK.sub(" ", text)
@@ -147,8 +197,11 @@ def find_wish(text: str) -> tuple[Wish, bool]:
         if _ALONE.fullmatch(words):
             found = Wish.YES
             continue
+        if earlier is Earlier.LAST and _BARE_AGAIN.fullmatch(words):
+            found = Wish.YES
+            continue
         left = words
-        for match in _REQUEST.finditer(words):
+        for match in (m for p in patterns for m in p.finditer(words)):
             after = words[match.end() :]
             if _BEFORE.search(words[: match.start()]):
                 continue
@@ -211,6 +264,44 @@ def is_own_text(text: str) -> bool:
     return _OWN.fullmatch(text.strip()) is not None
 
 
+class Alert(enum.IntEnum):
+    """What really happened in this call."""
+
+    NO = 0
+    UNKNOWN = 1  # it can have gone out
+    SENT = 2
+
+
+_NO_ALERT_TEXTS = frozenset({QUESTION, NO_ALERT})
+
+
+def earlier_alert(chat_ctx: llm.ChatContext) -> Earlier:
+    """What the caller heard about an alert before this turn."""
+    last = True
+    for item in reversed(chat_ctx.items):
+        if isinstance(item, llm.ChatMessage) and item.role == "assistant":
+            text = (item.text_content or "").strip()
+            if is_own_text(text) and text not in _NO_ALERT_TEXTS:
+                return Earlier.LAST if last else Earlier.ALERT
+            last = last and HOW_TO_ASK.search(text) is not None
+    return Earlier.NO
+
+
+# "I sent an alert to ...", "I already sent an alert to ...", "Nobody has joined yet."
+_WENT_OUT = re.compile(r"I (?:already )?sent an alert to|" + re.escape(NO_ANSWER))
+
+
+def alert_went_out(chat_ctx: llm.ChatContext) -> bool:
+    """Did the caller hear that an alert really went out in this call?"""
+    return any(
+        isinstance(item, llm.ChatMessage)
+        and item.role == "assistant"
+        and is_own_text(text := item.text_content or "")
+        and _WENT_OUT.search(text) is not None
+        for item in chat_ctx.items
+    )
+
+
 def has_unanswered(chat_ctx: llm.ChatContext) -> bool:
     """Did the caller say something before this turn that nobody answered? An answer that
     the caller stopped counts from its first complete sentence: the advice is there."""
@@ -245,6 +336,7 @@ class PersonRequest:
         on_error: Callable[[BaseException], None],
         end_question_open: Callable[[], bool] = lambda: False,
         unanswered: Callable[[], bool] = lambda: False,
+        earlier: Callable[[], Earlier] = lambda: Earlier.NO,
     ) -> None:
         self._state = state
         self._session = session
@@ -254,12 +346,15 @@ class PersonRequest:
         self._on_error = on_error
         self._end_question_open = end_question_open
         self._unanswered = unanswered
+        self._earlier = earlier
         self._asking: asyncio.Task | None = None
         self._timer: asyncio.Task | None = None
         self._speech: asyncio.Task | None = None
         self._tasks: set[asyncio.Task] = set()
         self._last_button = ""
         self._confirm_until = 0.0
+        self.alert = Alert.NO if state.support_alerted_at is None else Alert.SENT
+        self._result_waits = False
         self._answers = 0  # texts of the agent so far
 
     def attach(self) -> None:
@@ -275,7 +370,18 @@ class PersonRequest:
 
     def wants(self, text: str) -> bool:
         """A clear request for a person, also with other words around it."""
-        return self._state.mode is not AgentMode.ASSISTED and find_wish(text)[0] is Wish.YES
+        return self._state.mode is not AgentMode.ASSISTED and (
+            find_wish(text, self._earlier())[0] is Wish.YES
+        )
+
+    def is_open(self, text: str) -> bool:
+        """Does a result come after the answer to these words? Also for "yes" to our
+        question. Without a side effect."""
+        if self._state.mode is AgentMode.ASSISTED or self._supporter_here():
+            return False
+        asking = self._asking is not None and not self._asking.done()
+        waits = self._result_waits and self._speech is not None and not self._speech.done()
+        return asking or waits or self._wish(text)[0] is Wish.YES
 
     def claims(self, text: str) -> bool:
         """True if these words need no answer of the LLM. While a supporter is in the
@@ -287,7 +393,7 @@ class PersonRequest:
 
     def _wish(self, text: str) -> tuple[Wish | None, bool]:
         """The wish, or None if the words have nothing to do with it."""
-        wish, more = find_wish(text)
+        wish, more = find_wish(text, self._earlier())
         if wish is Wish.YES:
             return wish, more
         if time.monotonic() < self._confirm_until and not self._end_question_open():
@@ -373,11 +479,16 @@ class PersonRequest:
             self._result(await self._state.request_support(), after=before if after_answer else None)
         except Exception:
             # The server can have sent it, also if its answer got lost.
+            self.alert = max(self.alert, Alert.UNKNOWN)
             self._tell(UNKNOWN, after=before if after_answer else None)
             raise
 
     def _result(self, result: dict, *, gate: bool = False, after: int | None = None) -> None:
         text = answer(result["state"], result["people"])
+        if result["state"] in ("alerted", "waiting"):
+            self.alert = Alert.SENT
+        elif result["state"] in ("unknown", "sending"):
+            self.alert = max(self.alert, Alert.UNKNOWN)
         if result["state"] not in ("waiting", "sending"):  # these are about the old alert
             self._stop_timer()
         if result["state"] == "alerted" and not self._supporter_here():
@@ -401,6 +512,7 @@ class PersonRequest:
             after = self._answers
         if self._speech is not None:
             self._speech.cancel()
+        self._result_waits = text not in _NO_ALERT_TEXTS
         self._speech = self._spawn(self._speak(text, gate or after is not None, after))
 
     async def _speak(self, text: str, gate: bool, after: int | None) -> None:

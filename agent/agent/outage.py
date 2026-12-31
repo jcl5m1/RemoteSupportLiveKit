@@ -22,7 +22,7 @@ import re
 from livekit.agents import llm
 
 from . import hints
-from .person_request import Wish, find_wish, is_own_text
+from .person_request import Wish, earlier_alert, find_wish, is_own_text
 
 GENERAL = "If you or another person is in danger, call the local emergency number now."
 CALL = "Call the local emergency number now."
@@ -263,8 +263,25 @@ def unavailable(chat_ctx: llm.ChatContext, *, still: bool) -> str:
 def _asks_person(chat_ctx: llm.ChatContext) -> bool:
     for item in reversed(chat_ctx.items):
         if isinstance(item, llm.ChatMessage) and item.role == "user":
-            return find_wish(item.text_content or "")[0] is not Wish.NO
+            return find_wish(item.text_content or "", earlier_alert(chat_ctx))[0] is not Wish.NO
     return False
+
+
+def danger_now(chat_ctx: llm.ChatContext) -> bool:
+    """Is there a danger in the caller's last turn, or does that turn go on about one? Not
+    after "I am outside now", or with a question about something else."""
+    turns = [
+        item.text_content or ""
+        for item in chat_ctx.items
+        if isinstance(item, llm.ChatMessage) and item.role == "user"
+    ]
+    if not turns:
+        return False
+    last = turns[-1]
+    goes_on = _FOLLOWS.search(last) or _BLOCKED.search(last)
+    if advice(last) is None and not goes_on and _OUTSIDE.search(last):
+        return False
+    return advice_for(chat_ctx) is not None
 
 
 def with_advice(chat_ctx: llm.ChatContext, message: str) -> str:
