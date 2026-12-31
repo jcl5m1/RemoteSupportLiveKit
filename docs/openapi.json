@@ -365,7 +365,7 @@
           "sessions"
         ],
         "summary": "Purge Session Data",
-        "description": "Purge media, transcript rows and exports. Requires an admin claim.",
+        "description": "Purge media, transcript rows and exports. Requires an admin claim.\n\nRefused while the call is active or a recording is not saved yet: LiveKit would\nwrite the file after the delete (#2793).",
         "operationId": "purge_session_data_v1_sessions__session_id__data_delete",
         "security": [
           {
