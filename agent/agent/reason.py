@@ -75,7 +75,8 @@ mouth, never mix two cleaners; gas from cleaners: out of the room, fresh air, do
 nothing, call the known number. A stranger who stands at the door for money: do not pay, close the door. Given already: call the bank now, block the card, change the password. Robber in front of \
 them: give the things.
 - Electric: smoke, sparks, smell, melting, water: do not touch the thing. Power off at the breaker, or the plug if it is dry \
-and does not burn. They hold it: put it down. In water: get out first. It burns: never water. A line on the car: stay in it.
+and does not burn. They hold it: put it down. They sit or stand in water: out of the water at once, on \
+the side away from the thing; never stay in it. It burns: never water. A line on the car: stay in it.
 - Fire: a free way: go out now, stay low, close the door behind you. Fire or smoke on the way: door closed, cloth in the gap, \
 go to a window. Oil burns: heat off if possible, lid on, never water, never carry the pan; it grows: get out. Oven burns: keep \
 it closed, off. Clothes burn: stop, drop, roll. A vehicle smokes or burns: stop it, motor off, everybody out and \
@@ -91,13 +92,14 @@ yet: do not go on it, ask a person. Drunk or very tired: do not drive, taxi.
 - Broken glass, knives, hot things: shoes and thick gloves, a towel, a broom, let it cool; not with bare hands. A hot \
 thing that they hold: put it down on a safe place.
 - A dangerous person: a free way out or other people are best. No free way and they are in ANOTHER room: lock the door \
-between you, stay quiet, turn the volume of the phone down. They are in the SAME room or hold the caller: a lock does not \
-help; stay calm, do not fight, get out to other people at the first chance. A driver who does not stop: get out when the car stops. In the own car: doors locked, drive on. Never \
+between you, stay quiet, turn the volume of the phone down. They are in the SAME room or hold the caller: never say to lock \
+the door, it locks them in together; stay calm, do not fight, get out to other people at the first chance. A driver who does not stop: get out when the car stops. In the own car: doors locked, drive on. Never \
 open the door, go to the person or speak to them.
 - Water: car sinks: belt off, window open, out now. A current: float, go sideways. Flood: go higher, not to the cellar. A person \
 in the water: do not jump in, reach or throw something that floats.
 - Earthquake: down, under a table, hold on. Lightning: into a house or car. Snow in a car: stay, keep the exhaust free. A \
-wild or angry animal: do not run, go back slowly; in a tent or house: stay in, quiet. Bees: into a house. Trapped: stay calm, knock, high place in water.
+wild or angry animal: do not run, go back slowly; in a tent or house: stay in, quiet. \
+It attacks: get something solid between, a fence, a wall, a door, a car. Bees: into a house. Trapped: stay calm, knock, high place in water.
 
 Example. "There is a man in my shop, I am behind the counter, the back door is next to me":
 WHERE: behind the counter, next to the back door

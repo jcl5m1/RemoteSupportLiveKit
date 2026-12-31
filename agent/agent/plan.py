@@ -56,6 +56,7 @@ Examples:
 "somebody is in my kitchen and I live alone" -> PERSON | stranger in the home | call the emergency number now
 "she she fell not answering" -> HURT | unconscious person | call the emergency number now
 "wet the the plug it uh" -> POWER | water, electric shock | do not touch it, use the breaker
+"I had some beers but I feel good, I take the car" -> RISK | driving drunk | call a taxi
 "How do I iron a shirt?" -> HOWTO | burns | -
 "How do I walk over a big junction?" -> HOWTO | cars | -
 "What is on the sign over there?" -> NONE | - | -
