@@ -122,8 +122,8 @@ scripts/gemma/alarm-remote.sh remove 28palomas-rtx3090
   answer. So a wrong key, or a model that hangs with a good `/health`, can stay up to
   15 minutes without an alarm. `alarm-remote.sh` on 28palomas looks every 5 minutes if gx10 and that
   check are alive. Thus an alarm also comes when all of gx10 is off.
-- **Alarm for slow answers (#2789):** an answer of 24 tokens needs more than 3 s,
-  3 times in a row. After a slow answer, the same check asks again at once. The message names the other jobs on the GPU. A check does not
+- **Alarm for slow answers (#2789):** an answer of 24 tokens needs more than 2 s,
+  3 times in a row (normal: 0.95 to 1.07 s, measured on 2026-12-31). After a slow answer, the same check asks again at once. The message names the other jobs on the GPU. A check does not
   count when Gemma had other requests and no call is active: those are our own tests.
 - **Alarm for gaps of the tunnel (#2789):** the tunnel was down for 60 s or more
   between two checks. One message in 6 hours at most, with the number of gaps. The
