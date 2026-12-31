@@ -225,6 +225,12 @@ async def test_the_notes_do_not_get_the_code_or_the_action_of_the_plan() -> None
         ("HOWTO", "How high is a normal ladder?", None),
         ("PERSON", "The man is in the hall.", reason.CALL),
         ("OTHER", "The bear is at the tent.", reason.CAREFUL),
+        ("POWER", "There is a loose wire at the plug. Can I push it back in?", reason.TOUCH),
+        ("POWER", "I sit in the bath and the hair dryer hums on the edge.", reason.TOUCH),
+        ("OTHER", "A cable hangs down over the path.", reason.TOUCH),
+        # They touch it already, or it is at home.
+        ("POWER", "The phone hisses in my pocket.", reason.CAREFUL),
+        ("POWER", "The iron is still on at home and the cable is old.", reason.CAREFUL),
         ("HURT", "My uncle does not wake up.", reason.CALL),
         ("PILLS", "The white and the blue one, both now?", reason.CAREFUL),
         ("NONE", "What is a fire salamander?", None),
