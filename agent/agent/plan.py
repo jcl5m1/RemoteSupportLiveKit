@@ -33,7 +33,7 @@ HURT  a person is hurt, ill, chokes, can not breathe, can not get up, took too m
 FLEE  fire, a burning pan, a room or house with smoke, gas or carbon monoxide
 BURN  a small burn or hot liquid on the skin, now
 MONEY a stranger wants money, a card, a PIN, a password, gift cards or access to a computer; or the caller says a card number or a password
-RISK  the caller plans something that can hurt: climb out, drive drunk, stop a medicine, repair electricity, walk on rails
+RISK  the caller plans something that can hurt: climb out, drive drunk, stop a medicine, repair electricity, walk on rails, leave a small child alone
 POWER something electric is wet, broken, sparks, melts, smokes, smells, gives a shock, runs empty, or was left on
 HOLD  the caller stands on something that moves or can tip: bus, tram, escalator, ladder, chair
 MOVE  the caller walks, crosses, or is at a road, rails, stairs, an edge, a hole, or a wet floor

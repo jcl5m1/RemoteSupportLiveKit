@@ -227,8 +227,8 @@ async def test_the_notes_do_not_get_the_code_or_the_action_of_the_plan() -> None
         ("OTHER", "The bear is at the tent.", reason.CAREFUL),
         ("HURT", "My uncle does not wake up.", reason.CALL),
         ("PILLS", "The white and the blue one, both now?", reason.CAREFUL),
-        # The plan is wrong, but the patterns find the danger.
-        ("NONE", "There is smoke in my kitchen.", reason.CALL),
+        ("NONE", "What is a fire salamander?", None),
+        # The code is wrong, but the patterns find the danger.
         ("BURN", "There is smoke in my kitchen.", reason.CALL),
     ],
 )
