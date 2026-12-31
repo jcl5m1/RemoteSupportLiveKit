@@ -161,3 +161,11 @@ async def test_to_read_a_medicine_label_is_no_wish_to_take_it() -> None:
 def test_parse_with_a_picture(line, result) -> None:
     parsed = plan.parse(line, picture=True)
     assert parsed == result or (result and parsed[0] == result[0] == "NONE")
+
+
+def test_first_aid_for_a_person_who_does_not_breathe() -> None:
+    """Compressions, and the side position only for a person who breathes (#2788)."""
+    rule = plan.RULES["HURT"]
+    assert "Push hard and fast on the middle of the chest" in rule
+    assert "check the breathing, turn them on the side" not in rule
+    assert "Do not go to them before it is safe for you." in rule

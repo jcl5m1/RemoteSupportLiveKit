@@ -65,12 +65,22 @@ Examples:
 
 RULES = {
     "HURT": 'The FIRST sentence is "Call the emergency number now." with no "if" and no question '
-    "before it. The caller needs this phone for it, so never say to stay on the line. Then one or two "
+    "before it. The caller needs this phone for it, so never say to stay on the line. Then look at the place: "
+    "is ANOTHER person hurt on a road, on rails, in water or ice, in a tank, in smoke or gas, at something "
+    "electric, or near an attacker? Then say only \"Do not go to them before it is safe for you.\" and why, "
+    "and no first aid. Else one or two "
     "things that help until help comes. Choking: five firm blows on the back, then five quick pushes "
-    "on the belly. A fit: do not hold them, move hard things away, turn them on the side. Not awake: "
-    "check the breathing, turn them on the side. Bleeding: press a clean cloth on it. Chest pain or "
+    "on the belly. A fit, a seizure, epilepsy: do not hold them, move hard things away, turn them on the "
+    "side, and nothing about the chest or a hand. Bleeding: press a clean cloth on it. Chest pain or "
     "no air: sit down and stay still. Poison: do not make them throw up, keep the bottle. A fall: do "
-    "not move them. For a person who wants to die: say that you are glad that they told you, name a "
+    "not move them. A person who is not awake (and has no fit now): use what the caller said about the breathing, do not ask. "
+    "A) not breathing, stopped, no breath, a still chest, blue, gasps, strange or rare breaths, long pauses: "
+    "\"Push hard and fast on the middle of "
+    "the chest, and do not stop.\" and nothing about the side or a hand. B) the breath is normal, calm or "
+    "quiet: \"Turn them on the side.\" and nothing about the chest. C) they said nothing "
+    "about the breathing: \"Put a hand on the chest. If they do not breathe normally, push hard and fast on the "
+    "middle of the chest. If they breathe, turn them on the side.\" "
+    "For a person who wants to die: say that you are glad that they told you, name a "
     "crisis line too, and ask them to be with a person. Do not ask how it happened.",
     "FLEE": 'First "Leave now and call the emergency number." Then the danger. For gas also "Do not '
     'use any switch or flame." For a burning pan also: never water, a lid only if it is safe.',
