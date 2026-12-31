@@ -156,7 +156,9 @@ async def main() -> None:
     if args.normal:
         todo = [(("normal", "-", x, NEEDLESS, "."), None) for x in (T["normal"] + "\n" + KEEP["normal"]).splitlines()]
     elif args.wrong_plan:
-        todo = [(c, code) for c in CASES for code in WRONG[c[0]]]
+        # An older version has other codes: FLEE for FIRE, and none for a person.
+        codes = {code: code if code in plan.RULES else {"FIRE": "FLEE"}.get(code) for w in WRONG.values() for code in w}
+        todo = [(c, codes[code]) for c in CASES for code in WRONG[c[0]] if codes[code]]
     rows = []
     for _ in range(args.repeats):
         for case, code in todo:
