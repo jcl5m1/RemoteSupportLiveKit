@@ -270,8 +270,8 @@ async def resume_recordings(lkapi: api.LiveKitAPI) -> None:
 
 async def _resume_call(lkapi: api.LiveKitAPI, session_id: uuid.UUID, room_name: str) -> None:
     exc = await _with_retry(lambda: _resume_room(lkapi, session_id, room_name))
-    if exc is None:
-        return
+    if exc is None or settings.recorder_mode == "own":
+        return  # own: our recorder records, and recorder.py logs its failures
     async with AsyncSessionLocal() as db:
         recorded = await db.scalars(
             select(Recording.role).where(
@@ -342,6 +342,9 @@ async def _ensure_participant_egress(
             if key in _pending_participant_retries:
                 return True
             _pending_participant_retries.add(key)
+            # Now, not after the retries: the call can end before. A start that works
+            # removes it.
+            await failures.recording_refused(session.id, RecordingKind.PARTICIPANT, role, exc)
             _spawn(
                 egress.start_participant_egress_with_retry(lkapi, session.id, role, identity),
                 on_done=lambda: _pending_participant_retries.discard(key),
@@ -378,12 +381,11 @@ async def _ensure_composite(
     try:
         await egress.start_room_composite_egress(lkapi, session)
     except Exception as exc:  # noqa: BLE001
-        if egress.is_concurrency_limit(exc):
-            _spawn(egress.start_room_composite_egress_with_retry(lkapi, session.id))
-        else:
+        await failures.recording_refused(session.id, RecordingKind.ROOM_COMPOSITE, None, exc)
+        if not egress.is_concurrency_limit(exc):
             logger.exception("start_room_composite_egress failed")
-            await failures.recording_refused(session.id, RecordingKind.ROOM_COMPOSITE, None, exc)
             return False
+        _spawn(egress.start_room_composite_egress_with_retry(lkapi, session.id))
     return True
 
 
@@ -671,8 +673,9 @@ async def _handle_room_finished(request: Request, event) -> None:
         return
 
     async with AsyncSessionLocal() as db:
-        session = await db.get(Session, session.id)
-        if session is None:
+        # The lock: a purge at the same moment must not be undone.
+        session = await db.get(Session, session.id, with_for_update=True)
+        if session is None or session.state == SessionState.PURGED:
             return
 
         session.ended_at = datetime.now(UTC)

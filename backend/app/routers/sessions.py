@@ -750,8 +750,13 @@ async def purge_session_data(
     request: Request,
     support: SupportTokenPayload = Depends(require_admin),
 ):
-    """Purge media, transcript rows and exports. Requires an admin claim."""
+    """Purge media, transcript rows and exports. Requires an admin claim.
+
+    Refused while the call is active or a recording is not saved yet: LiveKit would
+    write the file after the delete (#2793)."""
     gcs_client = request.app.state.gcs_client
+    # The end event of a recording can be lost. That must not block the purge.
+    await egress.reconcile_recordings(request.app.state.lkapi, session_id)
 
     async with AsyncSessionLocal() as db:
         await egress.lock_all_starts(db, session_id)
@@ -760,6 +765,18 @@ async def purge_session_data(
         if session is None:
             _error("not_found", "Session not found", status.HTTP_404_NOT_FOUND)
         assert session is not None
+        if session.state == SessionState.ACTIVE:
+            _error(
+                "session_active",
+                "The call is active. End the call first, then delete its data.",
+                status.HTTP_409_CONFLICT,
+            )
+        if await egress.is_recording(db, session_id):
+            _error(
+                "recording_not_saved",
+                "The call is over, but a recording is not saved yet. Try again in a few minutes.",
+                status.HTTP_409_CONFLICT,
+            )
 
         objects_deleted = await storage.delete_session_objects(gcs_client, session_id)
 

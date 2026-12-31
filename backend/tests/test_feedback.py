@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 
 from app.config import get_settings
 from app.deps import require_admin, require_support_user
@@ -141,6 +141,10 @@ async def test_purge_deletes_it_and_a_late_retry_stays_out(app, client, db, monk
     sid = await _session(db, (True, "v2.0"))
     url = f"/v1/sessions/{sid}/feedback/{FID}"
     await client.put(url, json=_body(), headers=KEY)
+    assert (await client.delete(f"/v1/sessions/{sid}/data")).status_code == 409  # active
+    assert len(await _rows(db, sid)) == 1
+    await db.execute(update(Session).where(Session.id == sid).values(state=SessionState.COMPLETED))
+    await db.commit()
     r = await client.delete(f"/v1/sessions/{sid}/data")
     assert r.status_code == 200
     assert (await client.put(url, json=_body(), headers=KEY)).status_code == 404

@@ -23,7 +23,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 from livekit import api
-from sqlalchemy import select, text
+from sqlalchemy import exists, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -564,6 +564,19 @@ async def apply_egress_info(
 # A row that stayed in progress past this grace is dead: mark it failed instead
 # of polling forever.
 LOST_EGRESS_GRACE = timedelta(minutes=10)
+
+
+async def is_recording(db: AsyncSession, session_id: uuid.UUID) -> bool:
+    """A recording runs, or LiveKit still saves its file."""
+    return bool(
+        await db.scalar(
+            select(
+                exists().where(
+                    Recording.session_id == session_id, Recording.state.in_(IN_PROGRESS_STATES)
+                )
+            )
+        )
+    )
 
 
 async def reconcile_recordings(lkapi: api.LiveKitAPI, session_id: uuid.UUID | None = None) -> int:

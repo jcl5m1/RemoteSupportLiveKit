@@ -276,7 +276,7 @@ repository: change only the line, do not copy the file.
   all its people.
 - **On request:** `DELETE /v1/sessions/{id}/data` purges GCS objects, transcript
   rows, and exports; writes a `data_purges` tombstone; sets `state='purged'`.
-  Requires an `admin` claim. It cannot reach the mirror on gx10: use
+  Requires an `admin` claim. The call must be over and its recordings saved, else `409`. It cannot reach the mirror on gx10: use
   `scripts/delete-call-data.py` for a request of a person. The retention job lists
   the mirror files that are left, and deletes them when deletion is on. The
   names in `session_participants` and `consent_events` stay in the skeleton.
