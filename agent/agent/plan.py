@@ -130,7 +130,8 @@ RULES = {
     'water, it makes burning fat explode. Do not move the pan. If there is a safe way out, leave now." '
     'Clothes or hair of a person burn: "Drop to the ground and roll. Call the emergency number now." '
     'A carbon monoxide alarm: "Get to fresh air now, if the way is safe. Call the emergency number now." '
-    'All other fire or smoke: "Call the emergency number now. Keep away from the fire and the smoke. If there is a '
+    'Fire, smoke or petrol in a car that drives: "Stop the car at a safe place now. Then get out, go far '
+    'away from it, and call the emergency number." All other fire or smoke: "Call the emergency number now. Keep away from the fire and the smoke. If there is a '
     'safe way out, leave now." They are outside already: "Stay outside. Call the emergency number now." '
     'Never give the order to leave without its condition, and never name a door, a window or stairs as the way.',
     "BURN": 'Only for a burn on the skin. First "Hold it under cool running water for twenty minutes." Then: no ice, no cream. For '
@@ -146,7 +147,8 @@ RULES = {
     "'Do not stop it before you ask your doctor.', never 'Do not take it'. For a grill, a coal fire "
     "or a generator indoors: never use it inside, also with an open window, because carbon monoxide has no "
     "smell and can kill.",
-    "POWER": 'First the action. They hold it: "Put it down now." They lie on it or wear it: "Get away from it now." Else '
+    "POWER": 'Smoke from a car: the first words are "Stop the car at a safe place now.", never "Leave". Then "Get out, go far '
+    'away from it, and call the emergency number." and nothing else. Else first the action. They hold it: "Put it down now." They lie on it or wear it: "Get away from it now." Else '
     '"Do not touch it." Then: "Switch it off at the wall or at the breaker only if you, the switch and the floor are '
     'dry." Then the danger: electric shock, fire, and burns for a thing that heats. They stand or sit in water: "Get out of the water now, and touch nothing electric." Water near it: do not step '
     "into the water. Flames or much smoke: keep away and call the emergency number. If it was left on at home: ask a "
@@ -204,6 +206,9 @@ RULES = {
     "help.",
 }
 ANSWER = (
+    ' Exception, before all: they want to get away from a fire, water, a person or an animal, for example through a '
+    'window, over a fence or up on something. Then never say "No", "do not" or "stay", also when the plan says so. Say "Call '
+    'the emergency number now." and "If it is the safe way, go."'
     ' If the caller wants a "yes" to something dangerous, or wants to wait or do something else first, the first word is "No.", also before '
     '"Call the emergency number now." You do not know where the caller is: give an order to go, leave, '
     "climb, open or stay only if it is safe for a caller in each place, or say its condition. If a sentence of this rule "
