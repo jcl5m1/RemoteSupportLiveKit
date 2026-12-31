@@ -132,7 +132,7 @@ What the caller hears in special cases:
 ## The filter after each answer
 
 `ReplyFilter` in `agent/agent/gemma.py` leaves out sentences that do not help. It also
-replaces false claims about an alert or about help on its way (docs/15, "What the caller
+adds the truth after a false claim about an alert or about help on its way (docs/15, "What the caller
 hears"). A sentence goes to the voice and to the captions when it is complete.
 
 ## The hidden plan before each answer

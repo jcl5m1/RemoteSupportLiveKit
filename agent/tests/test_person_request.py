@@ -890,8 +890,6 @@ AFTER_ALERT = [
     "Tell them again.",
     "Can you call them again?",
     "Ask them again.",
-    "Call somebody else.",
-    "Get me somebody",
     "Can you alert them one more time?",
     "Send another one.",
     "Please notify the team again",
@@ -901,6 +899,9 @@ AFTER_ALERT = [
 ]
 # Only as the next words after our text about an alert.
 BARE_AGAIN = [
+    "Call somebody else.",
+    "Get me somebody",
+    "Now call them.",
     "Try again.",
     "Try it again please.",
     "Nobody came. Try it again please.",
@@ -912,6 +913,19 @@ BARE_AGAIN = [
     "Once more, please",
 ]
 NOT_AGAIN = [
+    "I want to call him.",
+    "I want to tell them again",
+    "How do I tell them again?",
+    "How can I alert them?",
+    "Can I try again?",
+    "Should I try again?",
+    "Can we call him?",
+    "Can you repeat it?",
+    "Repeat it",
+    "Please repeat it.",
+    "Can you repeat that again?",
+    "Can you find him in the picture?",
+    "Do not try again.",
     "Send the message again.",
     "Can you send the email again?",
     "The app sends the message again and again",

@@ -267,6 +267,23 @@ def _asks_person(chat_ctx: llm.ChatContext) -> bool:
     return False
 
 
+def danger_now(chat_ctx: llm.ChatContext) -> bool:
+    """Is there a danger in the caller's last turn, or does that turn go on about one? Not
+    after "I am outside now", or with a question about something else."""
+    turns = [
+        item.text_content or ""
+        for item in chat_ctx.items
+        if isinstance(item, llm.ChatMessage) and item.role == "user"
+    ]
+    if not turns:
+        return False
+    last = turns[-1]
+    goes_on = _FOLLOWS.search(last) or _BLOCKED.search(last)
+    if advice(last) is None and not goes_on and _OUTSIDE.search(last):
+        return False
+    return advice_for(chat_ctx) is not None
+
+
 def with_advice(chat_ctx: llm.ChatContext, message: str) -> str:
     """``message`` with the advice before it, else with the general sentence after it."""
     found = advice_for(chat_ctx)

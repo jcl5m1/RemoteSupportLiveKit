@@ -34,7 +34,7 @@ import openai as openai_sdk
 from livekit.agents import DEFAULT_API_CONNECT_OPTIONS, APIConnectOptions, llm
 
 from . import hints, outage, plan
-from .claims import Claims, can_become_claim
+from .claims import Claims
 from .fit import SMALL_TOKENS, fit
 from .hints import with_rule
 from .person_request import HOW_TO_ASK, Wish, alert_went_out, earlier_alert, find_wish, is_own_text
@@ -97,7 +97,7 @@ class ReplyFilter:
     - after the answer, how to ask for a person, if the caller asked for one in this
       turn (``alerted``): the alert is out
 
-    And false claims, also in the first sentence: agent/claims.py says the truth there.
+    After a false claim, also in the first sentence, agent/claims.py says the truth.
 
     A sentence goes on when it is complete. The voice waits for that too.
     """
@@ -115,7 +115,9 @@ class ReplyFilter:
         self._asked_person = asked_person
         self._wants_it = wants_it
         self._alerted = alerted
-        self._said = ""
+        self._said = ""  # the words of Gemma
+        self._spoken = ""  # with the corrections
+        self._dropped = False
         self._held = ""
         self._claims = claims or Claims()
 
@@ -134,44 +136,69 @@ class ReplyFilter:
     def flush(self) -> str:
         held, self._held = self._held, ""
         out = self._check(held) if held.strip() else ""
-        end = self._claims.end(self._said)
-        self._said += end
-        return out + end
+        if not (self._said + out).strip() and not self._dropped:
+            return out
+        return out + self._claims.end(self._spoken)
 
     def lost(self) -> str:
-        """The connection is lost: the words that wait here, if they can not be the start
-        of a false claim. They can be half of an instruction."""
+        """The connection is lost: the words that wait here. They can be half of an
+        instruction."""
         held, self._held = self._held, ""
-        return "" if not held.strip() or can_become_claim(held) else self._check(held)
+        return self._check(held) if held.strip() else ""
 
     def _check(self, sentence: str) -> str:
-        sentence = self._claims.clean(sentence, self._said)
-        if not self._said.strip():  # the first sentence always stays
-            self._said += sentence
-            return sentence
+        if self._said.strip() and not self._stays(sentence):  # the first sentence always stays
+            return ""
+        out = self._claims.check(sentence, self._said)
+        self._dropped = self._dropped or not out
+        self._said += sentence
+        self._spoken += out
+        return out
+
+    def _stays(self, sentence: str) -> bool:
         if _WARNING.search(self._said) and _MOVE.search(sentence):
             logger.info("left out a camera movement after a warning")
-            return ""
+            return False
         if _SUPPORT.search(sentence):
             useful = self._asked_person or (
                 self._support_ok and _NO_EYES.search(self._said + sentence)
             )
             if not useful or "support person" in self._said:
-                return ""
+                return False
         if self._alerted and HOW_TO_ASK.fullmatch(sentence.strip(" \n\"'\u201c\u201d.!")):
-            return ""  # only if the sentence has nothing else: it can also say "call 911"
+            return False  # only if the sentence has nothing else: it can also say "call 911"
         if _KEEPS_PHONE.search(sentence):
-            return ""  # they need the phone for the emergency call
-        if not self._wants_it and _NEEDLESS.search(sentence):
-            return ""
-        self._said += sentence
-        return sentence
+            return False  # they need the phone for the emergency call
+        return self._wants_it or not _NEEDLESS.search(sentence)
+
+
+# The caller says that somebody called the emergency number.
+_CALLED = re.compile(
+    r"\b(?:called|phoned|dialed|dialled) (?:9-?1-?1|112|999|(?:the |an |for (?:the |an )?)?(?:ambulance|police|fire|emergency|paramedics))"
+    r"|\b(?:ambulance|police|paramedics|fire (?:department|brigade)|firefighters) (?:is|are) (?:already |now )?(?:coming|on|here|there)\b",
+    re.IGNORECASE,
+)
+# The caller asks for a text or a picture. The answer can hold the words of a letter.
+_READ = re.compile(
+    r"\b(?:read|reads|reading|says?|written|letter|label|sign|text|e-?mail|describe|picture|photo|what (?:do|can) you see"
+    r"|what(?:'s| is| are) (?:this|that|it|these|those|in|on)(?! (?:going|happening|taking)))\b",
+    re.IGNORECASE,
+)
+_ABOUT_HELP = re.compile(
+    r"\balert|\b(?:someone|somebody|anyone|anybody|help|person|they|ambulance)\b[^.!?]*\b(?:coming|come|join|on (?:the|their|its) way)\b",
+    re.IGNORECASE,
+)
+
+
+def asks_to_read(question: str) -> bool:
+    question = question.replace("\u2019", "'")
+    return _READ.search(question) is not None and _ABOUT_HELP.search(question) is None
 
 
 def reply_filter(chat_ctx: llm.ChatContext) -> ReplyFilter:
     """The filter for the answer to the last caller turn of ``chat_ctx``."""
-    said_before = picture = False
-    question = ""
+    said_before = picture = called = False
+    question = heard = ""
     earlier = earlier_alert(chat_ctx)
     for item in chat_ctx.items:
         if not isinstance(item, llm.ChatMessage):
@@ -180,10 +207,19 @@ def reply_filter(chat_ctx: llm.ChatContext) -> ReplyFilter:
             text = item.text_content or ""
             # Not after "I sent an alert to one support person": the caller did not hear
             # yet that such a person can look at something for them.
+            if is_own_text(text):
+                heard += f" {text}"
             said_before = said_before or ("support person" in text and not is_own_text(text))
         elif item.role == "user":
             question = item.text_content or ""
+            called = called or _CALLED.search(question) is not None
             picture = any(isinstance(c, llm.ImageContent) for c in item.content)
+
+    def danger() -> bool:
+        if asks_to_read(question) and outage.advice(question) is None:
+            return False
+        return outage.danger_now(chat_ctx)
+
     alerted = find_wish(question, earlier)[0] is Wish.YES
     return ReplyFilter(
         support_ok=not (said_before or picture),
@@ -194,7 +230,10 @@ def reply_filter(chat_ctx: llm.ChatContext) -> ReplyFilter:
             asked=alerted,
             earlier=earlier,
             sent=alert_went_out(chat_ctx),
-            danger=lambda: outage.advice_for(chat_ctx),
+            on=not asks_to_read(question) or danger(),
+            called=called,
+            heard=heard,
+            danger=danger,
         ),
     )
 

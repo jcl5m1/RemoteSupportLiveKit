@@ -94,9 +94,10 @@ _AGAIN = r"(?:again|once more|once again|one more time|another time|a second tim
 _CMD = (
     r"(?:^|\b(?:please|can you|could you|will you|would you|can't you|i (?:want|need|told|asked) you to"
     r"|you (?:should|must|have to|need to)|and|then|now|just|so|but|again|yes|ok|okay|no|hey"
-    r"|i (?:want|would like|need) to|i'd like to|(?:can|could) (?:i|we)|let's|let us"
-    r"|(?:nobody|no one)(?: has| is)? (?:came|come|coming|joined|answered|here)) )"
+    r"|(?:nobody|no one)(?: has| is)? (?:came|come|coming|joined|answered|here)"
 )
+_ORDER = rf"{_CMD}) )"  # to the agent
+_CMD += r"|i (?:want|would like|need) to|i'd like to|(?:can|could) (?:i|we)|let's|let us) )"
 _THEM = (
     r"(?:them|him|her|everyone|everybody|someone(?: else)?|somebody(?: else)?|anyone(?: else)?|anybody(?: else)?"
     r"|the others|(?:the |your )?(?:support )?(?:team|staff|people|persons?|supporters?)|(?:the )?support)"
@@ -104,20 +105,23 @@ _THEM = (
 _ALERT_AGAIN = re.compile(
     rf"{_CMD}(?:(?:re ?send|send|repeat|trigger)(?: out)?(?: them| him| her)?(?: out)?"
     r" (?:the |an |another |a new |a second |one more |that |your )(?:(?:same|new|support) )?alerts?(?: out)?"
-    rf"|(?:alert|notify) {_THEM}"
     rf"|try (?:{_AGAIN} )?to (?:get|reach|find|call|contact|alert)(?: me)? (?:{_ANYONE}|{_THEM})"
     rf"|(?:ask|call|look) {_AGAIN} for {_A}{_ANYONE})(?![\w'])"
+    rf"|{_ORDER}(?:alert|notify) (?!everyone|everybody|him|her){_THEM}(?![\w'])"
 )
 # Only after an alert in this call.
 _AFTER_ALERT = re.compile(
-    rf"{_CMD}(?:(?:call|tell|ask|alert|notify|contact|page|ping|message|ring|try|reach|get|inform|remind)(?: for)? {_THEM} {_AGAIN}"
-    rf"|(?:get|find|call|alert|contact|reach|send|bring)(?: me| in)? (?:{_THEM}|{_ANYONE})"
+    rf"{_ORDER}(?:(?:call|tell|ask|alert|notify|contact|page|ping|message|ring|try|reach|get|inform|remind)(?: for)? {_THEM} {_AGAIN}"
     rf"|(?:send|make|do|give)(?: them)? (?:another|a new|a second|one more) (?:one|request|call|message|notification)"
     rf"|(?:repeat|renew|re ?send) (?:the|my|that) (?:request|call|notification))(?![\w'])"
 )
-# Only as the next words after our text about an alert. "I will try again" is no request.
+# "Now call them", "Get me somebody": only as the next words after our text about an alert.
+_JUST_AFTER = re.compile(
+    rf"{_ORDER}(?:(?:call|contact|reach) (?!him\b|her\b){_THEM}|(?:get|find|call|contact|reach|send|bring)(?: me| in)? {_ANYONE})(?![\w'])"
+)
+# "I will try again" is no request.
 _BARE_AGAIN = re.compile(
-    rf"(?:{_CMD}|^)(?:(?:try|send|do|repeat)(?: it| that)? {_AGAIN}|(?:send|repeat) it|{_AGAIN}|try {_AGAIN})(?: please| now)*$"
+    rf"(?:{_ORDER}|^)(?:(?:try|send|do)(?: it| that)? {_AGAIN}|send it|{_AGAIN}|try {_AGAIN})(?: please| now)*$"
 )
 _ALONE = re.compile(
     rf"{_A}(?:{_KIND}+(?:person|human|agent|operator|representative)|operator|representative"
@@ -182,6 +186,8 @@ def find_wish(text: str, earlier: Earlier = Earlier.NO) -> tuple[Wish, bool]:
     patterns = [_REQUEST, _ALERT_AGAIN]
     if earlier >= Earlier.ALERT:
         patterns.append(_AFTER_ALERT)
+    if earlier is Earlier.LAST:
+        patterns.append(_JUST_AFTER)
     foreign = _has_other_letters(text)
     text = _FILLER.sub(" ", text.lower().replace("’", "'").replace("say:", "say"))
     text = HOW_TO_ASK.sub(" ", text)

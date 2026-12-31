@@ -59,16 +59,19 @@ a person also closes the question "Do you want to end the call?". While the ques
 not ask about the alert: a "yes" must have one meaning.
 
 "Send the alert again" is always a request (#2806). "Tell them again" is one only after an
-alert in this call, and "Try again" only as the next words after our text about an alert.
+alert in this call. "Try again" and "Now call them" are one only as the next words after our
+text about an alert.
 The caller gets the normal result: a new alert, `waiting` or `limit`.
 
-**The LLM can not say that it sent an alert** (`agent/agent/claims.py`). It sometimes said
-"I have sent another alert" when no alert went out. The code takes such words out of the
-reply ("I notified the team", "Someone is on the way", "I'm connecting you now") and says
-the truth: "I have not sent an alert.", or "I sent an alert earlier. I do not know if
-somebody will join." In a danger: "I cannot call anybody. Call the local emergency number
-now." The other words of the sentence stay, first of all an instruction. The rules know only
-common English sentences, so a rare form can still pass.
+**A false claim gets the truth** (`agent/agent/claims.py`). The LLM sometimes said "I have
+sent another alert" when no alert went out. The agent speaks the sentence, and adds the truth
+directly after it: "Correction: I have not sent an alert.", "Correction: I sent an alert
+earlier. I do not know if somebody will join." or "Correction: I cannot call anybody." In a
+present danger, "Call the local emergency number now." comes too. No word of the LLM is cut or
+changed, because it can be part of an instruction. Only a sentence that is one claim from a
+short list, with nothing else, is replaced. When the caller asks to read something ("What does
+this letter say?"), and there is no danger, the check is off: a letter can hold such words.
+The patterns know only common English sentences, so a rare form can still pass.
 
 There is no list of emergency words, because such a list always has gaps. The texts are
 short (at most 18 words), and the caller can interrupt them. A new text replaces an old
