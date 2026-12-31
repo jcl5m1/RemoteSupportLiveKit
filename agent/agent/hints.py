@@ -90,7 +90,7 @@ TOUCH = (
 )
 EMERGENCY = (
     "This can be an emergency. If they tell you about gas, smoke, fire or a carbon monoxide alarm, or "
-    'the picture shows flames or smoke, say first "Leave now and call the emergency number." and '
+    'the picture shows flames or smoke, say first "Call the emergency number now. If you can get out safely, leave now." and '
     'why; for gas also "Do not use any switch or flame." If a person is hurt, say first "Call the '
     'emergency number now." and one thing that helps.'
 )

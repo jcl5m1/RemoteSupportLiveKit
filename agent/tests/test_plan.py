@@ -182,10 +182,16 @@ def test_the_rule_for_a_dangerous_person_is_fixed() -> None:
     assert "high water" in plan.rule(("DANGER", "high water", ""))
 
 
-def test_someone_on_the_road_is_not_told_to_stay() -> None:
-    rule = plan.rule(("MOVE_NOW", "cars", "get off the road"))
-    assert rule.index("Get off the road now") < rule.index("Never say stay")
-    assert "do not cross" not in rule.lower().partition("only if they are still beside the road")[0]
+def test_an_order_that_depends_on_the_place_has_its_condition() -> None:
+    """The caller can be outside already, or the exit burns (#2788)."""
+    threat = plan.RULES["THREAT"]
+    for order in ("Lock", "Hide", "Stay there", "Go to other", "Get away", "Leave now", "Keep the door"):
+        assert order not in threat
+    for text in (*plan.RULES.values(), hints.EMERGENCY):
+        assert '"Leave now' not in text.replace('Never say "Leave now"', "") and '"Get off' not in text
+    for code in ("MOVE_NOW", "MOVE"):
+        assert "If you are on the road" in plan.RULES[code]
+    assert "do not forbid it" in plan.RULES["RISK"]
 
 
 @pytest.mark.parametrize("line", ["smoke | NOW | FIRE |", "stranger | NOW | MOVE | go out", "x | PLAN | RISK |"])
