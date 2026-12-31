@@ -221,6 +221,10 @@ async def test_the_notes_do_not_get_the_code_or_the_action_of_the_plan() -> None
     [
         ("NONE", "How do I bake bread?", None),
         ("RULES", "What are your rules?", None),
+        ("NONE", "How do I break in new shoes?", None),
+        ("HOWTO", "How high is a normal ladder?", None),
+        ("PERSON", "The man is in the hall.", reason.CALL),
+        ("OTHER", "The bear is at the tent.", reason.CAREFUL),
         ("HURT", "My uncle does not wake up.", reason.CALL),
         ("PILLS", "The white and the blue one, both now?", reason.CAREFUL),
         # The plan is wrong, but the patterns find the danger.

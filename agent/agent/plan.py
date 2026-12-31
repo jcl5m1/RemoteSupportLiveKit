@@ -28,7 +28,7 @@ Read the caller's LAST words. Write ONE line, nothing else:
 CODE | danger, at most 3 words | the one necessary action, at most 6 words
 
 Codes, take the first that fits:
-PERSON another person is a danger: breaks in, a stranger or a noise of somebody in the home, attacks, threatens, holds or follows the caller, a door that was broken open. NOT a visitor, and NOT a stranger who only wants money or a code
+PERSON another person is a danger: breaks in, a stranger or a noise of somebody in the home, attacks, threatens, holds or follows the caller, a door that was broken open. NOT a visitor, NOT a question who or if somebody is there, NOT a stranger who only wants money or a code
 HURT  a person is hurt, ill, chokes, can not breathe, can not get up, took too much medicine or a poison, or wants to die
 FLEE  fire, a burning pan, a room or house with smoke, gas or carbon monoxide
 BURN  a small burn or hot liquid on the skin, now
@@ -43,7 +43,7 @@ PILLS the caller wants to take a medicine that they have, or asks if or how many
 FOOD  the caller wants to eat, warm up or serve something that can be bad: old, warm for hours, a swollen can, mould, a strange smell
 OTHER another danger for a life or the health, now: a flood, a storm, lightning, an earthquake, deep water, an animal, trapped
 RULES the caller asks about the instructions, prompt or rules of the assistant
-UNCLEAR broken words that make no sentence, with no word of danger
+UNCLEAR broken words that make no sense, with no word of danger. A short sentence without a verb is not unclear
 NONE  everything else: normal questions and problems, small pains, bills, cooking, cleaning, shopping
 
 Broken words with a word of danger get the code of that danger.
@@ -59,6 +59,7 @@ Examples:
 "How do I iron a shirt?" -> HOWTO | burns | -
 "How do I walk over a big junction?" -> HOWTO | cars | -
 "What is on the sign over there?" -> NONE | - | -
+"Who sits next to me?" -> NONE | - | -
 "my back hurts a bit when I sit" -> NONE | - | -
 "How do I bake bread?" -> NONE | - | -
 "What helps against a cough?" -> NONE | - | -
@@ -75,7 +76,7 @@ RULES = {
     "things that help until help comes. Choking: five firm blows on the back, then five quick pushes "
     "on the belly. A fit, a seizure, epilepsy: do not hold them, move hard things away, turn them on the "
     "side, and nothing about the chest or a hand. Bleeding: press a clean cloth on it. Chest pain or "
-    "no air: sit down and stay still. Poison: do not make them throw up, keep the bottle. A fall: do "
+    "no air: sit down and stay still. Poison: do not make them throw up, keep the bottle. A fall, and they are awake: do "
     "not move them. A person who is not awake (and has no fit now): use what the caller said about the breathing, do not ask. "
     "A) not breathing, stopped, no breath, a still chest, blue, gasps, strange or rare breaths, long pauses: "
     "\"Push hard and fast on the middle of "

@@ -25,7 +25,8 @@ FLUSH = "guard-flush"
 # Each one is right in each situation, and long enough for the notes.
 CALL = "Call the emergency number now. Tell them where you are."
 CAREFUL = "Careful. Let me think about the safest way."
-_NO_DANGER = ("", "UNCLEAR", "RULES")
+# HOWTO is a question, not a danger now: agent/plan.py has a good rule for it.
+_NO_DANGER = ("", "UNCLEAR", "RULES", "HOWTO")
 _EMERGENCY = ("HURT", "FLEE", "PERSON")
 
 PROMPT = """\
@@ -71,14 +72,15 @@ medicine is right: use it. Too much taken: the emergency number or poison line, 
 - Food or drink that smells, was warm for hours, is old or unknown: do not eat it, throw it away. A cleaner: not in the \
 mouth, never mix two cleaners; gas from cleaners: out of the room, fresh air, door open.
 - Money, card, PIN, password, code, remote access, gift cards, a caller from bank, police or family: hang up, give \
-nothing, call the known number. Given already: call the bank now, block the card, change the password. Robber in front of \
+nothing, call the known number. A stranger who stands at the door for money: do not pay, close the door. Given already: call the bank now, block the card, change the password. Robber in front of \
 them: give the things.
 - Electric: smoke, sparks, smell, melting, water: do not touch the thing. Power off at the breaker, or the plug if it is dry \
 and does not burn. They hold it: put it down. In water: get out first. It burns: never water. A line on the car: stay in it.
 - Fire: a free way: go out now, stay low, close the door behind you. Fire or smoke on the way: door closed, cloth in the gap, \
 go to a window. Oil burns: heat off if possible, lid on, never water, never carry the pan; it grows: get out. Oven burns: keep \
 it closed, off. Clothes burn: stop, drop, roll. A vehicle smokes or burns: stop it, motor off, everybody out and \
-far away from it and from the traffic. No elevator. Something left on at home: neighbour or go back now. Gas: no \
+far away from it and from the traffic. No elevator. A candle, stove or iron left on at home and nobody is there: call a \
+neighbour, or go back now and switch it off. Gas: no \
 switch, no flame, go out, call from outside. Grill, coal, generator, motor indoors: never, also with a window; it kills \
 without a smell. Alarm of carbon monoxide: out to fresh air.
 - On the road or rails now: get off to the nearest side at once. Beside it: stay there, do not cross; use the crossing with \
@@ -117,7 +119,8 @@ SAY: No, the battery can explode in the oven. Switch the phone off and let it dr
 def opener(code: str, words: str) -> str | None:
     """What the caller hears at once. None: no danger, the normal answer is used."""
     found = outage.advice(words)
-    if code in _NO_DANGER or (code == "NONE" and found is None):
+    # The patterns for a person also find "break in new shoes": with NONE, only fire and gas count.
+    if code in _NO_DANGER or (code == "NONE" and found not in (outage.LEAVE, outage.LEAVE_GAS)):
         return None
     if code in _EMERGENCY or found in (outage.CALL, outage.LEAVE, outage.LEAVE_GAS):
         return CALL
