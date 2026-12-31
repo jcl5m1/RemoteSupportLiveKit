@@ -19,6 +19,8 @@ OPTS=(-i "$KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=
 # The forced command of the key makes the link; it accepts only these two words.
 SOCK=llm-$(date +%s)-$$.sock
 ssh "${OPTS[@]}" "gemma-tunnel@$HOST" "$NAME $SOCK"
+# For the alarm about gaps (alarm.sh). testmode.sh writes the "down" line.
+echo "up $(date +%s)" >>"${GEMMA_TUNNEL_LOG:-/dev/null}"
 exec ssh "${OPTS[@]}" -N -o ExitOnForwardFailure=yes \
   -o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
   -R "$DIR/$SOCK:$LOCAL" "gemma-tunnel@$HOST"

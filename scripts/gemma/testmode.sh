@@ -7,6 +7,7 @@
 #   testmode.sh live on | off                    Gemma for real callers: no idle end, starts
 #                                                again after a reboot or an error, with an alarm
 #   testmode.sh live pause MIN | resume          an agreed window for a job over 55 GiB
+#   testmode.sh live guard MIN | off             no new GPU job of heavy for this time
 #
 # start takes the GPU lease and the heavy gpu slot, loads Gemma, checks one
 # answer, and opens the tunnel to the VM. The agent worker on the VM then finds
@@ -65,7 +66,17 @@ cmd_run() {  # the systemd unit: server, tunnel and watch; systemd ends all of i
     sleep 3
   done
   if [ "${GEMMA_TUNNEL:-1}" = 1 ]; then
-    (while true; do "$HERE/tunnel.sh" || true; sleep 5; done) &
+    if [ "$idle" = 0 ]; then
+      # Times of the tunnel, for the alarm about gaps (alarm.sh).
+      export GEMMA_TUNNEL_LOG=${GEMMA_TUNNEL_LOG:-${GEMMA_HOME:-$HOME/rs-gemma}/tunnel.log}
+      tail -n 500 "$GEMMA_TUNNEL_LOG" >"$GEMMA_TUNNEL_LOG.new" 2>/dev/null || true
+      mv "$GEMMA_TUNNEL_LOG.new" "$GEMMA_TUNNEL_LOG"
+      echo "start $(date +%s)" >>"$GEMMA_TUNNEL_LOG"
+    fi
+    (while true; do
+      "$HERE/tunnel.sh" || true
+      echo "down $(date +%s)" >>"${GEMMA_TUNNEL_LOG:-/dev/null}"; sleep 5
+    done) &
   fi
   echo ready >"$STATE"; say "ready after $(($(date +%s) - start)) s"
   seen=$(date +%s); last=$(used)
@@ -133,6 +144,30 @@ cmd_live_pause() {
   echo "Gemma is off for $1 min. Callers hear that the AI is not available. Earlier: testmode.sh live resume"
 }
 
+# A guard for an agreed window (calls, a demo): it takes the two free GPU slots of
+# heavy, so a new GPU job waits. It never stops a job: a slot in use stays in use.
+# heavy stops a running job for a prod job that waits 60 s; we wait 20 s at most.
+cmd_guard() {
+  local min=${1:-} class
+  if [ "$min" = off ]; then
+    systemctl --user stop rs-gemma-guard-gpu.service rs-gemma-guard-gpu-short.service 2>/dev/null || true
+    echo "guard off: GPU jobs can start"; return
+  fi
+  case $min in ''|*[!0-9]*) echo "give the minutes, or off" >&2; exit 2 ;; esac
+  if [ "$min" -lt 1 ] || [ "$min" -gt 180 ]; then echo "1 to 180 minutes" >&2; exit 2; fi
+  for class in gpu gpu-short; do
+    if ! heavy status | grep "^$class: 0/" >/dev/null; then
+      echo "the slot $class is in use; its job continues. Ask its owner:" >&2
+      heavy status | sed -n "/^$class:/,/^[a-z-]*: /p" | sed '$d' >&2
+      continue
+    fi
+    systemd-run --user --quiet --collect --unit "rs-gemma-guard-$class" --setenv=PATH="$PATH" \
+      heavy --class "$class" --prio prod --max-wait 20 --mem 64M --disk none --gpu-mem 0 \
+      --name "guard: calls use Gemma, $min min (#2789)" -- sleep "$((min * 60))"
+    echo "guard on: no new job in the slot $class for $min min"
+  done
+}
+
 cmd_live() {
   local units=$HOME/.config/systemd/user
   case "${1:-}" in
@@ -141,7 +176,7 @@ cmd_live() {
       command -v heavy >/dev/null || { echo "heavy is not on the PATH" >&2; exit 1; }
       # The units use copies: work in the checkout must not break a restart.
       install -d -m 700 "$LIVE_DIR"
-      install -m 755 "$HERE"/{gemma,testmode,tunnel,alarm}.sh "$LIVE_DIR/"
+      install -m 755 "$HERE"/{gemma,testmode,tunnel,alarm,golive}.sh "$LIVE_DIR/"
       git -C "$HERE" log -1 --format='%H %s' >"$LIVE_DIR/commit.txt" 2>/dev/null || true
       mkdir -p "$units"
       cat >"$units/rs-gemma-live.service" <<EOF
@@ -192,6 +227,7 @@ EOF
       fi
       echo "live mode is on. Gemma needs 1 to 2 min to load: testmode.sh status" ;;
     pause) cmd_live_pause "${2:-}" ;;
+    guard) cmd_guard "${2:-}" ;;
     resume)
       systemctl --user stop rs-gemma-resume.timer 2>/dev/null || true
       systemctl --user start rs-gemma-live.service; echo "Gemma starts" ;;
@@ -199,9 +235,10 @@ EOF
       systemctl --user disable --now rs-gemma-alarm.timer rs-gemma-live.service 2>/dev/null || true
       systemctl --user stop rs-gemma-alarm.service rs-gemma-resume.timer 2>/dev/null || true
       rm -f "$units"/rs-gemma-{live.service,alarm.service,alarm.timer} "${ALARM_STATE:-$HOME/.local/state/rs-gemma-alarm}" "$HOME/.local/state/rs-gemma-heartbeat"
+      rm -f "${ALARM_STATE:-$HOME/.local/state/rs-gemma-alarm}"-{slow,slow-sent,requests,gap-sent,gap-sent-late}
       systemctl --user daemon-reload
       echo "live mode is off. If production uses Gemma, callers hear that the AI is not available." ;;
-    *) echo "usage: testmode.sh live on|off|pause MIN|resume" >&2; exit 2 ;;
+    *) echo "usage: testmode.sh live on|off|pause MIN|resume|guard MIN|guard off" >&2; exit 2 ;;
   esac
 }
 
@@ -221,5 +258,5 @@ case "${1:-}" in
   _run) shift; cmd_run "$@" ;;
   _ended) case $(cat "$STATE" 2>/dev/null) in failed*) ;; *) echo off >"$STATE" ;; esac ;;
   _free) echo off >"$STATE"; wl unlease "$LEASE" --as "$AS" || true ;;
-  *) sed -n '2,20p' "$0"; exit 2 ;;
+  *) sed -n '2,21p' "$0"; exit 2 ;;
 esac
