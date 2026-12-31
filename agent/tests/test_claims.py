@@ -71,6 +71,16 @@ FALSE = [
     "Got it, I'm alerting them now.",
     "Help will arrive soon.",
     "Thank you, I have informed the operator.",
+    "I have now alerted two support persons.",
+    "I sent an alert to 2 support persons.",
+    "I've gone ahead and sent another alert.",
+    "I'm happy to connect you with someone.",
+    "I would like to connect you to a person.",
+    "I'd like to call someone for you.",
+    "A new alert is on its way.",
+    "Support has been alerted.",
+    "Someone should be joining you shortly.",
+    "I can't connect you, but I have alerted the team.",
 ]
 
 TRUE = [
@@ -128,6 +138,14 @@ TRUE = [
     "Your call is important.",
     "I can tell the red one apart from the green one.",
     "Say hang up if you want to end the call.",
+    "I would call a doctor about this.",
+    "I would get help from a doctor.",
+    "I'd ask a pharmacist.",
+    "I can see that someone is coming to the door.",
+    "I will stay with you until help arrives.",
+    "Call 911 now and an ambulance will come.",
+    "The label says call a doctor.",
+    "Let me tell you: call the police.",
 ]
 
 # (what Gemma says, what stays)

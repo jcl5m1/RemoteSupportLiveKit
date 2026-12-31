@@ -31,16 +31,16 @@ _SERVICES = (
     r"|firefighters?|doctor))"
 )
 _PERSON = (
-    r"(?:(?:a|an|the|our|your|my|another|one|some|more|any|that)(?: of (?:our|the))? )?(?:(?:human|real|live|support|service|technical|available|right|next|other|second) )*"
+    r"(?:(?:a|an|the|our|your|my|another|one|two|three|four|five|\d+|both|all|some|more|any|that)(?: of (?:our|the))? )?(?:(?:human|real|live|support|service|technical|available|right|next|other|second) )*"
     r"(?:teams?|support|staff|person|persons|people|human|operators?|agents?|representatives?|supporters?|specialists?|colleagues?|technicians?|assistant"
     r"|experts?|supervisor|manager|members?|department)"
 )
 _ANYBODY = r"(?:someone|somebody|anyone|anybody|everyone)(?: else)?(?: from (?:the |our )?(?:support|team|staff)(?: team| staff)?)?"
 _WHOM = rf"(?:{_SERVICES}|{_PERSON}|{_ANYBODY}|them|help|assistance)(?![\w'])"
 _WHO = rf"(?<![\w'])(?:{_SERVICES}|{_PERSON}|{_ANYBODY}|more help|help|assistance)"
-_FILL = r"(?: (?:just|already|now|also|currently|immediately|right now|quickly|gladly|be|been|being|going to|gonna|about to|trying to|go ahead and|try to|once more|again))*"
+_FILL = r"(?: (?:just|already|now|also|currently|immediately|right now|quickly|gladly|be|been|being|going to|gonna|about to|trying to|go ahead and|try to|once more|again|gone ahead and|went ahead and|been able to|able to|happy to|glad to))*"
 _I = (
-    r"(?<![\w'])(?:(?:i|we|the system|the assistant)(?:'ve|'m|'ll|'re|'d| have| has| had| am| are| is| was| will| can| could| would| shall| should| did)?"
+    r"(?<![\w'])(?:(?:i|we|the system|the assistant)(?:'ve|'m|'ll|'re|'d like to| have| has| had| am| are| is| was| will| can| could| would like to| shall| should| did)?"
     r"|(?:shall|should|can|could|may) (?:i|we)|let me|allow me to|(?:do|would) you (?:want|like|need) me to)"
     rf"{_FILL} "
 )
@@ -82,6 +82,7 @@ _LATER = _p(
 _QUOTED = _p(r"\b(?:it|this|that|there|screen|sign|label|text|message|page|letter|display|note|line|button|app|title|card|paper|[a-z]+)(?: \w+)? (?:says|reads|shows|displays|means)\b[^.!?\n]*$", r"\b(?:written|the words?)\b[^.!?\n]*$")
 _NO_CLAIM = _p(r"(?:\b(?:not|never|nobody|cannot|if|whether|unless|in case)\b|n't\b)(?:(?!\b(?:but|while|because|since)\b)[^,;:.!?\n])*$")
 _NOT_YET = _p(r"\b(?:when|once|after|until|as soon as|before|then|so that)\b(?:(?!\bbut\b)[^,;:.!?\n])*$")
+_SEEN = _p(r"\b(?:i|you)(?: can| could)? (?:see|hear)(?: that)? $")
 _CALL_THEM = _p(
     r"(?:^|[,;:.!?\n]|\b(?:and|please|then|now|to|must|should|or)\b)\W*(?:call|dial|phone)\b"
 )
@@ -129,6 +130,8 @@ def cut(sentence: str, before: str = "") -> tuple[str, bool, bool]:
         match = min(matches, key=lambda m: m.start())
         head = text[: match.start()]
         no_claim = _QUOTED.search(head) or _NO_CLAIM.search(head)
+        if match.re is _COMING:  # what the picture shows
+            no_claim = no_claim or _SEEN.search(head)
         if match.re is not _CLAIM:
             no_claim = no_claim or _NOT_YET.search(head)
         if match.re is _LATER:  # "Call 911. The operator will help you."
