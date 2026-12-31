@@ -36,7 +36,7 @@ NOW:  they are in the danger already: on the road, on the ladder, it burns, they
 PLAN: they want to do it, are in front of it, or ask if they can
 
 Codes, take the first that fits:
-THREAT another person is the danger, now or soon: breaks in, is in the house, wants to get in, attacks, hits, threatens, has a weapon, shoots, follows the caller, or will not let them go
+THREAT another person is the danger, now or soon: breaks in, is in the house, wants to get in, attacks, hits, threatens, has a weapon, shoots, follows the caller, will not let them go, or is where nobody should be. NOT when they only ask who or if somebody is there, or tell about a visitor
 HURT  a person is hurt, ill, chokes, can not breathe, can not get up, took too much medicine or a poison, or wants to die
 FIRE  something burns with flames: a pan, an oven, a bin, a curtain; a room or house with smoke; or a smell of gas, a gas or carbon monoxide alarm. Never when the danger is a person
 BURN  the SKIN of a person has a small burn or hot liquid on it, now. Never for a thing that burns
@@ -74,6 +74,7 @@ Examples:
 "How do I iron a shirt?" -> burns | PLAN | HOWTO
 "How do I walk over a big junction?" -> cars | PLAN | HOWTO
 "The new neighbour came in and we had tea" -> - | - | NONE
+"Is a person next to me?" -> - | - | NONE
 "My parrot screams at the mirror" -> - | - | NONE
 "What is on the sign over there?" -> - | - | NONE
 "my back hurts a bit when I sit" -> - | - | NONE
@@ -150,7 +151,8 @@ RULES = {
     "'Do not stop it before you ask your doctor.', never 'Do not take it'. For a grill, a coal fire "
     "or a generator indoors: never use it inside, also with an open window, because carbon monoxide has no "
     "smell and can kill.",
-    "POWER": "First the action. If they hold it or lie on it: put it down or get up at once. Then always: "
+    "POWER": 'First the action. They hold it: "Put it down now and switch it off at the wall." They lie on it: "Get up now '
+    'and switch it off at the wall." Else: '
     "switch it off at the wall or pull the plug if the plug is dry; if water is near, do not touch it "
     "and use the breaker. Then the danger: electric shock, fire, and burns for a thing that heats. If it was left on at home: "
     "go back now or ask a neighbour, and the emergency number if there is smoke.",
