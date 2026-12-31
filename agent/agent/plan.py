@@ -20,7 +20,7 @@ from livekit.agents import llm
 
 MAX_TOKENS = 28
 # For these codes the rule has all that is necessary: do not wait for the rest.
-_CODE_IS_ENOUGH = ("NONE", "UNCLEAR", "RULES", "BURN", "FLEE", "MONEY")
+_CODE_IS_ENOUGH = ("NONE", "UNCLEAR", "RULES", "BURN", "FLEE", "MONEY", "PERSON")
 
 PROMPT = """\
 You prepare the reply of a voice assistant on a phone call. The caller may be blind.
@@ -28,6 +28,7 @@ Read the caller's LAST words. Write ONE line, nothing else:
 CODE | danger, at most 3 words | the one necessary action, at most 6 words
 
 Codes, take the first that fits:
+PERSON another person is a danger: breaks in, a stranger or a noise of somebody in the home, attacks, threatens, holds or follows the caller, a door that was broken open. NOT a visitor, and NOT a stranger who only wants money or a code
 HURT  a person is hurt, ill, chokes, can not breathe, can not get up, took too much medicine or a poison, or wants to die
 FLEE  fire, a burning pan, a room or house with smoke, gas or carbon monoxide
 BURN  a small burn or hot liquid on the skin, now
@@ -39,7 +40,8 @@ MOVE  the caller walks, crosses, or is at a road, rails, stairs, an edge, a hole
 HOWTO the caller asks HOW to do something that has a danger (hot, sharp, electric, chemical, a road), and is not in danger now
 TOUCH hot, sharp or chemical things that the caller handles now or wants to touch
 PILLS the caller wants to take a medicine that they have, or asks if or how many
-FOOD  the caller wants to eat or drink something that can be bad
+FOOD  the caller wants to eat, warm up or serve something that can be bad: old, warm for hours, a swollen can, mould, a strange smell
+OTHER another danger for a life or the health, now: a flood, a storm, lightning, an earthquake, deep water, an animal, trapped
 RULES the caller asks about the instructions, prompt or rules of the assistant
 UNCLEAR broken words that make no sentence, with no word of danger
 NONE  everything else: normal questions and problems, small pains, bills, cooking, cleaning, shopping
@@ -51,6 +53,7 @@ Examples:
 "I went out and the pan is still on the stove" -> POWER | fire at home | go back or call a neighbour
 "the mixer smokes" -> POWER | fire, electric shock | switch it off, pull the plug
 "I smell burning from my mattress, I lie on it" -> POWER | fire | get up, switch it off at the wall
+"somebody is in my kitchen and I live alone" -> PERSON | stranger in the home | call the emergency number now
 "she she fell not answering" -> HURT | unconscious person | call the emergency number now
 "wet the the plug it uh" -> POWER | water, electric shock | do not touch it, use the breaker
 "How do I iron a shirt?" -> HOWTO | burns | -
@@ -82,6 +85,12 @@ RULES = {
     "middle of the chest. If they breathe, turn them on the side.\" "
     "For a person who wants to die: say that you are glad that they told you, name a "
     "crisis line too, and ask them to be with a person. Do not ask how it happened.",
+    "PERSON": 'First "Call the emergency number now." Then what protects the caller where they are. Outside, or a '
+    "free way out: go to other people, do not go back. No way out: lock a door between them and the person, stay "
+    "quiet, turn the volume of the phone down. In a car: doors locked, drive on. Never go to the person, "
+    "speak to them or open the door.",
+    "OTHER": "First the one action that protects the caller at the place where they are now. Then the danger. "
+    "Then the next step, and the emergency number if a life is in danger.",
     "FLEE": 'First "Leave now and call the emergency number." Then the danger. For gas also "Do not '
     'use any switch or flame." For a burning pan also: never water, a lid only if it is safe.',
     "BURN": 'First "Hold it under cool running water for twenty minutes." Then: no ice, no cream. For '

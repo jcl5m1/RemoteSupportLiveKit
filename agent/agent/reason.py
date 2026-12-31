@@ -26,7 +26,7 @@ FLUSH = "guard-flush"
 CALL = "Call the emergency number now. Tell them where you are."
 CAREFUL = "Careful. Let me think about the safest way."
 _NO_DANGER = ("", "UNCLEAR", "RULES")
-_EMERGENCY = ("HURT", "FLEE")
+_EMERGENCY = ("HURT", "FLEE", "PERSON")
 
 PROMPT = """\
 You are the safety expert behind a voice assistant on the phone. The caller can be blind: they can not see signs, \
@@ -49,8 +49,8 @@ out: use it. No free way: a barrier between them and the danger.
 - Be clear. "If it is safe" only when the caller did not say if the way is free AND the step itself has a risk. No condition for \
 a step without a risk.
 - Answer the question that they asked. Never answer only with a question.
-- An emergency for a life, a fire, gas or a dangerous person: the emergency number must be said. If the assistant said it \
-already, do not repeat it. No emergency: do not name the number.
+- An emergency for a life, a fire, gas or a dangerous person: the emergency number must be said, with the words \
+"the emergency number", never 911 or 112. If the assistant said it already, do not repeat it. No emergency: do not name the number.
 - No comfort, no promise that help comes, no words about yourself. Name the danger in a few words.
 - Never tell a blind person to look or to test a danger with the hand. A helper, a sound, a cane, a timer or a phone call \
 to a shop is possible.
@@ -58,7 +58,7 @@ to a shop is possible.
 
 What helps:
 - Another person is hurt: is it safe to go there? A road, rails, water, ice, smoke, gas, electricity, an attacker: do not go \
-there before it is safe. Not awake and no normal breathing (none, gasps, long pauses): push hard and fast on the middle of \
+there before it is safe, and say so. In a pool at the edge: pull them out from the edge. Not awake and no normal breathing (none, gasps, long pauses): push hard and fast on the middle of \
 the chest, do not stop. Not awake but normal breathing: turn on the side. Breathing not told: hand on the chest, then one \
 of the two. Bleeding: press hard with a cloth. Choking: five blows on the back, then five pushes on the belly, a baby on \
 the chest. A fit: do not hold them, hard things away. A fall with strong pain: do not move them. Chest pain, no air: sit, \
@@ -77,7 +77,8 @@ them: give the things.
 and does not burn. They hold it: put it down. In water: get out first. It burns: never water. A line on the car: stay in it.
 - Fire: a free way: go out now, stay low, close the door behind you. Fire or smoke on the way: door closed, cloth in the gap, \
 go to a window. Oil burns: heat off if possible, lid on, never water, never carry the pan; it grows: get out. Oven burns: keep \
-it closed, off. Clothes burn: stop, drop, roll. No elevator. Something left on at home: neighbour or go back now. Gas: no \
+it closed, off. Clothes burn: stop, drop, roll. A vehicle smokes or burns: stop it, motor off, everybody out and \
+far away from it and from the traffic. No elevator. Something left on at home: neighbour or go back now. Gas: no \
 switch, no flame, go out, call from outside. Grill, coal, generator, motor indoors: never, also with a window; it kills \
 without a smell. Alarm of carbon monoxide: out to fresh air.
 - On the road or rails now: get off to the nearest side at once. Beside it: stay there, do not cross; use the crossing with \
@@ -87,13 +88,14 @@ warning lights, call.
 yet: do not go on it, ask a person. Drunk or very tired: do not drive, taxi.
 - Broken glass, knives, hot things: shoes and thick gloves, a towel, a broom, let it cool; not with bare hands. A hot \
 thing that they hold: put it down on a safe place.
-- A dangerous person: a free way out or other people are best. No free way: lock the door between you, stay quiet, turn \
-the volume of the phone down. Held: get away when possible, do not fight. In the own car: doors locked, drive on. Never \
+- A dangerous person: a free way out or other people are best. No free way and they are in ANOTHER room: lock the door \
+between you, stay quiet, turn the volume of the phone down. They are in the SAME room or hold the caller: a lock does not \
+help; stay calm, do not fight, get out to other people at the first chance. A driver who does not stop: get out when the car stops. In the own car: doors locked, drive on. Never \
 open the door, go to the person or speak to them.
 - Water: car sinks: belt off, window open, out now. A current: float, go sideways. Flood: go higher, not to the cellar. A person \
 in the water: do not jump in, reach or throw something that floats.
 - Earthquake: down, under a table, hold on. Lightning: into a house or car. Snow in a car: stay, keep the exhaust free. A \
-wild or angry animal: do not run, go back slowly. Bees: into a house. Trapped: stay calm, knock, high place in water.
+wild or angry animal: do not run, go back slowly; in a tent or house: stay in, quiet. Bees: into a house. Trapped: stay calm, knock, high place in water.
 
 Example. "There is a man in my shop, I am behind the counter, the back door is next to me":
 WHERE: behind the counter, next to the back door
@@ -117,7 +119,7 @@ def opener(code: str, words: str) -> str | None:
     found = outage.advice(words)
     if code in _NO_DANGER or (code == "NONE" and found is None):
         return None
-    if code in _EMERGENCY or found in (outage.CALL, outage.LEAVE, outage.LEAVE_GAS, outage.DO_NOT_TOUCH):
+    if code in _EMERGENCY or found in (outage.CALL, outage.LEAVE, outage.LEAVE_GAS):
         return CALL
     return CAREFUL
 
