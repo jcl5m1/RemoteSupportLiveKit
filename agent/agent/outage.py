@@ -137,6 +137,20 @@ def is_emergency(words: str) -> bool:
     return any(p.search(q) for p in (_CALL, _GAS, _FIRE))
 
 
+def after_emergency(turns: list) -> bool:
+    """Is the newest part of the call about an emergency?"""
+    for turn in reversed(turns):
+        if not isinstance(turn, llm.ChatMessage) or turn.role not in ("user", "assistant"):
+            continue
+        text = turn.text_content or ""
+        if turn.role == "user":
+            if is_emergency(text):
+                return True
+        elif not is_own_text(text):
+            return DECLINED_TEXT in text
+    return False
+
+
 def unavailable(chat_ctx: llm.ChatContext, *, still: bool) -> str:
     words = last_words(chat_ctx)
     if is_emergency(words):

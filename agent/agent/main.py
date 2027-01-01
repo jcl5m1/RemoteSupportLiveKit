@@ -32,7 +32,8 @@ from livekit import agents, api, rtc
 from livekit.agents import Agent, AgentSession, llm, room_io
 from ulid import ULID
 
-from . import gemma, models, plan, voice_tap
+from . import gemma, models, outage, plan, voice_tap
+from .appointment import Appointment
 from .config import get_agent_settings
 from .control import ControlPlane
 from .failures import AnswerWatch, FailureReporter, wire_failure_sources
@@ -209,6 +210,8 @@ class SupportAgent(Agent):
         # Before the gates below: feedback also works with the AI off and
         # without a wake phrase.
         if self.feedback is not None and self.feedback.on_turn(new_message):
+            if self.person_request is not None and self.person_request.appointment is not None:
+                self.person_request.appointment.close()
             raise agents.StopResponse()
 
         risk = plan.Risk()
@@ -468,7 +471,17 @@ async def _run_session(
         unanswered=lambda: has_unanswered(agent.chat_ctx),
         earlier=lambda: earlier_alert(agent.chat_ctx),
         offered=lambda text: plan.asks_for_person(agent.chat_ctx.items, text),
+        after_emergency=lambda: outage.after_emergency(agent.chat_ctx.items),
     )
+    if settings.appointment_offer:
+        agent.person_request.appointment = Appointment(
+            session=session,
+            post=state.request_appointment,
+            tell=agent.person_request.tell,
+            topic=lambda: plan.last_question(agent.chat_ctx.items),
+            emergency=outage.is_emergency,
+            other_question=agent.join_notice.question_open,
+        )
     agent.person_request.attach()
     llm_guard.person_request = agent.person_request
     ctx.add_shutdown_callback(agent.person_request.aclose)

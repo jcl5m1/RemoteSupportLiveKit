@@ -274,6 +274,23 @@ of the Python standard library).
 | `MAIL_FROM` | The sender, an address of a domain that the relay permits |
 | `SUPPORT_MAILBOX` | The mailbox of the support team |
 
+The spoken part is `agent/agent/appointment.py`, with fixed texts and no LLM. It is off until
+`APPOINTMENT_OFFER=true` is in `agent.env` (then start the agent container again). Switch it
+on only after a test email arrived.
+
+| Step | The agent says | The caller |
+|---|---|---|
+| Nobody on duty, not reached, or nobody joined in time | "No support person is available right now. We can schedule one for a time that you prefer. Do you want that?" | "No": the call goes on |
+| Time | "What day and time do you prefer?" One more question for a missing day or time | The words are kept. No date is calculated |
+| Contact | "What phone number or email address can we use to reach you?" Then it reads the contact back | Two corrections at most. After it, the contact gets "(not confirmed by the caller)" |
+| Question | "What do you need help with?" Only if the caller did not ask anything before | |
+| Result | `SENT` only after the backend stored the request, else `FAILED` | |
+
+"Never mind", another question, or a supporter who joins stops the dialog. No offer comes
+after an emergency. After 12 s of silence, a question comes one more time. If the caller
+leaves, or says nothing, after the contact was read back, the request still goes out with
+"(not confirmed by the caller)". The contact is in the transcript, but in no log line.
+
 The link in the email uses `APP_LINK_HOST` and `PUBLIC_BASE_PATH`.
 
 Without `SMTP_HOST`, `MAIL_FROM` or `SUPPORT_MAILBOX`, the requests stay pending. They go

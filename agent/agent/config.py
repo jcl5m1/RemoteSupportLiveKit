@@ -96,6 +96,9 @@ class AgentSettings(BaseSettings):
     feedback_no_speech_seconds: float = 10.0
     feedback_more_seconds: float = 6.0
     feedback_max_seconds: float = 120.0
+    # When no support person is available: ask for a time and a contact, and send them to
+    # the backend (agent/appointment.py). Only with a backend that sends the email (#2909).
+    appointment_offer: bool = False
 
     # --- The agent's own voice as a file (#2632, agent/voice_tap.py) ---------
     # Folder for the voice of live calls until the upload. Must be on a Docker

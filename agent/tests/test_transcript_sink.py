@@ -149,3 +149,15 @@ async def test_short_call_is_saved_at_the_end(monkeypatch) -> None:
     sink.emit(role="agent", identity="agent", source="agent_llm", text="hello")
     await sink.flush_and_close()
     assert [r["text"] for r in backend.rows] == ["hello"]
+
+
+async def test_a_large_rest_goes_out_in_parts_of_200() -> None:
+    """After a long outage of the backend. It refuses more than 200 in one request (#2909)."""
+    http = _HeldClient()
+    http.release_first.set()
+    sink = TranscriptSink(state=_State(http), settings=None)
+    sink._flush_task = asyncio.create_task(asyncio.sleep(0))
+    sink._buffer = [{"client_utterance_id": str(i), "text": str(i)} for i in range(450)]
+    await sink.flush_and_close()
+    assert [len(batch) for batch in http.posted] == [200, 200, 50]
+    assert [u["text"] for batch in http.posted for u in batch] == [str(i) for i in range(450)]

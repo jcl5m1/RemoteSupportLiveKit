@@ -462,7 +462,7 @@ async def test_the_state_for_the_claim_check(monkeypatch):
     monkeypatch.setattr("agent.main.get_agent_settings", _settings)
     async with _Call(("alerted", 1)) as call:
         assert not call.asked.is_open("Okay.") and call.asked.alert is Alert.NO
-        call.asked._tell(QUESTION)
+        call.asked.tell(QUESTION)
         assert await call.heard(1) == [QUESTION]
         words = "Yes, and how do I open the lid?"
         assert call.asked.is_open(words)  # the LLM can start before the turn is complete
@@ -597,16 +597,16 @@ async def test_the_question(monkeypatch):
         assert (await call.heard(3))[2] == answer("alerted", 1)
         assert await call.says("Yes.")  # the question is over
     async with _Call() as call:
-        call.asked._tell(QUESTION)
+        call.asked.tell(QUESTION)
         await call.heard(1)
         assert not await call.says("No.")
         assert (await call.heard(2))[1] == NO_ALERT
-        call.asked._tell(QUESTION)
+        call.asked.tell(QUESTION)
         await call.heard(3)
         assert await call.says("What is on this label?")  # another subject
         assert call.requests == []
     async with _Call(("alerted", 1)) as call:
-        call.asked._tell(QUESTION)
+        call.asked.tell(QUESTION)
         await call.heard(1)
         assert await call.says("Yes, my chest hurts")  # the LLM answers, the alert goes out
         await asyncio.sleep(0.1)

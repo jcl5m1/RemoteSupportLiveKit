@@ -320,6 +320,25 @@ def asks_for_person(turns: list, text: str) -> bool:
     return risk([*turns, turn]).says in ("person", "maybe")
 
 
+_SMALL_TALK = _bag(
+    "hello hi hey good morning afternoon evening yes yeah no ok okay thanks thank you please bye great fine i will try "
+    "that it wait a moment sure alright right so much very now and the done is can hear me"
+)
+
+
+def last_question(turns: list) -> str:
+    """What the caller needs help with: the last turn before the wish for a person."""
+    for turn in reversed(turns):
+        if not isinstance(turn, llm.ChatMessage) or turn.role != "user":
+            continue
+        text = _words(turn) or ""
+        if text.startswith("[SUPPORT]") or find_wish(text) == (Wish.YES, False) or _reply(text) != "other":
+            continue
+        if not set(_plain(text).split()) <= _SMALL_TALK:
+            return text
+    return ""
+
+
 def risk_rule(found: Risk) -> str:
     if found.question:
         return f'{RISK_RULE} Answer their question from before: "{found.question}"'
