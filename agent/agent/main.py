@@ -165,7 +165,7 @@ class SupportAgent(Agent):
                         for flow in (self.feedback, self.join_notice, self.person_request)
                     )
                     # An early request does not know yet when the caller started to speak.
-                    or plan.risk(chat_ctx.items).says in ("yes", "repeat", "no")
+                    or plan.risk(chat_ctx.items).says in ("yes", "repeat", "no", "unsure")
                 )
             )
             if self._early_refused:

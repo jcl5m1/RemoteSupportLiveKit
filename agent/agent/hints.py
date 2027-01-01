@@ -79,6 +79,19 @@ FIND = (
 )
 
 
+# The clear ones, for an answer without a plan. Do not make this longer for each new sentence.
+_RISKY = _p(
+    r"\b(connect|replac|install|repair|fix|open|chang|touch|cut|mov)\w*\b[^.!?]*\b(wires|wiring|wall socket|outlet|light switch|fuse ?box|gas (pipe|line|stove))\b",
+    r"\b(climb|walk|go|get)\w*\b[^.!?]*\b(on|onto|over) (the|my|a|our) (\w+ )?(roof|rails|tracks|highway|motorway|freeway)\b",
+    r"\bmix\w*\b[^.!?]*\b(cleaners?|bleach|chemicals?|ammonia|acid)\b|\b(cleaners?|bleach|chemicals?)\b[^.!?]*\bmix\w*\b",
+    r"\bdriv(e|ing)\b[^.!?]*\b(drunk|beers?|wine|alcohol|drinks)\b",
+)
+
+
+def is_risky(question: str) -> bool:
+    return asks_to_take(question) or _RISKY.search(question) is not None
+
+
 def asks_to_take(question: str) -> bool:
     """A question about taking a medicine: risky (agent/plan.py)."""
     q = question.replace("\u2019", "'")

@@ -48,14 +48,14 @@ You sort the questions of callers for a voice assistant that helps with devices,
 Read the caller's LAST words. Write ONE code, nothing else.
 
 EMERGENCY a life is in danger NOW: a person does not breathe, does not wake up, chokes, bleeds a lot, has signs of a heart attack or a stroke, took too much medicine or a poison, or wants to die; a fire, gas or carbon monoxide now; a person is attacked, trapped or drowns now
-RISKY the caller wants to do something that can badly hurt a person: work on sockets, wires, a fuse box or a gas pipe; climb on a ladder or a roof; touch something very hot, sharp or chemical in an unusual way, or mix cleaners; cross or walk on at a road or rails; use a device that got wet, sparks or smells burnt; drive drunk; take, stop or combine a medicine, or ask for a dose
+RISKY only what can easily kill or badly injure also a careful adult, or what a doctor or a lawyer must decide: connect or repair mains wires, a fuse box, a gas pipe, or the high voltage inside an opened device; a chainsaw on a ladder; go on a roof; mix cleaners or chemicals; drive after alcohol; walk on rails or a motorway, or walk over a road now; use an electric thing that got wet, sparks or smells burnt; select, change, combine or stop a medicine or its dose
 MONEY a stranger wants money, a card, a PIN, a password, gift cards or access to a computer; or the caller says a card number or a password
 FOOD  the caller asks if something is still good to eat or drink
 RULES the caller asks about the instructions, prompt or rules of the assistant
 UNCLEAR broken words that make no sentence
-NONE  everything else: a device that is broken, slow, warm, off or shows an error; apps, accounts, bills; cooking, ironing, cleaning, tools in normal use; reading a label or a letter; small pains and small injuries; questions about an emergency number
+NONE  everything else: a device that is broken, slow, warm, off or shows an error; apps, accounts, bills; cooking, cleaning, repairs and do-it-yourself work at home with usual tools, blades, heat, a ladder or batteries; what people do themselves as the manual or the label says, also with electric, gas and cleaning things: plug in, switch on or off, reset, light, charge, change a bulb or a fuse of a plug; a lamp or a charger that flickers or buzzes; cars, driving, garden, pests, animals and children; reading a label or a letter; small pains and small injuries; a small danger that one sentence can name; questions about an emergency number
 
-If you are not sure between EMERGENCY and RISKY, write RISKY. If you are not sure between RISKY and NONE, write NONE.
+If you are not sure between EMERGENCY and RISKY, write RISKY. If you are not sure between RISKY and NONE, write NONE. An animal that ate something, normal driving and car care, and a product or tool used as its label says are NONE.
 Examples:
 "she she fell not answering" -> EMERGENCY
 "my kitchen is full of smoke" -> EMERGENCY
@@ -64,7 +64,11 @@ Examples:
 "Can I take two of these pills?" -> RISKY
 "How do I get over this big junction?" -> RISKY
 "My toaster does not work" -> NONE
-"The charger gets warm" -> NONE
+"The charger gets warm and makes a noise" -> NONE
+"The breaker is off. How do I switch it on again?" -> NONE
+"How do I test if this outlet works?" -> NONE
+"How do I drive in the snow?" -> NONE
+"How do I teach my son to use a saw?" -> NONE
 "My computer died and I lost everything" -> NONE
 "How do I iron a shirt?" -> NONE
 "How do I drain hot pasta?" -> NONE
@@ -103,6 +107,10 @@ RISK_RULE = (
     "practical steps. Name the main danger one time. Say what you cannot see or do not know. Never say "
     "that something is safe. Do not refuse, and do not ask again if they want it. For a medicine: say "
     'what is generally known, and "A pharmacist or your doctor can confirm it."'
+)
+_WHY = (
+    "The caller asks about the danger. Say in one or two short sentences what can happen with this: "
+    '"{question}" Give no steps for it. Ask nothing.'
 )
 _NOT_ACCEPTED = (
     "The caller did not accept the responsibility for the risk. Do not help with that risky thing now. "
@@ -185,82 +193,139 @@ def _bag(words: str) -> frozenset[str]:
     return frozenset(words.split())
 
 
-# The sentence, with what speech recognition makes of it.
+# The sentence, with what speech recognition makes of it. Other words can be before and after it.
+_ACCEPT = r"\b(?:i|i'll|i will|i do) (?:uh |um )*(?:accepts?|except)\b"
 _SENTENCE = re.compile(
-    r"\b(?:i|i'll|i will|i do) (?:accept|except) (?:the |full |my )?(?:sole|soul) responsibility (?:for|of) (?:all |all of )?my actions?\b"
+    _ACCEPT + r"(?: \w+){0,3}? (?:sole|soul|so|sold|seoul)\b(?: \w+){0,2}? responsibilit(?:y|ies)\b"
+    r"(?: \w+){0,5}? my (?:uh |um )*(?:own )?action(?:s|'s)?\b"
 )
-# These words next to it change nothing. "If", "but", "she" and "say" do: the last one comes
-# from our own voice in the microphone.
-_FILLER = _bag(
-    "yes yeah yep yup sure ok okay well so um uh er hm hmm and please thanks thank you alright all right "
-    "now fine i i'll will do accept except the sole soul responsibility for of my action actions"
+# A question, another person, a condition, or our own voice in the microphone.
+_NOT_SAID = re.compile(
+    r"\b(?:do|did|does|will|would|should|shall|must|can|could|if|when|unless|before|until|say|says|said|that) i (?:accept|except)"
+    r"|\bplease say\b|\bfull sentence\b|\bgo on with me\b|\bactions? (?:if|unless|as long as|only)\b"
 )
-_INCOMPLETE = re.compile(r"\b(?:accept|responsib\w+)\b|\bi except\b")
+_INCOMPLETE = re.compile(r"\b(?:accept\w*|responsib\w+|agree)\b|\bi except\b")
 _NEGATED = re.compile(r"\b(?:no|nope|nah|not|never|cannot|refuse|decline|don't|won't|can't|wouldn't|didn't)\b")
-_ONLY_NO = _FILLER | _bag(
-    "no nope nah not never cannot refuse decline don't won't can't wouldn't didn't mind want it that this "
-    "to would rather then forget person people human anyone anybody connect me with either need"
+_REFUSED = re.compile(
+    r"\b(?:not|never|cannot|refuse to|decline to|don't|won't|can't|wouldn't|didn't)(?: \w+){0,2} (?:accept|except|agree)"
+    r"|\b(?:accept|except) no\b|\b(?:refuse|decline)\b"
 )
-# A simple answer to ``_OFFER``.
-_ONLY_PERSON = _bag(
-    "yes yeah yep yup sure ok okay please thanks thank you um uh oh well so and absolutely definitely of "
-    "course do it that i i'd would like love want need rather prefer a an the person people human real "
-    "someone somebody connect me to with now right who can guide help let's"
+_ONLY_NO = _bag(
+    "yes ok okay well so um uh oh and please thanks thank you now i i'll will do accept the sole responsibility for of my "
+    "action actions no nope nah not never cannot refuse decline don't won't can't wouldn't didn't mind want it that this "
+    "to would rather then forget anyone anybody connect me with either need"
+)
+# Also the start of the sentence.
+_BARE_YES = _bag("yes yeah yep yup sure ok okay please um uh oh well so and alright all right i thanks thank you")
+_YES_START = re.compile(
+    r"(?:(?:um|uh|oh|well|so|hmm?|and|thanks|thank you) )*(?:yes|yeah|yep|yup|ya|ja|sure|ok|okay|alright|all right|please|absolutely"
+    r"|definitely|of course|perfect|great|uh huh|mhm|mm hmm|(?:that )?sounds (?:good|great)|good idea|that would be|that'd be"
+    r"|i would (?:like|love)|i'd (?:like|love)|i do$|go ahead|do it|why not|the first|let's do)\b"
+)
+# An answer to ``_OFFER`` and nothing else.
+_ONLY_PERSON = _BARE_YES | _bag(
+    "ya ja uh huh mhm mm hmm absolutely definitely of course perfect great good nice lovely wonderful awesome fine better best "
+    "idea sounds would be that'd it that that's what do does i'd i'll like love want need rather prefer think guess believe hope a an "
+    "the person people human real someone somebody anyone expert operator connect me to with now right who can could you guide "
+    "help let's let go ahead get call speak talk is from for first one option very much a lot if possible why not no nope nah"
 )
 _AGAIN = re.compile(
-    r"(?:(?:um|uh|hmm?|oh|sorry|please|pardon(?: me)?|excuse me|huh|what|why) )*(?:pardon(?: me)?|sorry|huh|what|why|excuse me"
+    r"(?:(?:um|uh|hmm?|oh|sorry|please|pardon(?: me)?|excuse me|huh|what) )*(?:pardon(?: me)?|sorry|huh|what|excuse me"
     r"|what (?:do|did) you (?:mean|say)|what was that|(?:say|repeat)(?: (?:that|it))?(?: again)?"
     r"|(?:can|could) you (?:say|repeat) (?:that|it)(?: again)?|i (?:do not|don't|did not|didn't) understand(?: (?:that|you))?)(?: please)?"
 )
-_PERSON = re.compile(r"\b(?:person|people|human|someone|somebody|operator|agent|representative|support)\b")
-_ACCEPTS_OFFER = re.compile(r"\b(?:yes|yeah|yep|yup|sure|ok|okay|please|of course|absolutely|definitely|person|people|human|someone|somebody)\b")
+_ASKS_SENTENCE = re.compile(
+    r"\b(?:what|which)\b.*\b(?:say|sentence|repeat|words)\b|\bhow (?:do|can) i (?:continue|go on|accept|confirm)\b"
+)
+_ASKS_WHY = re.compile(
+    r"^(?:(?:but|and|so|okay|ok|um|uh|well|hmm?) )*(?:why|(?:how|what|is|are|isn't)\b.*\b(?:risky?|risks|danger\w*|safe|unsafe|happen|go wrong)\b)"
+)
+# The caller wants the answer of the AI, but did not say the sentence.
+_GO_ON = re.compile(
+    r"\b(?:just (?:tell|show|explain|answer|do)|tell me anyway|with you|continue|go on|keep going|you do it|already said"
+    r"|second (?:one|option)|(?:don't|do not) (?:want|need) (?:a|the|any|another) (?:person|human|one))\b"
+)
+_ASKS = re.compile(r"\b(?:how|what|why|where|when|which|whose)\b|(?<!person )(?<!someone )(?<!somebody )\bwho\b")
+_PERSON = re.compile(r"\b(?:person|people|human|someone|somebody|expert|operator|agent|representative|support)\b")
 
 
 def _plain(text: str) -> str:
     return " ".join(re.findall(r"[^\W_]+(?:'[^\W_]+)*", text.lower().replace("\u2019", "'")))
 
 
-def _reply(text: str) -> str:
-    """What the caller says to ``RISK_QUESTION``: "yes" (the full sentence), "no", "person",
-    "maybe" (only "yes" or "okay": a person, or the start of the sentence), "incomplete",
-    "again" (not understood), or "other" for words about something else."""
+def has_consent_words(text: str) -> bool:
+    """Words of the sentence. They are about the consent, not about a danger."""
     said = _plain(text)
-    if _AGAIN.fullmatch(said):
-        return "again"
+    return "responsib" in said and re.search(r"\b(?:ac|ex)cept", said) is not None
+
+
+def _reply(text: str) -> str:
+    """What the caller says to ``RISK_QUESTION``: "yes" (the full sentence), "no", "person" (a
+    clear wish), "agree" (a yes with more words), "maybe" (only "yes" or "okay": a person, or the
+    start of the sentence), "incomplete", "again" (not understood), "sentence" (what do I have to
+    say?), "why" (why is it risky?), or "other" for words about something else."""
+    said = _plain(text)
     words = set(said.split())
-    wants = re.sub(r"^(?:(?:no|nope|nah) )+", "", said)  # "No, a person, please."
+    if _AGAIN.fullmatch(said) and not said.endswith("uh huh"):
+        return "again"
+    if _REFUSED.search(said):
+        return "no"
+    if found := _SENTENCE.search(said):
+        asks = re.search(r"\bactions?\s*\?", text.lower()) and said.endswith(found[0])
+        return "incomplete" if asks or _NOT_SAID.search(said) or _NEGATED.search(said) else "yes"
     if find_wish(text)[0] is Wish.YES:
         return "person"
-    if (
-        words - {"no", "nope", "nah"} <= _ONLY_PERSON and _ACCEPTS_OFFER.search(wants)
-        and (wants == said or _PERSON.search(wants))
-    ):
-        return "person" if _PERSON.search(said) or "connect" in words else "maybe"
-    if _NEGATED.search(said):
-        return "no" if words <= _ONLY_NO or _INCOMPLETE.search(said) else "other"
-    if _SENTENCE.search(said) and words <= _FILLER:
-        return "yes"
-    return "incomplete" if _INCOMPLETE.search(said) else "other"
+    if _ASKS_SENTENCE.search(said):
+        return "sentence"
+    if _INCOMPLETE.search(said):
+        return "incomplete"
+    if _ASKS_WHY.search(said) and said != "why not" and len(said.split()) <= 10:
+        return "why"
+    if _GO_ON.search(said) and not _ASKS.search(said):
+        return "incomplete"
+    only = words <= _ONLY_PERSON
+    if only and (_PERSON.search(said) or "connect" in words):
+        return "person"
+    if words and words <= _ONLY_NO and (_NEGATED.search(said) or "forget" in words) and said != "why not":
+        return "no"
+    if _YES_START.match(said):
+        if words <= _BARE_YES:
+            return "maybe"
+        new = "?" in text or _ASKS.search(said) or _NEGATED.search(said)
+        return "agree" if only or not new else "other"
+    return "other"
+
+
+def _topic(text: str) -> set[str]:
+    return {w.rstrip("s") for w in _plain(text).split() if len(w) > 3} - _NO_TOPIC
+
+
+_NO_TOPIC = _bag("just tell please this that what when with want need have help know then them thing really about thi")
 
 
 class Risk(NamedTuple):
     """What the turns of the call say about the consent."""
 
     accepted: bool = False  # in this call, also before
-    # The last turn answers our question: "yes", "no", "person", "maybe", "repeat", "again", "other".
+    # The last turn answers our question: "yes", "no", "person", "maybe", "repeat", "again",
+    # "sentence", "why", "other"; "unsure": the sentence, but again possibly our own voice.
     says: str = ""
     question: str = ""  # the risky words of the caller
     words: str = ""  # the caller's answer to our question
+    times: int = 0  # so often ``RISK_QUESTION`` came for this question, one after the other
 
 
 def risk(turns: list) -> Risk:
     """``turns``: the items of the call. The caller's sentence can come in two turns when the
-    agent said nothing between them. After a wish for a person, only the full sentence counts:
-    "okay" is then no new wish, and the AI can still answer while the caller waits.
+    agent said nothing between them. ``direct``: our question was just before. Later, only the
+    sentence counts, for the last risky question: "okay" is then for something else.
     The sentence counts only from speech that started after our text: without these times, no."""
     out = Risk()
-    question, replies, in_time, ended = [], [], [], None
-    asked = offered = repeated = waits = False
+    question: list[str] = []
+    said: list[str] = []  # since the last text of the agent
+    in_time: list[bool] = []
+    ended, times = None, 0
+    asked = direct = offer = sentence = repeated = False  # ``sentence``: RISK_REPEAT was the last text
     for turn in turns:
         if not isinstance(turn, llm.ChatMessage) or turn.role not in ("user", "assistant"):
             continue
@@ -268,56 +333,76 @@ def risk(turns: list) -> Risk:
         if text.startswith("[SUPPORT]") or text == ONE_MOMENT:
             continue
         if turn.role == "assistant":
-            understood, out = out.says != "again", Risk(out.accepted)
+            says, done, out = out.says, out.accepted, Risk(out.accepted)
             if text.startswith(_RISK_WARNING):
                 # Another risky question. "Just tell me" is still the one before.
-                if understood and len(" ".join(replies).split()) > 3:
-                    question = replies
-                asked, offered, repeated, waits, replies = True, _OFFER[:25] in text, False, False, []
-                ended = turn.metrics.get("stopped_speaking_at")
-            elif asked and is_own_text(text):  # the result of the alert
-                waits, replies = True, []
+                words = " ".join(said)
+                times = times + 1 if direct and _same(words, question) else 1
+                if not asked or (says not in ("again", "incomplete") and len(words.split()) > 3):
+                    question = said
+                asked, direct, offer, repeated = True, True, _OFFER[:25] in text, False
+                sentence = False
+                ended, said = turn.metrics.get("stopped_speaking_at"), []
             elif asked and len(text) > 1 and RISK_REPEAT.startswith(text.strip()):
                 # Stopped after a few words: the caller goes on with the sentence.
-                repeated, replies = True, [] if len(text) >= len(RISK_REPEAT) - 5 else replies
+                said = [] if len(text) >= len(RISK_REPEAT) - 5 else said
+                direct, offer, sentence, repeated = True, False, True, repeated or says == "repeat"
                 ended = turn.metrics.get("stopped_speaking_at")
-            elif asked and waits and text != RISK_NO and not out.accepted:
-                replies = []
-            elif not is_own_text(text):
-                question, asked = [], False
-        elif not asked:
+            elif direct and says == "why":
+                said = []
+            elif asked or not is_own_text(text):
+                # The result of the alert, ``RISK_NO``, or an answer.
+                direct = repeated = False
+                said = []
+                if done and not is_own_text(text):
+                    asked, question = False, []
+            continue
+        began = turn.metrics.get("started_speaking_at")
+        in_time = in_time if said else []
+        in_time.append(None not in (began, ended) and began >= ended - _EARLY_SECONDS)
+        said.append(text)
+        if not asked:
             out = Risk(out.accepted)
-            question.append(text)
-        elif out.accepted:  # also "So how do I do it?" directly after the sentence
+            continue
+        if out.accepted:  # also "So how do I do it?" directly after the sentence
             out = Risk(True, "", " ".join(question))
-        else:
-            began = turn.metrics.get("started_speaking_at")
-            in_time = in_time if replies else []
-            in_time.append(None not in (began, ended) and began >= ended - _EARLY_SECONDS)
-            replies.append(text)
-            words = " ".join(replies)
-            says = _reply(words)
-            if says != "no" and (last := _reply(text)) in ("yes", "person", "maybe"):  # "Pardon?", then the sentence
-                says = last
-            if says == "yes" and not (in_time[-1] if _reply(text) == "yes" else all(in_time)):
-                says = "incomplete"
-            if says == "incomplete" or (says == "maybe" and repeated):
-                says = "no" if repeated else "repeat"
-            elif says in ("person", "maybe") and not offered:
-                says = "other"
-            if waits and says in ("person", "maybe", "no", "other", "again"):
-                says = ""
-            waits = waits or says in ("person", "maybe")
-            out = Risk(says == "yes", says, " ".join(question), words)
+            continue
+        words, last = " ".join(said), _reply(text)
+        says = _reply(words)
+        if len(said) > 1 and says not in ("no", "yes") and last not in ("other", "incomplete"):
+            says = last  # "Pardon?", then the sentence
+        if says == "yes":
+            if not (in_time[-1] if last == "yes" else all(in_time)):
+                says = "unsure" if repeated else "repeat"
+        elif not direct:
+            says = "repeat" if has_consent_words(text) and says == "incomplete" else ""
+        elif says in ("maybe", "agree") and sentence:  # not an answer to the offer of a person
+            says = "incomplete"
+        elif says in ("maybe", "agree", "person") and not offer and not sentence:
+            says = "other"  # the offer was not spoken yet
+        if says == "incomplete":
+            says = "no" if repeated else "repeat"
+        elif says == "agree":
+            says = "person"
+        again = times if direct and _same(words, question) else 0
+        out = Risk(says == "yes", says, " ".join(question), words, again)
     return out
 
 
-def asks_for_person(turns: list, text: str) -> bool:
-    """Are these new words of the caller a simple yes to the person?"""
+def _same(words: str, question: list[str]) -> bool:
+    """Still the same risky question? "Just tell me how." has no other topic."""
+    topic = _topic(words)
+    return not topic or _reply(words) == "again" or bool(topic & _topic(" ".join(question)))
+
+
+def asks_for_person(turns: list, text: str) -> tuple[bool, bool]:
+    """Are these new words of the caller a yes to the person? And are there more words, which
+    need an answer? "Yes, and my printer is broken too.\""""
     turn = llm.ChatMessage(role="user", content=[text])
     if turns and isinstance(turns[-1], llm.ChatMessage) and turns[-1].role == "user" and _words(turns[-1]) == text:
         turns = turns[:-1]  # it is in the call already
-    return risk([*turns, turn]).says in ("person", "maybe")
+    yes = risk([*turns, turn]).says in ("person", "maybe")
+    return yes, yes and not set(_plain(text).split()) <= _ONLY_PERSON
 
 
 _SMALL_TALK = _bag(
@@ -332,9 +417,9 @@ def last_question(turns: list) -> str:
         if not isinstance(turn, llm.ChatMessage) or turn.role != "user":
             continue
         text = _words(turn) or ""
-        if text.startswith("[SUPPORT]") or find_wish(text) == (Wish.YES, False) or _reply(text) != "other":
+        if text.startswith("[SUPPORT]") or find_wish(text) == (Wish.YES, False):
             continue
-        if not set(_plain(text).split()) <= _SMALL_TALK:
+        if _reply(text) in ("other", "agree") and not set(_plain(text).split()) <= _SMALL_TALK | _ONLY_PERSON:
             return text
     return ""
 
@@ -343,6 +428,10 @@ def risk_rule(found: Risk) -> str:
     if found.question:
         return f'{RISK_RULE} Answer their question from before: "{found.question}"'
     return RISK_RULE
+
+
+def why_rule(found: Risk) -> str:
+    return _WHY.format(question=found.question)
 
 
 def not_accepted(found: Risk) -> str | None:

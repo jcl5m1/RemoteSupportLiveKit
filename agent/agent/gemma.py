@@ -93,29 +93,28 @@ _WANTS_IT = re.compile(
     r"|can i|may i|shall i|should i)\b",
     re.IGNORECASE,
 )
-# An emergency phone number in the words of Gemma (#2906): we do not know the region. It needs
-# a word such as "call" directly before it, or a word about emergencies in the sentence.
-# "Error 112", "room 999", "$999", "112 MB" and a longer phone number are ordinary.
-_NUMBER = re.compile(
-    r"(?<![\w$\u20ac\u00a3.,:#+-])(?<!\d )(?:911|9[ .-]1[ .-]1|112|1[ .-]1[ .-]2|999|9[ .-]9[ .-]9"
-    r"|nine[ ,-]+(?:one[ ,-]+one|eleven|nine[ ,-]+nine)|one[ ,-]+one[ ,-]+two|one[ -]twelve|triple[ -]nine)"
-    r"(?![\w%]|[ .,:-]\d| ?(?:[kmg]b|dollars?|euros?|pounds?|percent|degrees|m?l|[ck]?m|grams?|kg|pages?|volts?|watts?)\b)",
+# The phone number of an emergency service in the words of Gemma (#2906): we do not know the
+# region. The sentence tells the caller to call it, or names it so. "Error 112", "costs 999",
+# "extension 112" and a longer phone number are ordinary.
+_DIGIT = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|eleven|twelve)"
+_WRITTEN = rf"(?:(?:triple|double)[ -]{_DIGIT}|{_DIGIT}(?:[ ,-]+{_DIGIT}){{1,3}})"
+_KNOWN = (
+    r"(?:911|112|999|000|111|110|113|118|119|100|101|102|108|988|995|9[ .-]1[ .-]1|1[ .-]1[ .-]2|9[ .-]9[ .-]9"
+    rf"|{_WRITTEN})(?![ .-]?\d)\b"
+)
+_TELLS = re.compile(
+    r"\b(?:call|calling|dial|dialing)(?:\W+(?:the|number|please|now|immediately))*\W+\d{2,4}(?![ .-]?\d)"
+    r"(?=\W*$|\W*[^\w\s]|\s+(?:for|now|immediately|and|or|if|to|right|in|from|as|when|straight|first|then)\b)"
+    r"|\b(?:call|calling|called|dial|dialing|ring|contact|text|(?<!your )(?<!the )(?<!my )(?<!a )phone)"
+    rf"(?:\W+(?:the|number|to|at|on|or|please|now|immediately|right|away|just|them|police|ambulance)){{0,4}}\W+{_KNOWN}"
+    r"|\b(?:emergency|poison|crisis|suicide)\W+(?:\w+\W+){0,2}?(?:numbers?|lines?|hotline|helpline|lifeline|services?|control|center|centre)\b"
+    rf"[^.!?]{{0,40}}?(?<!page )(?<!room )(?:\b\d[\d ()-]{{1,15}}\d\b|\b{_WRITTEN}\b)"
+    rf"|\b(?:police|ambulance)\b[^.!?]{{0,25}}\bnumbers?\W+(?:is\W+)?{_KNOWN}"
+    rf"|{_KNOWN}\W+(?:is|for|as)\W+(?:the|an|your)?\W*(?:\w+\W+)?emergency (?:number|services?)",
     re.IGNORECASE,
 )
-_ORDINARY = re.compile(
-    r"\b(?:error|code|room|page|model|line|bus|flight|order|extension|step|version|street|building|part|item|porsche"
-    r"|channel|type|apartment|flat|house|locker|seat|gate|chapter|size|pin|case|ticket)"
-    r"(?:\W+(?:number|no|code|is|was|says?|shows?|reads?|a|the)){0,3}\W*$",
-    re.IGNORECASE,
-)
-_CALLS = re.compile(
-    r"\b(?:call|calling|called|dial|dialing|phone|ring|contact|text)"
-    r"(?:\W+(?:the|number|to|at|on|or|please|now|immediately|right|away|just)){0,4}\W*$",
-    re.IGNORECASE,
-)
-_ABOUT_EMERGENCY = re.compile(
-    r"\b(?:emergency|emergencies|ambulance|police|paramedics?|fire (?:department|brigade|service))\b", re.IGNORECASE
-)
+_ASKS_NUMBER = re.compile(r"\b(?:emergency|police|ambulance|poison)\b.*\b(?:number|call|dial)\b|\b(?:number|call|dial)\b.*\b(?:emergency|police|ambulance|poison)\b", re.IGNORECASE)
+_ONLY_NUMBER = re.compile(rf"(?:^|\b(?:is|it's|use|in \w+|or|and)\W+){_KNOWN}", re.IGNORECASE)
 _ASKS_PERSON = re.compile(
     r"\b(person|human|someone|somebody|operator|agent|support|connect|transfer|anyone|who)\b", re.IGNORECASE
 )
@@ -123,11 +122,9 @@ _ASKS_PERSON = re.compile(
 
 def gives_number(sentence: str, question: str = "") -> bool:
     """Does this sentence of Gemma give the phone number of an emergency service?"""
-    about = _ABOUT_EMERGENCY.search(f"{question} {sentence}")
-    return any(
-        not _ORDINARY.search(head) and (about or _CALLS.search(head))
-        for head in (sentence[: m.start()] for m in _NUMBER.finditer(sentence))
-    )
+    if _ASKS_NUMBER.search(question) and _ONLY_NUMBER.search(sentence.strip()):
+        return True  # "In Europe it is 112."
+    return _TELLS.search(sentence) is not None
 
 
 class ReplyFilter:
@@ -504,7 +501,7 @@ class _GuardedStream(llm.LLMStream):
         """Without a usable plan."""
         if outage.is_emergency(words):
             return plan.Plan("EMERGENCY")
-        return plan.Plan("RISKY" if hints.asks_to_take(words) else "NONE")
+        return plan.Plan("RISKY" if hints.is_risky(words) else "NONE")
 
     async def _plan(self, request: llm.ChatContext, words: str, *, picture: bool) -> plan.Plan:
         """The kind of the question (agent/plan.py)."""
@@ -531,15 +528,27 @@ class _GuardedStream(llm.LLMStream):
         if request is None:
             return None, None  # no caller turn waits, for example the greeting
         risk = plan.risk(self._chat_ctx.items)
-        if risk.says == "yes":
-            return None, plan.risk_rule(risk)
         words = outage.last_words(ctx)
+        answers = {
+            "no": plan.RISK_NO, "unsure": plan.RISK_NO, "repeat": plan.RISK_REPEAT,
+            "sentence": plan.RISK_REPEAT, "again": plan.RISK_QUESTION if risk.times < 2 else plan.RISK_NO,
+        }  # fmt: skip
+        # The plan is not for words about the consent: it took them for an emergency.
+        about_consent = plan.has_consent_words(words) or (
+            risk.says in ("yes", "why", *answers) and len(risk.words.split()) <= 12
+        )
+        if about_consent and not outage.is_emergency(words):
+            if risk.says == "why":
+                return None, plan.why_rule(risk)
+            if risk.says in answers:
+                logger.info("risk %s code=RISKY", risk.says)
+                return answers[risk.says], None
+            return None, plan.risk_rule(risk) if risk.accepted else None
         picture = any(isinstance(c, llm.ImageContent) for c in request.items[-1].content)
         found = await self._plan(request, words, picture=picture)
         if found.code == "EMERGENCY":
             logger.info("declined code=EMERGENCY")
             return plan.DECLINED_TEXT, None
-        answers = {"no": plan.RISK_NO, "repeat": plan.RISK_REPEAT, "again": plan.RISK_QUESTION}
         if risk.says in answers:
             logger.info("risk %s code=RISKY", risk.says)
             return answers[risk.says], None
@@ -550,6 +559,10 @@ class _GuardedStream(llm.LLMStream):
         if found.code == "RISKY":
             if risk.accepted:
                 return None, plan.risk_rule(risk)
+            if risk.says in ("person", "maybe"):  # the alert goes out (person_request.py)
+                return None, plan.not_accepted(risk)
+            if risk.times >= 2:  # no loop
+                return plan.RISK_NO, None
             logger.info("risk question code=RISKY")
             return plan.RISK_QUESTION, None
         return None, plan.rule(found) or plan.not_accepted(risk) or pattern

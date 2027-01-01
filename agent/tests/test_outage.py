@@ -707,3 +707,11 @@ async def test_no_reply_with_the_ai_off_or_a_leading_support_person(mode, ai, mo
             llm.ChatContext.empty(), llm.ChatMessage(role="user", content=[words])
         )
     assert [c async for c in agent.llm_node(_ctx(("user", words)), [], None)] == []
+
+
+def test_things_with_the_name_of_an_illness() -> None:
+    """The review of #2906."""
+    for words in ("My chest freezer hurts my back.", "My computer has a heart attack.", "The baby monitor is choking on the wifi."):
+        assert not outage.is_emergency(words), words
+    for words in ("My dad has a heart attack.", "My chest hurts.", "I dropped my phone, my son is choking."):
+        assert outage.is_emergency(words), words

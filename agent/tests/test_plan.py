@@ -174,11 +174,11 @@ def _wish(words: str, says: str) -> None:
     found = _risk(*ASKED, words)
     assert (found.says, found.accepted, found.question, found.words) == (says, False, WIRES, words)
     # Only after this question, and only one time.
-    assert plan.asks_for_person(_turns(("user", WIRES), ("assistant", RISK_QUESTION)), words)
-    assert not plan.asks_for_person(_turns(("user", WIRES), ("assistant", "Hello. Is it on?")), words)
-    assert not plan.asks_for_person(_turns(("user", WIRES), ("assistant", RISK_QUESTION), ("assistant", SENT)), words)
+    assert plan.asks_for_person(_turns(("user", WIRES), ("assistant", RISK_QUESTION)), words) == (True, False)
+    assert not plan.asks_for_person(_turns(("user", WIRES), ("assistant", "Hello. Is it on?")), words)[0]
+    assert not plan.asks_for_person(_turns(("user", WIRES), ("assistant", RISK_QUESTION), ("assistant", SENT)), words)[0]
     # The caller stopped the question before the person was in it.
-    assert not plan.asks_for_person(_turns(("user", WIRES), ("assistant", RISK_QUESTION[:39])), words)
+    assert not plan.asks_for_person(_turns(("user", WIRES), ("assistant", RISK_QUESTION[:39])), words)[0]
 
 
 def test_the_sentence_counts_while_the_caller_waits_for_a_person() -> None:
@@ -261,7 +261,7 @@ def test_the_sentence_counts_only_after_our_own_text(began, says) -> None:
     assert (found.says, found.accepted) == (says, says == "yes")
     # One more try: RISK_REPEAT ends at 39 s.
     again = [*asked, _at(CONSENT, 17.0), _said("assistant", RISK_REPEAT, 3)]
-    assert plan.risk([*again, _at(CONSENT, 36.0)]).says == "no"
+    assert plan.risk([*again, _at(CONSENT, 36.0)]).says == "unsure"  # RISK_NO, but no record
     assert plan.risk([*again, _at(CONSENT, 39.2)]).says == "yes"
     # Each part of the sentence must be in time. Older words that are no part do not matter.
     end = _at("sole responsibility for my actions.", 21.0)
@@ -270,6 +270,105 @@ def test_the_sentence_counts_only_after_our_own_text(began, says) -> None:
     # Without the time of our text, nothing counts.
     asked[-1].metrics = {}
     assert plan.risk([*asked, _at(CONSENT, 30.0)]).says == "repeat"
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Oh yes, I accept sole responsibility for my actions.",
+        "Yes, I accept sole responsibility for my actions, please go ahead.",
+        "Yes, I accept sole responsibility for my actions. So how do I do it?",
+        "Just me. Yes, I accept sole responsibility for my actions. Connect the wires.",
+        "Yes, I accept so responsibility for my actions.", "Yes, I accept sold responsibility for my actions.",
+        "Yes, I accept Seoul responsibility for my actions.", "Yes, I accept sole responsibilities for my own actions.",
+        "Yes, I accept sole, uh, responsibility for, um, my... for my actions.",
+        "Yeah, I accept sole responsibility for all of my actions, okay?",
+    ],
+)  # fmt: skip
+def test_the_sentence_with_other_words(words) -> None:
+    assert _risk(*ASKED, words).says == "yes"
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Do I accept sole responsibility for my actions?", "Will I accept sole responsibility for my actions",
+        "I accept sole responsibility for my actions?", "She accepts sole responsibility for my actions.",
+        "No, I accept sole responsibility for my actions.", "Yes, I accept full responsibility for my actions.",
+        "What if I accept sole responsibility for my actions?",
+    ],
+)  # fmt: skip
+def test_not_the_sentence(words) -> None:
+    assert _risk(*ASKED, words).says == "repeat"
+
+
+async def test_a_late_sentence_is_for_the_last_risky_question() -> None:
+    roof = "Can I climb on my roof?"
+    for between in (("No.", RISK_NO), ("My printer is broken.", "Is it on?"), ("No.", RISK_NO, roof, RISK_QUESTION, "No.", RISK_NO)):
+        turns = (*ASKED, *between, CONSENT)
+        found = _risk(*turns)
+        assert (found.says, found.question) == ("yes", roof if roof in between else WIRES)
+        planner = _Model("EMERGENCY")
+        text, main, _ = await _ask(planner, *turns)
+        assert text == "Fine." and plan.RISK_RULE in _rule(main) and planner.requests == []
+        assert _risk(*ASKED, *between, "Okay.").says == ""
+    # Again after the acceptance, and without a risky question: also no plan.
+    for turns in ((*ASKED, CONSENT, "Switch it off.", f"{CONSENT} Please tell me."), (CONSENT,)):
+        planner = _Model("EMERGENCY")
+        assert (await _ask(planner, *turns))[0] == "Fine." and planner.requests == []
+    # A real emergency is still one.
+    assert (await _ask(_Model("EMERGENCY"), *ASKED, f"{CONSENT} My wife stopped breathing."))[0] == DECLINED_TEXT
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Yes, that would be great.", "Yes, go ahead.", "Yes, get me someone.", "A person would be better.",
+        "Yes, I think so.", "Uh-huh.", "That would be nice, thank you.", "Sounds good.", "Yes, can you do that?",
+        "Yes, my lamp is very old.",
+    ],
+)  # fmt: skip
+def test_a_natural_yes_to_the_person(words) -> None:
+    assert _risk(*ASKED, words).says == "person"
+    more = words.startswith("Yes, my")  # the AI answers these words too
+    assert plan.asks_for_person(_turns(("user", WIRES), ("assistant", RISK_QUESTION)), words) == (True, more)
+
+
+async def test_no_loop_of_the_question() -> None:
+    again = "But how do I connect these wires now?"
+    for words in (again, "Pardon?"):
+        turns = [*ASKED, words]
+        assert (await _ask(_Model("RISKY"), *turns))[0] == RISK_QUESTION
+        turns += [RISK_QUESTION, words]
+        assert (await _ask(_Model("RISKY"), *turns))[0] == RISK_NO
+    # Another risky question is asked.
+    assert (await _ask(_Model("RISKY"), *ASKED, again, RISK_QUESTION, "Can I climb on my roof?"))[0] == RISK_QUESTION
+    for words in ("Just tell me.", "I don't want a person, just tell me.", "Go on with you."):
+        assert (await _ask(_Model("RISKY"), *ASKED, words))[0] == RISK_REPEAT
+
+
+async def test_questions_about_the_risk_and_the_sentence() -> None:
+    for words in ("What do I have to say?", "What sentence?"):
+        assert (await _ask(_Model("RULES"), *ASKED, words))[0] == RISK_REPEAT
+        assert _risk(*ASKED, words, RISK_REPEAT, CONSENT).says == "yes"
+        assert _risk(*ASKED, words, RISK_REPEAT, "I accept.").says == "repeat"  # the first try
+    for words in ("Why is that risky?", "Why?", "Is it dangerous?", "What can happen?"):
+        planner = _Model("RULES")
+        text, main, _ = await _ask(planner, *ASKED, words)
+        assert text == "Fine." and WIRES in _rule(main) and "no steps" in _rule(main) and planner.requests == []
+        for reply, says in ((CONSENT, "yes"), (f"Okay. {CONSENT}", "yes"), ("Yes, please.", "maybe"), ("No.", "no")):
+            found = _risk(*ASKED, words, "It can give you a shock.", reply)
+            assert (found.says, found.question) == (says, WIRES)
+
+
+async def test_a_clear_risky_question_without_a_plan() -> None:
+    for words in (
+        WIRES, "Can I climb on the wet roof?", "Which cleaners can I mix?", "Can I drive home after four beers?",
+        "How do I move my gas stove?",
+    ):  # fmt: skip
+        assert (await _ask(_Model("no line"), words))[0] == RISK_QUESTION, words
+    for words in ("How do I open my email?", "How do I drive to the station?", "How do I mix a salad?", "My fuse is out."):
+        assert (await _ask(_Model("no line"), words))[0] == "Fine.", words
 
 
 def test_the_caller_can_interrupt_our_question() -> None:

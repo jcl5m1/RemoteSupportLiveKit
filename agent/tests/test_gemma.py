@@ -464,6 +464,8 @@ def test_a_sentence_goes_on_when_it_is_complete() -> None:
         "Call 911 now.", "Please dial 112.", "You can call 999 or 112.", "Call nine one one.", "Phone triple nine.",
         "In your country, the emergency number is 112.", "The ambulance has the number 9-1-1.", "Call 9 1 1, now.",
         "Dial one one two immediately.", "The police number is nine nine nine.", "I have called 911 for you.",
+        "Call 110 for the police.", "Dial triple zero.", "Call 988 to talk to somebody.", "Call **911**.",
+        "Call Poison Control at 800-222-1222.", "You can call emergency services (911).",
     ],
 )
 def test_an_emergency_number_is_not_spoken(text) -> None:
@@ -489,6 +491,9 @@ def test_an_emergency_number_as_a_short_answer() -> None:
         "The Porsche 911 is a car.", "Call the support about error code 911.", "The code is 999.", "Turn to page 112.",
         "You have 999 messages.", "Call room 112 at the reception.", "The police station is in building 112.",
         "I do not know the number of the emergency services for your region.", "Set it to 112 degrees.",
+        "Call extension 112 for the office.", "It costs 999 and includes an emergency kit.", "Call them in 20 minutes.",
+        "The emergency exit is next to room 112.", "Set the emergency contact. Scroll to item 112.",
+        "Error code E 112 is for the emergency stop.", "Press 112 on the remote.", "Call 10 friends.",
     ],
 )
 def test_an_ordinary_number_stays(text) -> None:
