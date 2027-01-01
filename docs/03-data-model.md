@@ -175,7 +175,13 @@ Audit log for everything the agent does that isn't speech.
 
 Event types: `agent_dispatched`, `agent_joined`, `mode_changed`,
 `ai_enabled_changed`, `agent_interrupted`, `tool_called`, `agent_error`,
-`agent_left`, `support_directive`.
+`agent_left`, `support_directive`, `responsibility_accepted`,
+`responsibility_declined`.
+
+The two `responsibility_*` events hold words of the caller (#2907, see
+[06](06-recording-transcripts.md)). A purge of the session deletes them. The unique index
+`ux_agent_events_client_event` on `(session_id, payload ->> 'client_event_id')` makes a
+retry of the agent free.
 
 ### `session_failures`
 
@@ -241,6 +247,14 @@ Tombstone left behind by `DELETE /v1/sessions/{id}/data`.
 Purging sets `sessions.state = 'purged'` and nulls out media/transcript content,
 but keeps the session row and this tombstone so audits stay coherent.
 
+### `appointment_requests`
+
+A caller wants a person at another time (#2909). The row has the preferred time, the contact
+and the question, and it is the outbox of the email: `email_state` (`pending`, `sending`,
+`sent`, `failed`), `attempts`, `next_attempt_at`, `sent_at`, `last_error` (a code). Unique:
+`(session_id, client_event_id)`. Deleted with the session and by a purge. See
+[15](15-waiting-callers.md).
+
 ### `support_requests`, `support_duty`, `push_subscriptions`
 
 For [15](15-waiting-callers.md) (#2666). `support_requests` has one row for each call
@@ -288,6 +302,9 @@ One JSON object per line, ordered by `start_ms`:
 {"seq":2,"role":"caller","identity":"caller-3af91b0c","source":"agent_stt","start_ms":5100,"end_ms":9800,"text":"My router keeps dropping the connection.","language":"en","confidence":0.94,"agent_mode":"SOLO","ai_enabled":true}
 {"seq":3,"role":"support","identity":"support-u_412","source":"support_stt","start_ms":15200,"end_ms":19000,"text":"Hi, this is Dana, I've got your details up.","language":"en","confidence":0.91,"agent_mode":"ASSISTED","ai_enabled":true}
 ```
+
+After the utterances, each responsibility record of the call (#2907) is one line. Only these
+lines have the key `event`, and a `marker` such as `RESPONSIBILITY ACCEPTED (risk-v1)`.
 
 `session.json` carries the header the JSONL omits: session id, room name,
 participants, start/end times, mode timeline, AI toggle timeline, and the list of

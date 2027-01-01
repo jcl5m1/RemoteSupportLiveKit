@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Questions of callers — Remote Support</title>
+  <style>
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    :root { color-scheme: dark; --line: #3c4043; --muted: #9aa0a6; --panel: #292a2d; --accent: #8ab4f8; }
+    body { margin: 0; font: 15px/1.45 Roboto, system-ui, sans-serif; background: #202124; color: #e8eaed; }
+    header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+    h1 { font-size: 18px; margin: 0; }
+    a { color: var(--accent); }
+    main { padding: 16px; max-width: 900px; margin: 0 auto; }
+    button, input { font: inherit; color: inherit; background: var(--panel); border: 1px solid #5f6368; border-radius: 6px; padding: 7px 12px; }
+    button { cursor: pointer; }
+    button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    button.primary, button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #202124; }
+    #who { margin-left: auto; color: var(--muted); font-size: 13px; }
+    #message { min-height: 1.45em; color: #f6aea9; }
+    .filters { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 12px; align-items: center; }
+    #search { flex: 1 1 200px; min-width: 0; }
+    #list { list-style: none; margin: 0; padding: 0; }
+    #list li { padding: 12px 0; border-top: 1px solid var(--line); }
+    .top { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; font-size: 13px; color: var(--muted); }
+    .tag { padding: 1px 8px; border-radius: 10px; background: #3c4043; color: #e8eaed; }
+    .tag.emergency, .tag.failed { background: #8c1d18; }
+    .tag.accepted { background: #6b4a00; }
+    .tag.not_accepted { background: #1e4a7a; }
+    .tag.no_record { background: #7b1fa2; }
+    .record { margin: 8px 0 0; padding: 6px 10px; border-left: 3px solid #fdd663; background: var(--panel); overflow-wrap: anywhere; }
+    .said { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .said b { color: var(--muted); font-weight: 500; }
+    .muted { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Questions of callers</h1>
+    <a href="../waiting/">Waiting callers</a>
+    <a href="../failures/">Failed sessions and feedback</a>
+    <span id="who"></span>
+    <button id="signIn" class="primary" hidden>Sign in with Google</button>
+  </header>
+  <main>
+    <div id="message" role="status"></div>
+    <section id="view" hidden>
+      <div class="filters" id="show" role="group" aria-label="Which questions">
+        <button data-show="review" aria-pressed="true">Emergency and risky</button>
+        <button data-show="emergency" aria-pressed="false">Emergency (declined)</button>
+        <button data-show="accepted" aria-pressed="false">Responsibility accepted</button>
+        <button data-show="not_accepted" aria-pressed="false">Responsibility not accepted</button>
+        <button data-show="no_record" aria-pressed="false">Record missing</button>
+        <button data-show="no_answer" aria-pressed="false">No answer</button>
+        <button data-show="all" aria-pressed="false">All questions</button>
+        <button data-show="appointments" aria-pressed="false">Appointments</button>
+      </div>
+      <form class="filters" id="form">
+        <input id="search" type="search" maxlength="200" placeholder="Search the words" aria-label="Search the words">
+        <label>From <input id="from" type="date"></label>
+        <label>To <input id="to" type="date"></label>
+        <button>Search</button>
+        <button type="button" id="csv">Download CSV</button>
+      </form>
+      <p id="emailOff" class="muted" hidden>Email is off on this server. The requests stay pending: contact the callers from this list.</p>
+      <p id="riskNote" class="muted">Before a risky question, the AI asks the caller to accept the responsibility. The result comes from the stored record of the call. "Record missing": the AI asked, and there is no record. The caller possibly left, asked for a person or spoke about something else, or the record was lost.</p>
+      <ul id="list"></ul>
+      <p id="empty" class="muted" hidden>No questions for this filter.</p>
+      <button id="more" hidden>Show more</button>
+    </section>
+  </main>
+  <script type="module" src="questions.js"></script>
+</body>
+</html>

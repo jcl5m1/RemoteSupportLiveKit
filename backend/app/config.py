@@ -4,6 +4,7 @@ import base64
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -71,6 +72,16 @@ class Settings(BaseSettings):
     # Private VAPID key for web push. Empty: alerts only ring in the open page.
     # To make one, see .env.example.
     web_push_private_key: str = ""
+    # Email to the support team when a caller asks for an appointment (#2909,
+    # services/appointments.py). Without all of host, from and mailbox, email is off:
+    # the requests stay pending, and the questions page shows them.
+    smtp_host: str = ""
+    smtp_port: int = 587  # always with STARTTLS and a check of the certificate
+    smtp_user: str = ""  # empty: no login, the server permits our address
+    smtp_password: str = ""
+    smtp_ehlo_name: str = ""  # empty: the name of this host
+    mail_from: str = ""
+    support_mailbox: str = ""
     livekit_token_ttl_seconds: int = 900
     room_empty_timeout_seconds: int = 300
     room_departure_timeout_seconds: int = 60
@@ -180,6 +191,12 @@ class Settings(BaseSettings):
     # Serve /docs, /redoc and /openapi.json. Keep off in production; the schema
     # is in docs/openapi.json.
     api_docs_enabled: bool = False
+
+    @field_validator("smtp_port", mode="before")
+    @classmethod
+    def _empty_port(cls, value: object) -> object:
+        """``SMTP_PORT=`` must not stop the backend."""
+        return 587 if isinstance(value, str) and not value.strip() else value
 
     @staticmethod
     def _csv_set(raw: str) -> frozenset[str]:

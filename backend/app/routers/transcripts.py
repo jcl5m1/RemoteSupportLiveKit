@@ -7,6 +7,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import metrics, schemas
 from ..config import get_settings
@@ -18,8 +19,8 @@ from ..deps import (
     is_service_key,
     require_service_key,
 )
-from ..models import Session, TranscriptUtterance
-from ..services import media_access
+from ..models import Session, SessionState, TranscriptUtterance
+from ..services import media_access, responsibility
 from ..services import transcripts as transcripts_service
 from ..services.rate_limit import check_rate_limit
 
@@ -55,6 +56,13 @@ async def _require_support_or_service(request: Request) -> SupportTokenPayload |
     )
 
 
+async def _session_to_write(db: AsyncSession, session_id: uuid.UUID) -> Session | None:
+    """The session, but None after a purge: a late retry must not bring back the words of
+    the caller (#2907). The lock waits for a purge that runs now."""
+    session = await db.get(Session, session_id, with_for_update={"read": True, "key_share": True})
+    return None if session is None or session.state == SessionState.PURGED else session
+
+
 @router.post("/{session_id}/utterances", response_model=schemas.UtteranceIngestResponse)
 async def ingest_utterances(
     session_id: uuid.UUID,
@@ -78,7 +86,7 @@ async def ingest_utterances(
         _error("rate_limit", "Too many utterance batches", status.HTTP_429_TOO_MANY_REQUESTS)
 
     async with AsyncSessionLocal() as db:
-        session = await db.get(Session, session_id)
+        session = await _session_to_write(db, session_id)
         if session is None:
             metrics.TRANSCRIPT_BATCHES.labels(status="not_found").inc()
             _error("not_found", "Session not found", status.HTTP_404_NOT_FOUND)
@@ -98,6 +106,22 @@ async def ingest_utterances(
             ).inc()
         metrics.TRANSCRIPT_BATCHES.labels(status="success").inc()
         return schemas.UtteranceIngestResponse(**result)
+
+
+@router.post("/{session_id}/responsibility", response_model=schemas.ResponsibilitySaved)
+async def save_responsibility(
+    session_id: uuid.UUID,
+    body: schemas.ResponsibilityIn,
+    _: None = Depends(require_service_key),
+) -> schemas.ResponsibilitySaved:
+    """The caller accepted or refused the responsibility for a risky question. Auth:
+    service (agent worker). Idempotent: a repeated ``client_event_id`` changes nothing."""
+    async with AsyncSessionLocal() as db:
+        if await _session_to_write(db, session_id) is None:
+            _error("not_found", "Session not found", status.HTTP_404_NOT_FOUND)
+        new = await responsibility.store(db, session_id, body)
+        await db.commit()
+    return schemas.ResponsibilitySaved(client_event_id=body.client_event_id, duplicate=not new)
 
 
 @router.get("/{session_id}/transcript", response_model=schemas.TranscriptPage)

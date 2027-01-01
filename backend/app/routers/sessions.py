@@ -722,14 +722,17 @@ async def end_session(
     lkapi: api.LiveKitAPI = request.app.state.lkapi
 
     async with AsyncSessionLocal() as db:
-        session = await db.get(Session, session_id)
+        # The lock: a purge at the same moment must not be undone.
+        session = await db.get(Session, session_id, with_for_update=True)
         if session is None:
             _error("not_found", "Session not found", status.HTTP_404_NOT_FOUND)
         assert session is not None
 
-        # First the state: nobody can come back while the room closes.
-        session.state = SessionState.COMPLETED
-        session.ended_at = datetime.now(UTC)
+        # First the state: nobody can come back while the room closes. PURGED stays: it
+        # keeps late words of the caller out.
+        if session.state != SessionState.PURGED:
+            session.state = SessionState.COMPLETED
+            session.ended_at = datetime.now(UTC)
         await db.commit()
 
         try:
@@ -787,7 +790,13 @@ async def purge_session_data(
             await db.delete(rec)
 
         # Count utterances before deleting them for the tombstone.
-        from ..models import SessionFeedback, TranscriptUtterance
+        from ..models import (
+            AgentEvent,
+            AppointmentRequest,
+            SessionFeedback,
+            TranscriptUtterance,
+        )
+        from ..services.responsibility import EVENT_TYPES
         count_result = await db.execute(
             select(func.count()).where(TranscriptUtterance.session_id == session_id)
         )
@@ -797,6 +806,16 @@ async def purge_session_data(
         )
 
         await db.execute(delete(SessionFeedback).where(SessionFeedback.session_id == session_id))
+        # An email that is not sent yet does not go out.
+        await db.execute(
+            delete(AppointmentRequest).where(AppointmentRequest.session_id == session_id)
+        )
+        # These events have the words of the caller. The other events have none.
+        await db.execute(
+            delete(AgentEvent).where(
+                AgentEvent.session_id == session_id, AgentEvent.event_type.in_(EVENT_TYPES)
+            )
+        )
 
         # Clear sensitive fields but keep the skeleton row.
         session.state = SessionState.PURGED
