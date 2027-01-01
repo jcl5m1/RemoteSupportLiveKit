@@ -26,7 +26,16 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+vision = [
+    "livekit>=1,<2",
+    "livekit-api>=1.2.3,<2",
+    "aiohttp>=3.10,<4",
+    "Pillow>=11,<13",
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+]
 dev = [
+    "remote-support-agent[vision]",
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
     "ruff>=0.7",

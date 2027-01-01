@@ -1,0 +1,13 @@
+# Do not send operator settings, tests or model artifacts to the builder.
+**
+!requirements.vision-ci.lock
+!agent/
+agent/**
+!agent/__init__.py
+!agent/vision_ci.py
+!agent/vision_ci_model.py
+!agent/vision_client.py
+!agent/vision_core.py
+!agent/vision_model.py
+!agent/vision_pair.py
+!agent/vision_pread.py
