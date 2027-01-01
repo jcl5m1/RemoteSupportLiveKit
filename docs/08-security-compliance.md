@@ -85,8 +85,8 @@ request.
 
 A supporter can join **one** call with its join code and a name, without sign-in
 (#2624, decision of 2026-12-30). All other support functions keep the Google
-sign-in: join by session id, session lists, recordings, transcripts, the failures
-page, the AI switch and all admin functions.
+sign-in: join by session id, session lists, recordings, transcripts, the questions, appointments and failures
+pages, the AI switch and all admin functions.
 
 A code has 6 characters from 32 symbols, about 1.07 billion values. It is valid
 only while the session is `pending` or `active`, and for `JOIN_CODE_TTL_SECONDS`

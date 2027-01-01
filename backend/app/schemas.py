@@ -4,11 +4,19 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StringConstraints,
+)
 
 from .models import AgentMode, ParticipantRole, RecordingKind, RecordingState, UtteranceSource
+from .times import AwareMoment
 
 FAILURE_CODE_PATTERN = r"^[A-Za-z0-9_.:-]{1,80}$"
 
@@ -560,3 +568,111 @@ class FeedbackListItem(BaseModel):
 class FeedbackPage(BaseModel):
     feedback: list[FeedbackListItem]
     next_before: datetime | None = None
+
+
+def _no_zero(text: object) -> object:
+    """Postgres has no text with a zero character. Without it, the record is still good."""
+    return text.replace("\x00", "") if isinstance(text, str) else text
+
+
+NoZero = BeforeValidator(_no_zero)
+LongText = Annotated[str, Field(max_length=20_000), NoZero]
+
+
+class ResponsibilityIn(BaseModel):
+    """What the caller said to the question about the risk (#2906)."""
+
+    client_event_id: str = Field(pattern=r"^[0-9A-Za-z-]{8,64}$")
+    accepted: bool
+    text_version: str = Field(pattern=r"^[0-9A-Za-z._-]{1,40}$")
+    asked: LongText  # the text that the agent said
+    question: LongText  # the risky question of the caller
+    words: LongText  # the exact words of the caller
+    occurred_at: AwareMoment
+
+
+class ResponsibilitySaved(BaseModel):
+    client_event_id: str
+    duplicate: bool
+
+
+class ResponsibilityOut(BaseModel):
+    accepted: bool
+    text_version: str
+    question: str
+    words: str
+    occurred_at: datetime  # clock of the agent
+    received_at: datetime  # clock of the server
+
+
+def _words(shortest: int, longest: int) -> StringConstraints:
+    return StringConstraints(strip_whitespace=True, min_length=shortest, max_length=longest)
+
+
+class AppointmentIn(BaseModel):
+    """No person is available now: the caller wants one at another time (#2909)."""
+
+    client_event_id: str = Field(pattern=r"^[0-9A-Za-z-]{8,64}$")
+    preferred_time: Annotated[str, _words(1, 500), NoZero]  # the caller's own words
+    contact: Annotated[str, _words(1, 200), NoZero]  # phone or email, as the caller confirmed it
+    question: Annotated[str, _words(0, 2000), NoZero]  # what they need help with
+    occurred_at: AwareMoment
+
+
+class AppointmentSaved(BaseModel):
+    """In the database. This does not say that the email is out."""
+
+    client_event_id: str
+    state: Literal["stored"] = "stored"
+    duplicate: bool
+
+
+class AppointmentOut(BaseModel):
+    id: int
+    session_id: uuid.UUID
+    caller_name: str | None = None
+    occurred_at: datetime
+    preferred_time: str
+    contact: str
+    question: str
+    email_state: Literal["pending", "sent", "failed"]
+    email_error: str | None = None  # a code. ``result_unknown``: look in the mailbox
+    attempts: int
+    sent_at: datetime | None = None
+
+
+class AppointmentPage(BaseModel):
+    appointments: list[AppointmentOut]
+    email_on: bool
+    next_before_id: int | None = None
+
+
+class QuestionLine(BaseModel):
+    role: Literal["caller", "agent"]
+    text: str
+
+
+class QuestionOut(BaseModel):
+    """What a caller asked, and what the AI said before the next caller sentence."""
+
+    id: int
+    session_id: uuid.UUID
+    asked_at: datetime
+    question: str
+    answer: str | None = None
+    # After a risky question the AI asks for the responsibility. ``answer`` has that
+    # text. These are the words after it, up to and with the answer that followed.
+    follow_up: list[QuestionLine]
+    emergency: bool  # the AI gave the fixed answer to an emergency
+    # Only from the stored record, never from the words. no_record: the AI asked, and
+    # there is no record.
+    risk: Literal["accepted", "not_accepted", "no_record"] | None = None
+    responsibility: ResponsibilityOut | None = None
+    no_answer: bool
+    supporter_spoke: bool  # a support person spoke after the question
+    has_call_page: bool  # support-web/failures shows this session with its transcript
+
+
+class QuestionPage(BaseModel):
+    questions: list[QuestionOut]
+    next_cursor: str | None = None

@@ -281,6 +281,41 @@ strictly better than dropping a support call because a recorder hiccuped.
 Egresses stop automatically when the room ends. Explicit `stop_egress` is only
 needed for the "stop recording mid-call" feature, which is not in scope.
 
+## Questions of callers
+
+A support user reviews the questions of callers at `/support-web/questions/` (#2907).
+There is no second log: the page reads `transcript_utterances`. A purge removes the
+questions too, and the ingest endpoint refuses a late batch for a purged session.
+
+- Caller sentences without other speech between them are one question. All that the
+  agent says before the next caller sentence is the answer.
+- "Emergency (declined)": the agent said the fixed text `DECLINED_TEXT`.
+- Risky question: the agent said `RISK_QUESTION`. The entry also has the words about the
+  responsibility and the answer after them. The result ("Responsibility accepted" or "not
+  accepted") comes only from the stored record, never from the words. "Record missing":
+  there is no record. The caller left, asked for a person or spoke about something else,
+  or the record was lost.
+- A fixed text that the caller cut off also counts, from 12 characters.
+
+The backend finds the texts by their words: `KNOWN_TEXTS` in
+`backend/app/services/questions.py`. For a new wording in the agent, add it there and
+keep the old ones. A test compares the list with the agent.
+
+## Responsibility record
+
+The answer of the caller to `RISK_QUESTION` is a permanent record of the call (#2907): one
+row in `agent_events` with the type `responsibility_accepted` or `responsibility_declined`,
+the exact words, the text version, the time of the agent and the time of the server. It
+has the same retention as the transcript, and a purge deletes it with the transcript. The
+export has it in `session.json` (`responsibility`), in `transcript.jsonl` (the lines with
+the key `event`, after the utterances) and in `transcript.txt`:
+
+```
+[00:42] *** RESPONSIBILITY ACCEPTED (risk-v1) 2027-01-01T12:00:42Z: "Yes, I accept ..." ***
+```
+
+The captions (`transcript.vtt`) do not have it. Code: `backend/app/services/responsibility.py`.
+
 ## Failure log
 
 Each failure in a support session is one `session_failures` row (#2616). A

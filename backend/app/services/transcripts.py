@@ -28,7 +28,7 @@ from ..models import (
     SessionParticipant,
     TranscriptUtterance,
 )
-from . import consent, storage
+from . import consent, responsibility, storage
 
 settings = get_settings()
 
@@ -105,8 +105,12 @@ async def export_transcript(
     agent_events_result = await db.execute(
         select(AgentEvent)
         .where(AgentEvent.session_id == session.id)
-        .where(AgentEvent.event_type.in_(["mode_changed", "ai_enabled_changed"]))
-        .order_by(AgentEvent.occurred_at)
+        .where(
+            AgentEvent.event_type.in_(
+                ["mode_changed", "ai_enabled_changed", *responsibility.EVENT_TYPES]
+            )
+        )
+        .order_by(AgentEvent.occurred_at, AgentEvent.id)
     )
     agent_events = agent_events_result.scalars().all()
 
@@ -122,11 +126,12 @@ async def export_transcript(
     )
     consents = consents_result.scalars().all()
 
-    jsonl_text = _build_jsonl(utterances)
+    records = _responsibility(session, agent_events)
+    jsonl_text = _build_jsonl(utterances, records)
     vtt_text = _build_vtt(utterances)
-    txt_text = _build_txt(utterances)
+    txt_text = _build_txt(utterances, records)
     session_json = _build_session_json(
-        session, recordings, agent_events, utterances, participants, consents
+        session, recordings, agent_events, utterances, participants, consents, records
     )
 
     base_prefix = f"sessions/{session.id}/"
@@ -159,7 +164,31 @@ async def export_transcript(
     }
 
 
-def _build_jsonl(utterances) -> str:
+def _responsibility(session: Session, events) -> list[dict]:
+    """The records of the accepted or refused responsibility (#2907), by time."""
+    zero = session.started_at or session.created_at
+    return [
+        {
+            "event": e.event_type,
+            "marker": (
+                f"RESPONSIBILITY {'ACCEPTED' if e.payload['accepted'] else 'NOT ACCEPTED'}"
+                f" ({e.payload['text_version']})"
+            ),
+            "start_ms": max(0, int((e.occurred_at - zero).total_seconds() * 1000)),
+            **{
+                key: e.payload[key]
+                for key in ("client_event_id", "accepted", "text_version", "asked", "question",
+                            "words", "occurred_at", "received_at")
+            },
+        }
+        for e in events
+        if e.event_type in responsibility.EVENT_TYPES
+    ]
+
+
+def _build_jsonl(utterances, records=()) -> str:
+    """One line for each utterance, then one line for each responsibility record. Only
+    the records have the key ``event``."""
     lines = []
     for seq, u in enumerate(utterances, start=1):
         obj = {
@@ -178,6 +207,7 @@ def _build_jsonl(utterances) -> str:
         if u.confidence is not None:
             obj["confidence"] = u.confidence
         lines.append(json.dumps(obj, default=_json_default))
+    lines += [json.dumps(r) for r in records]
     return "\n".join(lines) + ("\n" if lines else "")
 
 
@@ -196,16 +226,29 @@ def _build_vtt(utterances) -> str:
     return "\n".join(cues)
 
 
-def _build_txt(utterances) -> str:
+def _build_txt(utterances, records=()) -> str:
     lines = []
+    waiting = list(records)
+
+    def add_records(until_ms: float) -> None:
+        while waiting and waiting[0]["start_ms"] < until_ms:
+            r = waiting.pop(0)
+            # In quotes, as JSON: the words cannot look like another line.
+            words = json.dumps(r["words"], ensure_ascii=False)
+            lines.append(
+                f"[{_txt_ts(r['start_ms'])}] *** {r['marker']} {r['occurred_at']}: {words} ***"
+            )
+
     for u in utterances:
+        add_records(u.start_ms)
         speaker = _SPEAKER_LABEL.get(u.role.value, u.role.value.upper())
         lines.append(f"[{_txt_ts(u.start_ms)}] {speaker}: {u.text}")
+    add_records(float("inf"))
     return "\n".join(lines) + ("\n" if lines else "")
 
 
 def _build_session_json(
-    session, recordings, agent_events, utterances, participants, consents
+    session, recordings, agent_events, utterances, participants, consents, records
 ) -> dict:
     # The last answer of each person. Training use needs a "yes" to a text that
     # names training from everyone who was in the call (#2619).
@@ -285,6 +328,7 @@ def _build_session_json(
             }
             for c in consents
         ],
+        "responsibility": records,
         "mode_timeline": mode_timeline,
         "ai_timeline": ai_timeline,
         "media_manifest": media_manifest,
