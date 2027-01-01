@@ -61,6 +61,9 @@ from .test_plan import _turns
         ("mary at gmail com", "mary@gmail.com"),
         ("maryj at hotmail dot com, and my phone is 415 555 2671", "maryj@hotmail.com / 4155552671"),
         ("anderson and sons at gmail dot com", "andersonandsons@gmail.com"),
+        ("mary at gmail dot com, not at yahoo dot com", "mary@gmail.com"),
+        ("not 415 555 2671, 415 555 2672", "4155552672"),
+        ("not 415 555 2671", None),
         ("415 555", None),
         ("At three in the afternoon.", None),
         ("My printer does not print.", None),
@@ -270,6 +273,11 @@ async def test_questions_about_the_request() -> None:
     [
         ("No, 555 2672.", "4155552672"), ("No, it ends with 72.", "4155552672"),
         ("No, sorry, the last digit is 2.", "4155552672"), ("No, 415 555 2672.", "4155552672"),
+        ("No, seven two at the end, not seven one.", "4155552672"), ("No, not seven one, seven two.", "4155552672"),
+        ("No, seven two instead of seven one.", "4155552672"), ("No, not 2671, 2672.", "4155552672"),
+        ("No, that's not right, it ends with 2672.", "4155552672"), ("No, 415 555 2672, not 2671.", "4155552672"),
+        ("No, that's not my number, it's 415 555 2672.", "4155552672"), ("No, 555 2672, not 555 2671.", "4155552672"),
+        ("No, not 7 1 7 2.", None), ("No, not 7, 1, 7, 2.", None), ("No, not 555 2671, 72.", None),
         ("No, the first digits are 416.", None), ("No, the area code is 416.", None),
     ],
 )  # fmt: skip

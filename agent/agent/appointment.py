@@ -364,9 +364,32 @@ def _read(text: str) -> Contact | None:
     return whole or (found[0] if found else None)
 
 
+# "Seven one, not one seven": the caller does not want what comes after "not".
+_NOT_THIS = re.compile(r"\b(?:not|instead of)\b((?:(?![,;]|\.\s).)*)")
+
+
+def _split_not(text: str) -> tuple[str, str]:
+    """The words without the part after "not", and the digits directly after "not"."""
+    wrong = ""
+    for part in _NOT_THIS.findall(text):
+        first = re.sub(r"^\W*(?:(?:the|my|it's|it is|with|at) )*", "", part)
+        if _runs(first)[0][0]:
+            wrong += _runs(first)[0][0]
+    return _NOT_THIS.sub(" ", text), wrong
+
+
 def read_contact(text: str) -> Contact | None:
     """A complete phone number or email address in the words."""
     text = text.lower().replace("’", "'").strip().rstrip(".!? ")
+    wanted, wrong = _split_not(text)
+    if wanted != text:
+        found = _wanted_contact(wanted)
+        if found or wrong:
+            return found
+    return _wanted_contact(text)
+
+
+def _wanted_contact(text: str) -> Contact | None:
     # "415 no sorry 416 555 2671", "415 555 2671, sorry, the last digit is 2"
     first, *later = re.split(r"\b(?:no|sorry|i mean|actually|correction)\b", text)
     for part in reversed(later):
@@ -411,12 +434,18 @@ def _is_short(number: str) -> bool:
 
 
 def amend(old: Contact, text: str) -> Contact | None:
-    """ "No, 555 2672." after "415 555 2671": the new digits replace the last ones."""
+    """ "No, 555 2672." after "415 555 2671": the new digits replace the last ones.
+    None: it is not clear."""
+    wanted, wrong = _split_not(text.lower())
+    if wrong or any(digits for digits, _ in _runs(wanted)):
+        text = wanted
     new = next((digits for digits, _ in reversed(_runs(text)) if digits), "")
     number = old.value.partition(" ext")[0]
     if old.kind != "phone number" or not new or _ELSEWHERE.search(text.lower()) or len(new) >= len(number):
         return None
-    if _is_short(number) and not _INSTEAD.search(text.lower()):
+    if wrong and len(wrong) != len(new):
+        return None
+    if not wrong and _is_short(number) and not _INSTEAD.search(text.lower()):
         return _phone(number + new)
     return _phone(number[: -len(new)] + new)
 
@@ -700,7 +729,9 @@ class Appointment:
             return action
         new = read_contact(text)
         if new is None or _is_short(new.value):  # a part: the last digits, or the rest
-            new = amend(self._contact, text) or new
+            part = new is None or len(new.value) < len(self._contact.value)
+            amended = amend(self._contact, text)
+            new = amended if part and self._contact.kind == "phone number" else amended or new
         if new is not None:
             same = new.value == self._contact.value and not _NO.search(said)
             return partial(self._checked, True) if same else partial(self._correct, new)

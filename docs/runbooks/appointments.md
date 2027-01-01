@@ -12,6 +12,9 @@ echo "select count(*) from sessions s where state = 'active' and exists (select 
   $C exec -T postgres psql -U rs -d remote_support -At    # must be 0
 ```
 
+**First merge and deploy the branch `appointment-digits-2909`** (agent only). It corrects
+"seven one at the end, not one seven" in a phone number. It goes live together with the offer.
+
 ## 1. The mail settings
 
 Write these four settings into `backend.env`, each one time (`sudo nano backend.env`):
