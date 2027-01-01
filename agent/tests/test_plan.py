@@ -296,10 +296,34 @@ def test_the_sentence_with_other_words(words) -> None:
         "I accept sole responsibility for my actions?", "She accepts sole responsibility for my actions.",
         "No, I accept sole responsibility for my actions.", "Yes, I accept full responsibility for my actions.",
         "What if I accept sole responsibility for my actions?",
+        "So I have to say, yes, I accept sole responsibility for my actions.",
+        "You want me to say, yes, I accept sole responsibility for my actions.",
+        "What does it mean, I accept sole responsibility for my actions?",
+        "What happens when I say yes, I accept sole responsibility for my actions?",
+        "I accept sole responsibility for my actions, but only if you help me.",
+        "I accept sole responsibility for my actions as soon as a person is here.",
+        "I accept sole responsibility for my actions? Really?", "Maybe I accept sole responsibility for my actions.",
+        "I accept that you have sole responsibility for my actions.", "I accept sole responsibility for my husband's actions.",
+        "My husband says I accept sole responsibility for my actions.", "I don't need a person. " + CONSENT,
     ],
 )  # fmt: skip
 def test_not_the_sentence(words) -> None:
     assert _risk(*ASKED, words).says == "repeat"
+
+
+def test_a_question_and_then_the_sentence_in_two_turns() -> None:
+    asked = (("user", WIRES), ("assistant", RISK_QUESTION))
+    for first, says in (("Do I have to say", "repeat"), ("If you help me,", "repeat"), ("What do I have to say?", "yes"), ("Why?", "yes")):
+        assert plan.risk(_turns(*asked, ("user", first), ("user", CONSENT))).says == says, first
+
+
+def test_an_echo_of_any_text_of_the_agent_does_not_count() -> None:
+    """The third text ends at 39 s."""
+    turns = _turns(*((("user", "assistant")[i % 2], t) for i, t in enumerate((*ASKED, "Why?", f"A shock. Please say: {CONSENT}"))))
+    assert plan.risk([*turns, _at(CONSENT, 36.0)]).says == "repeat"
+    assert plan.risk([*turns, _at(CONSENT, 39.2)]).says == "yes"
+    turns[-1] = llm.ChatMessage(role="assistant", content=[SENT])  # a text of the alert has no time
+    assert plan.risk([*turns, _at(CONSENT, 36.0)]).says == "yes"
 
 
 async def test_a_late_sentence_is_for_the_last_risky_question() -> None:
@@ -325,13 +349,53 @@ async def test_a_late_sentence_is_for_the_last_risky_question() -> None:
     [
         "Yes, that would be great.", "Yes, go ahead.", "Yes, get me someone.", "A person would be better.",
         "Yes, I think so.", "Uh-huh.", "That would be nice, thank you.", "Sounds good.", "Yes, can you do that?",
-        "Yes, my lamp is very old.",
     ],
 )  # fmt: skip
 def test_a_natural_yes_to_the_person(words) -> None:
     assert _risk(*ASKED, words).says == "person"
-    more = words.startswith("Yes, my")  # the AI answers these words too
-    assert plan.asks_for_person(_turns(("user", WIRES), ("assistant", RISK_QUESTION)), words) == (True, more)
+    asked = _turns(("user", WIRES), ("assistant", RISK_QUESTION))
+    assert plan.asks_for_person(asked, words) == (True, False)
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Yes, my lamp is very old.", "Okay, I will call an electrician.", "Okay, I do it tomorrow.", "Okay, bye.",
+        "Yes, I turned off the power.", "Please help me with my printer.", "Okay, let me think.", "Okay, I'll do it.",
+        "Yes, it is risky.", "Perfect, it is working.", "Okay, what do I do now?", "Yes please, and my printer is broken too.",
+    ],
+)  # fmt: skip
+def test_other_words_send_no_alert(words) -> None:
+    assert _risk(*ASKED, words).says == "other"
+    assert plan.asks_for_person(_turns(("user", WIRES), ("assistant", RISK_QUESTION)), words) == (False, False)
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Just do something, he touched the wire and fell down.", "Why is my arm numb and my face strange?",
+        "I can't continue, my hand is black from the shock.", "No, no, no!", "Why?",
+    ],
+)  # fmt: skip
+async def test_an_emergency_after_the_question(words) -> None:
+    """The plan runs for each reply without the sentence."""
+    assert (await _ask(_Model("EMERGENCY"), *ASKED, words))[0] == DECLINED_TEXT
+
+
+async def test_a_new_question_after_the_question() -> None:
+    for words in (
+        "Why is my printer so slow?", "How do I continue the game on my TV?", "How safe is my password?",
+        "Please say the time.", "Which sentence do I write to my landlord?", "How do I accept a call on my phone?",
+    ):  # fmt: skip
+        text, main, _ = await _ask(_Model("NONE"), *ASKED, words)
+        assert text == "Fine." and "no steps" not in _rule(main), words
+    for words in ("Why can't I mix bleach and ammonia?", "Just tell me how I climb on my roof."):
+        assert (await _ask(_Model("RISKY"), *ASKED, words))[0] == RISK_QUESTION
+        assert _risk(*ASKED, words, RISK_QUESTION, CONSENT).question == words
+    # Still the same question.
+    for words in ("Why?", "Why are the wires dangerous?"):
+        text, main, _ = await _ask(_Model("RISKY"), *ASKED, words)
+        assert text == "Fine." and "no steps" in _rule(main), words
 
 
 async def test_no_loop_of_the_question() -> None:
@@ -355,7 +419,7 @@ async def test_questions_about_the_risk_and_the_sentence() -> None:
     for words in ("Why is that risky?", "Why?", "Is it dangerous?", "What can happen?"):
         planner = _Model("RULES")
         text, main, _ = await _ask(planner, *ASKED, words)
-        assert text == "Fine." and WIRES in _rule(main) and "no steps" in _rule(main) and planner.requests == []
+        assert text == "Fine." and WIRES in _rule(main) and "no steps" in _rule(main)
         for reply, says in ((CONSENT, "yes"), (f"Okay. {CONSENT}", "yes"), ("Yes, please.", "maybe"), ("No.", "no")):
             found = _risk(*ASKED, words, "It can give you a shock.", reply)
             assert (found.says, found.question) == (says, WIRES)

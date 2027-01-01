@@ -164,14 +164,14 @@ longer than 1.2 s, patterns are used.
 | Risky: a careful adult can easily die or get a severe injury, or a doctor or a lawyer must decide. For example mains wiring, a gas pipe, a roof, a medicine | `RISK_QUESTION`: the offer of a person, or the consent sentence |
 | All else, also normal do-it-yourself work, cooking, animals and children | A normal answer. It can name one danger |
 
-After `RISK_QUESTION`, fixed rules read the reply. No model decides, and the plan does not run on
-words about the consent.
+After `RISK_QUESTION`, fixed rules read the reply. No model decides. The plan
+runs first, so that an emergency is found. It does not run on the consent sentence.
 
 | The caller says | What happens |
 |---|---|
-| "Yes, I accept sole responsibility for my actions.", also with other words before or after it | Gemma answers the last risky question. Valid for the rest of this call. It counts also later in the call, for example after `RISK_NO` |
-| The sentence with a negation or as a question, a part of it, "just tell me", or a sentence that started before our text ended (it can be our own voice) | `RISK_REPEAT` one time, then `RISK_NO` |
-| "A person", "Yes, that would be great", "Yes, go ahead" | The normal alert to the supporters ([15](15-waiting-callers.md)) |
+| "Yes, I accept sole responsibility for my actions.", also with other words before or after it. No other words can be in it | Gemma answers the last risky question. Valid for the rest of this call. It counts also later in the call, for example after `RISK_NO` |
+| The sentence with a negation, a condition ("if", "only"), a doubt ("maybe"), words about it ("say", "mean") or as a question, a part of it, "just tell me", or a sentence that started before our text ended (it can be our own voice) | `RISK_REPEAT` one time, then `RISK_NO` |
+| "A person", "Yes, that would be great", "Yes, go ahead": only words that answer the offer, or a clear wish | The normal alert to the supporters ([15](15-waiting-callers.md)) |
 | Only "yes" or "okay" | The same alert, after a wait of 2.5 s for more words. "Okay, one moment please." comes after 1 s. When the rest of the sentence comes, there is no alert |
 | "What do I have to say?" | `RISK_REPEAT` |
 | "Why is that risky?" | Gemma names the danger in one or two sentences. The offer stays open |
