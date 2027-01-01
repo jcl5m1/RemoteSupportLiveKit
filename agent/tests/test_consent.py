@@ -8,7 +8,14 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
-from livekit.agents import Agent, AgentSession, StopResponse, UserInputTranscribedEvent, llm
+from livekit.agents import (
+    Agent,
+    AgentSession,
+    StopResponse,
+    UserInputTranscribedEvent,
+    UserStateChangedEvent,
+    llm,
+)
 
 from agent import gemma, main, outage, plan, transcript_sink
 from agent.main import SupportAgent, _wire_transcript_sources
@@ -16,7 +23,7 @@ from agent.plan import CONSENT, DECLINED_TEXT, RISK_NO, RISK_QUESTION, RISK_REPE
 from agent.state import AgentMode, SessionState
 from agent.transcript_sink import TranscriptSink
 from tests.test_gemma import _settings
-from tests.test_plan import WIRES, _Model
+from tests.test_plan import WIRES, _Model, _said
 
 
 class _Backend:
@@ -46,6 +53,17 @@ def _state(backend: _Backend, mode: AgentMode = AgentMode.SOLO) -> SessionState:
     )
 
 
+class _Timed(Agent):
+    """A session with text only has no times of the speech."""
+
+    async def llm_node(self, chat_ctx, tools, model_settings):
+        for i, item in enumerate(chat_ctx.items):
+            if isinstance(item, llm.ChatMessage):
+                item.metrics = _said(item.role, "", i).metrics
+        async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
+            yield chunk
+
+
 async def _stored(*turns: str, planner: _Model | None, answer: str = "Fine.", down: bool = False) -> list[tuple[str, str]]:
     """The transcript of a call with these turns of the caller."""
     backend = _Backend()
@@ -54,7 +72,7 @@ async def _stored(*turns: str, planner: _Model | None, answer: str = "Fine.", do
     guard = gemma.GuardedLLM(None if down else _Model(answer), planner=planner)
     session = AgentSession(llm=guard)
     _wire_transcript_sources(session, state, sink)
-    await session.start(agent=Agent(instructions="x"))
+    await session.start(agent=_Timed(instructions="x"))
     for words in turns:
         session.emit("user_input_transcribed", UserInputTranscribedEvent(transcript=words, is_final=True, language="en"))
         await asyncio.wait_for(session.generate_reply(user_input=words), timeout=10)
@@ -89,9 +107,59 @@ async def test_the_consent_is_in_the_transcript() -> None:
 async def _turn(backend: _Backend, sink: TranscriptSink, *said: str, mode=AgentMode.SOLO) -> None:
     ctx = llm.ChatContext.empty()
     for i, words in enumerate(said[:-1]):
-        ctx.add_message(role="assistant" if i % 2 else "user", content=words)
+        ctx.items.append(_said("assistant" if i % 2 else "user", words, i))
     agent = SupportAgent(_state(backend, mode), sink=sink)
-    await agent.on_user_turn_completed(ctx, llm.ChatMessage(role="user", content=[said[-1]]))
+    await agent.on_user_turn_completed(ctx, _said("user", said[-1], len(said) - 1))
+
+
+async def test_the_start_of_the_turn_is_the_first_speech_with_words() -> None:
+    agent = SupportAgent(_state(_Backend()), sink=None)
+
+    def speech(began: float, ended: float, words: str = "") -> None:
+        agent.on_user_state(UserStateChangedEvent(old_state="listening", new_state="speaking", created_at=began))
+        if words:
+            agent.on_user_words(UserInputTranscribedEvent(transcript=words, is_final=False))
+        agent.on_user_state(UserStateChangedEvent(old_state="speaking", new_state="listening", created_at=ended))
+
+    async def began(sdk: float) -> float:
+        message = llm.ChatMessage(role="user", content=["My words."], metrics={"started_speaking_at": sdk})
+        await agent.on_user_turn_completed(llm.ChatContext.empty(), message)
+        return message.metrics["started_speaking_at"]
+
+    speech(100, 102, "Yes, I accept")  # LiveKit gives the start of the last part
+    speech(105, 106, "sole responsibility")
+    assert await began(105) == 100
+    speech(110, 111)  # a cough
+    speech(120, 122, "My words.")
+    assert await began(120) == 120
+    speech(130, 131)  # its words can still come
+    speech(132, 133, "My words.")
+    assert await began(132) == 130
+    speech(140, 141, "Yes.")
+    speech(142, 145)
+    assert await began(140) == 140
+    # The words of the second part come after this turn. LiveKit gives no start.
+    agent.on_user_words(UserInputTranscribedEvent(transcript="I accept it.", is_final=True))
+    message = llm.ChatMessage(role="user", content=["I accept it."])
+    await agent.on_user_turn_completed(llm.ChatContext.empty(), message)
+    assert message.metrics["started_speaking_at"] == 142
+
+
+@pytest.mark.parametrize("before", [(), ("I accept.", RISK_REPEAT)])
+async def test_an_early_request_does_not_answer_the_sentence(before) -> None:
+    backend = _Backend()
+    agent = SupportAgent(_state(backend), sink=TranscriptSink(state=_state(backend), settings=None))
+    ctx = llm.ChatContext.empty()
+    said = (WIRES, RISK_QUESTION, *before)
+    ctx.items += [_said("assistant" if i % 2 else "user", words, i) for i, words in enumerate(said)]
+    for words in (CONSENT, "Yes, I accept."):
+        early = ctx.copy()
+        early.add_message(role="user", content=words)  # without times
+        assert [c async for c in agent.llm_node(early, [], None)] == []
+        turn = ctx.copy()
+        ids = [i.id for i in turn.items]
+        await agent.on_user_turn_completed(turn, _said("user", words, len(said)))
+        assert [i.id for i in turn.items] != ids  # so the SDK makes a new request
 
 
 @pytest.fixture(autouse=True)
@@ -104,8 +172,6 @@ def _env(monkeypatch):
     [
         ((CONSENT,), True),
         (("No, thanks.",), False),
-        (("Yes.",), False),  # a wish for a person
-        (("A person, please.",), False),
         (("I accept.", RISK_REPEAT, "Yes."), False),
         (("I accept.", RISK_REPEAT, CONSENT), True),
         (("I accept.",), None),

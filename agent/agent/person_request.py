@@ -43,6 +43,11 @@ QUIET_SECONDS = 0.6
 QUIET_MAX_SECONDS = 60.0
 LLM_SECONDS = 20.0
 WAIT_SECONDS = 0.5
+# After "yes" to a risky question, the caller can go on: "... I accept sole responsibility".
+MORE_SECONDS = 2.5
+MORE_AFTER_SPEECH_SECONDS = 4.0  # the words come some time after the speech
+MORE_MAX_SECONDS = 15.0
+ONE_MOMENT_SECONDS = 1.0
 # Older words that got no answer (for example with the AI off) do not count.
 UNANSWERED_SECONDS = 60.0
 
@@ -218,6 +223,7 @@ def find_wish(text: str, earlier: Earlier = Earlier.NO) -> tuple[Wish, bool]:
 
 QUESTION = "Do you want me to alert a support person?"
 NO_ALERT = "Okay, no alert."
+ONE_MOMENT = "Okay, one moment please."
 NO_ANSWER = "Nobody has joined yet. To send an alert again, say: ask for a person."
 UNKNOWN = "I do not know if the alert went out. Please ask again in two minutes."
 
@@ -255,7 +261,7 @@ _OWN = re.compile(
         for state in ("alerted", "waiting", "sending", "nobody_on_duty", "not_reached",
                       "unknown", "limit", "joined")
     ).replace(r"[0-9]+\ support\ persons", r"(?:one\ support\ person|[0-9]+\ support\ persons)")
-    + "|" + "|".join(map(re.escape, (QUESTION, NO_ALERT, NO_ANSWER)))
+    + "|" + "|".join(map(re.escape, (QUESTION, NO_ALERT, NO_ANSWER, ONE_MOMENT)))
 )
 
 
@@ -272,7 +278,7 @@ class Alert(enum.IntEnum):
     SENT = 2
 
 
-_NO_ALERT_TEXTS = frozenset({QUESTION, NO_ALERT})
+_NO_ALERT_TEXTS = frozenset({QUESTION, NO_ALERT, ONE_MOMENT})
 
 
 def earlier_alert(chat_ctx: llm.ChatContext) -> Earlier:
@@ -350,6 +356,8 @@ class PersonRequest:
         self._earlier = earlier
         self._offered = offered  # is this a yes to the person of plan.RISK_QUESTION? (#2906)
         self._asking: asyncio.Task | None = None
+        self._more = False  # the alert waits: the caller can say more than "yes"
+        self._record: Callable[[], None] | None = None  # the wish, not stored yet
         self._timer: asyncio.Task | None = None
         self._speech: asyncio.Task | None = None
         self._tasks: set[asyncio.Task] = set()
@@ -409,10 +417,17 @@ class PersonRequest:
             return Wish.YES, False
         return (wish, True) if wish is Wish.ASK else (None, True)
 
-    def on_turn(self, text: str) -> bool:
-        """The turn of the caller is complete. True: the LLM must not answer it."""
+    def on_turn(self, text: str, says: str = "", record: Callable[[], None] = lambda: None) -> bool:
+        """The turn of the caller is complete. True: the LLM must not answer it. ``says``:
+        the answer to a risky question (plan.Risk). ``record`` stores a wish for a person."""
         if self._state.mode is AgentMode.ASSISTED:
             return False
+        if self._more and says in ("yes", "no", "repeat"):  # "Yes." "I accept sole ..."
+            self._more, self._record = False, None
+            for task in (self._asking, self._speech):
+                if task is not None:
+                    task.cancel()
+            self._asking = None
         wish, more = self._wish(text)
         confirming = time.monotonic() < self._confirm_until
         self._confirm_until = 0.0
@@ -422,14 +437,23 @@ class PersonRequest:
         llm_first = more and self._state.ai_enabled
         if wish is Wish.YES:
             if self._asking is None or self._asking.done():
+                self._more, self._record = says == "maybe", record
                 self._asking = self._spawn(self._ask(after_answer=llm_first))
+            elif says != "maybe":
+                self._more = False  # a clear wish: do not wait
         elif wish is Wish.ASK:
             self._tell(QUESTION, after_answer=llm_first)
         elif confirming and not more:
             self._tell(NO_ALERT)
         return not more
 
+    def _store_wish(self) -> None:
+        record, self._record = self._record, None
+        if record is not None:
+            record()
+
     async def aclose(self) -> None:
+        self._store_wish()  # the call ended during the wait
         self._room.off("room_metadata_changed", self._on_metadata)
         self._room.off("participant_connected", self._on_connect)
         self._session.off("conversation_item_added", self._on_item)
@@ -476,7 +500,26 @@ class PersonRequest:
         task.add_done_callback(self._tasks.discard)
         return task
 
+    async def _wait_for_more(self) -> None:
+        """After only "yes". A short text tells the caller that we are still here."""
+        start = time.monotonic()
+        until, told = start + MORE_SECONDS, False
+        while self._more and (now := time.monotonic()) < min(until, start + MORE_MAX_SECONDS):
+            if self._session.user_state == "speaking":
+                until = now + MORE_AFTER_SPEECH_SECONDS
+            elif not told and now - start >= ONE_MOMENT_SECONDS:
+                told = True
+                self._tell(ONE_MOMENT)
+            await asyncio.sleep(0.05)
+        self._more = False
+
     async def _ask(self, *, after_answer: bool) -> None:
+        waited = self._more
+        if waited:
+            await self._wait_for_more()
+        self._store_wish()
+        if waited and self._supporter_here():
+            return
         logger.info("the caller asks for a person")
         before = self._answers
         try:

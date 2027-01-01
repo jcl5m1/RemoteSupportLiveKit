@@ -40,13 +40,19 @@ class _Stream(llm.LLMStream):
             await asyncio.sleep(0.01)
 
 
+def _said(role: str, text: str, i: int) -> llm.ChatMessage:
+    """Turn ``i`` of a call, in which nobody speaks at the same time as the other."""
+    times = {"started_speaking_at": 10.0 * i, "stopped_speaking_at": 10.0 * i + 9}
+    return llm.ChatMessage(role=role, content=[text], metrics=times)
+
+
 async def _ask(planner: _Model | None, *said: str, **kw) -> tuple[str, _Model, list[str]]:
     main, down = _Model("Fine."), []
     guard = gemma.GuardedLLM(main, planner=planner, on_down=down.append, **kw)
     ctx = llm.ChatContext.empty()
     ctx.add_message(role="system", content="main prompt")
     for i, words in enumerate(said):  # the caller first
-        ctx.add_message(role="assistant" if i % 2 else "user", content=words)
+        ctx.items.append(_said("assistant" if i % 2 else "user", words, i))
     text = ""
     async with guard.chat(chat_ctx=ctx) as stream:
         async for chunk in stream:
@@ -151,13 +157,22 @@ SENT = answer("alerted", 1)
 @pytest.mark.parametrize(
     "words",
     [
-        "Yes.", "yes please", "Okay", "Sure.", "Please.", "A person.", "A person, please.", "Yes, connect me.",
+        "A person.", "A person, please.", "Yes, connect me.",
         "I want a person.", "No, I'd rather talk to a human.", "Yes, connect me with a person who can guide me, please.",
     ],
 )
 def test_a_wish_for_a_person(words) -> None:
+    _wish(words, "person")
+
+
+@pytest.mark.parametrize("words", ["Yes.", "yes please", "Okay", "Sure.", "Please."])
+def test_a_yes_can_be_the_start_of_the_sentence(words) -> None:
+    _wish(words, "maybe")
+
+
+def _wish(words: str, says: str) -> None:
     found = _risk(*ASKED, words)
-    assert (found.says, found.accepted, found.question, found.words) == ("person", False, WIRES, words)
+    assert (found.says, found.accepted, found.question, found.words) == (says, False, WIRES, words)
     # Only after this question, and only one time.
     assert plan.asks_for_person(_turns(("user", WIRES), ("assistant", RISK_QUESTION)), words)
     assert not plan.asks_for_person(_turns(("user", WIRES), ("assistant", "Hello. Is it on?")), words)
@@ -211,7 +226,7 @@ async def test_another_request_is_a_new_turn() -> None:
 
 
 def _turns(*said: tuple[str, str]) -> list:
-    return [llm.ChatMessage(role=role, content=[text]) for role, text in said]
+    return [_said(role, text, i) for i, (role, text) in enumerate(said)]
 
 
 def _risk(*said: str) -> plan.Risk:
@@ -229,6 +244,38 @@ def test_the_sentence_in_two_turns() -> None:
     assert not plan.risk(_turns(*start[:2], ("user", f"[SUPPORT] {CONSENT}"))).accepted
     # Nobody asked: the sentence alone is nothing.
     assert not _risk(CONSENT).accepted and not _risk(WIRES, "Hello.", CONSENT).accepted
+
+
+def _at(text: str, began: float | None) -> llm.ChatMessage:
+    return llm.ChatMessage(role="user", content=[text], metrics={} if began is None else {"started_speaking_at": began})
+
+
+@pytest.mark.parametrize(
+    ("began", "says"),
+    [(17.0, "repeat"), (18.4, "repeat"), (18.6, "yes"), (19.1, "yes"), (None, "repeat")],
+)
+def test_the_sentence_counts_only_after_our_own_text(began, says) -> None:
+    """Our text ends at 19 s. The microphone can hear it."""
+    asked = _turns(("user", WIRES), ("assistant", RISK_QUESTION))
+    found = plan.risk([*asked, _at(CONSENT, began)])
+    assert (found.says, found.accepted) == (says, says == "yes")
+    # One more try: RISK_REPEAT ends at 39 s.
+    again = [*asked, _at(CONSENT, 17.0), _said("assistant", RISK_REPEAT, 3)]
+    assert plan.risk([*again, _at(CONSENT, 36.0)]).says == "no"
+    assert plan.risk([*again, _at(CONSENT, 39.2)]).says == "yes"
+    # Each part of the sentence must be in time. Older words that are no part do not matter.
+    end = _at("sole responsibility for my actions.", 21.0)
+    assert plan.risk([*asked, _at("Yes, I accept", began), end]).says == says
+    assert plan.risk([*asked, _at("Pardon?", began), _at(CONSENT, 21.0)]).says == "yes"
+    # Without the time of our text, nothing counts.
+    asked[-1].metrics = {}
+    assert plan.risk([*asked, _at(CONSENT, 30.0)]).says == "repeat"
+
+
+def test_the_caller_can_interrupt_our_question() -> None:
+    asked = _turns(("user", WIRES), ("assistant", RISK_QUESTION))
+    for words, says in (("No.", "no"), ("A person, please.", "person"), ("Yes.", "maybe")):
+        assert plan.risk([*asked, _at(words, 15.0)]).says == says
 
 
 def test_the_record_has_the_question_that_the_caller_accepted() -> None:

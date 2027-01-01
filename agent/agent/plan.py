@@ -23,7 +23,7 @@ from typing import NamedTuple
 from livekit.agents import llm
 
 from . import hints
-from .person_request import Wish, find_wish, is_own_text
+from .person_request import ONE_MOMENT, Wish, find_wish, is_own_text
 
 CONTACT = "If this is an emergency, please contact your local emergency services."
 # The review page of the backend finds the declined questions by this text (#2907).
@@ -35,6 +35,10 @@ _RISK_WARNING = "This can be risky, and I can be wrong."
 _OFFER = "Do you want me to connect you with a person who can guide you?"
 RISK_QUESTION = f"{_RISK_WARNING} {_OFFER} Or, to go on with me, please say: {CONSENT}"
 RISK_REPEAT = f"To continue, please say the full sentence: {CONSENT}"
+# The sentence is in our own text, so the microphone can bring it back. It counts only from a
+# caller who started to speak after our text ended. This much earlier (s) is still good: a
+# person can be fast, but the sentence takes more than two seconds.
+_EARLY_SECONDS = 0.5
 RISK_NO = "All right. I will not help with that one. What else can I help you with?"
 
 MAX_TOKENS = 28
@@ -218,17 +222,20 @@ def _plain(text: str) -> str:
 
 def _reply(text: str) -> str:
     """What the caller says to ``RISK_QUESTION``: "yes" (the full sentence), "no", "person",
-    "incomplete", "again" (not understood), or "other" for words about something else."""
+    "maybe" (only "yes" or "okay": a person, or the start of the sentence), "incomplete",
+    "again" (not understood), or "other" for words about something else."""
     said = _plain(text)
     if _AGAIN.fullmatch(said):
         return "again"
     words = set(said.split())
     wants = re.sub(r"^(?:(?:no|nope|nah) )+", "", said)  # "No, a person, please."
-    if find_wish(text)[0] is Wish.YES or (
+    if find_wish(text)[0] is Wish.YES:
+        return "person"
+    if (
         words - {"no", "nope", "nah"} <= _ONLY_PERSON and _ACCEPTS_OFFER.search(wants)
         and (wants == said or _PERSON.search(wants))
     ):
-        return "person"
+        return "person" if _PERSON.search(said) or "connect" in words else "maybe"
     if _NEGATED.search(said):
         return "no" if words <= _ONLY_NO or _INCOMPLETE.search(said) else "other"
     if _SENTENCE.search(said) and words <= _FILLER:
@@ -240,7 +247,8 @@ class Risk(NamedTuple):
     """What the turns of the call say about the consent."""
 
     accepted: bool = False  # in this call, also before
-    says: str = ""  # the last turn answers our question: "yes", "no", "person", "repeat", "again" or "other"
+    # The last turn answers our question: "yes", "no", "person", "maybe", "repeat", "again", "other".
+    says: str = ""
     question: str = ""  # the risky words of the caller
     words: str = ""  # the caller's answer to our question
 
@@ -248,15 +256,16 @@ class Risk(NamedTuple):
 def risk(turns: list) -> Risk:
     """``turns``: the items of the call. The caller's sentence can come in two turns when the
     agent said nothing between them. After a wish for a person, only the full sentence counts:
-    "okay" is then no new wish, and the AI can still answer while the caller waits."""
+    "okay" is then no new wish, and the AI can still answer while the caller waits.
+    The sentence counts only from speech that started after our text: without these times, no."""
     out = Risk()
-    question, replies = [], []
+    question, replies, in_time, ended = [], [], [], None
     asked = offered = repeated = waits = False
     for turn in turns:
         if not isinstance(turn, llm.ChatMessage) or turn.role not in ("user", "assistant"):
             continue
         text = (turn.text_content if turn.role == "assistant" else _words(turn)) or ""
-        if text.startswith("[SUPPORT]"):
+        if text.startswith("[SUPPORT]") or text == ONE_MOMENT:
             continue
         if turn.role == "assistant":
             understood, out = out.says != "again", Risk(out.accepted)
@@ -265,11 +274,13 @@ def risk(turns: list) -> Risk:
                 if understood and len(" ".join(replies).split()) > 3:
                     question = replies
                 asked, offered, repeated, waits, replies = True, _OFFER[:25] in text, False, False, []
+                ended = turn.metrics.get("stopped_speaking_at")
             elif asked and is_own_text(text):  # the result of the alert
                 waits, replies = True, []
             elif asked and len(text) > 1 and RISK_REPEAT.startswith(text.strip()):
                 # Stopped after a few words: the caller goes on with the sentence.
                 repeated, replies = True, [] if len(text) >= len(RISK_REPEAT) - 5 else replies
+                ended = turn.metrics.get("stopped_speaking_at")
             elif asked and waits and text != RISK_NO and not out.accepted:
                 replies = []
             elif not is_own_text(text):
@@ -280,18 +291,23 @@ def risk(turns: list) -> Risk:
         elif out.accepted:  # also "So how do I do it?" directly after the sentence
             out = Risk(True, "", " ".join(question))
         else:
+            began = turn.metrics.get("started_speaking_at")
+            in_time = in_time if replies else []
+            in_time.append(None not in (began, ended) and began >= ended - _EARLY_SECONDS)
             replies.append(text)
             words = " ".join(replies)
             says = _reply(words)
-            if says != "no" and (last := _reply(text)) in ("yes", "person"):  # "Pardon?", then the sentence
+            if says != "no" and (last := _reply(text)) in ("yes", "person", "maybe"):  # "Pardon?", then the sentence
                 says = last
-            if says == "incomplete" or (says == "person" and repeated and not _PERSON.search(_plain(text))):
+            if says == "yes" and not (in_time[-1] if _reply(text) == "yes" else all(in_time)):
+                says = "incomplete"
+            if says == "incomplete" or (says == "maybe" and repeated):
                 says = "no" if repeated else "repeat"
-            elif says == "person" and not offered:
+            elif says in ("person", "maybe") and not offered:
                 says = "other"
-            if waits and says in ("person", "no", "other", "again"):
+            if waits and says in ("person", "maybe", "no", "other", "again"):
                 says = ""
-            waits = waits or says == "person"
+            waits = waits or says in ("person", "maybe")
             out = Risk(says == "yes", says, " ".join(question), words)
     return out
 
@@ -301,7 +317,7 @@ def asks_for_person(turns: list, text: str) -> bool:
     turn = llm.ChatMessage(role="user", content=[text])
     if turns and isinstance(turns[-1], llm.ChatMessage) and turns[-1].role == "user" and _words(turns[-1]) == text:
         turns = turns[:-1]  # it is in the call already
-    return risk([*turns, turn]).says == "person"
+    return risk([*turns, turn]).says in ("person", "maybe")
 
 
 def risk_rule(found: Risk) -> str:
@@ -312,4 +328,4 @@ def risk_rule(found: Risk) -> str:
 
 def not_accepted(found: Risk) -> str | None:
     """After our question, the caller talks about something else."""
-    return _NOT_ACCEPTED if found.says in ("other", "person") and not found.accepted else None
+    return _NOT_ACCEPTED if found.says in ("other", "person", "maybe") and not found.accepted else None

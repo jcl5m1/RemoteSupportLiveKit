@@ -60,6 +60,9 @@ server = agents.AgentServer(
 )
 
 
+NO_WORDS_SECONDS = 2.0
+
+
 class SupportAgent(Agent):
     def __init__(
         self,
@@ -81,6 +84,12 @@ class SupportAgent(Agent):
         self.feedback: FeedbackFlow | None = None  # set when the session exists
         self.join_notice: JoinNotice | None = None
         self.person_request: PersonRequest | None = None
+        # When the caller started to speak: each time since the last turn, and before it.
+        self._starts: list[float] = []
+        self._earlier_starts: list[float] = []
+        self._segment_began: float | None = None
+        self._segment_ended = 0.0
+        self._words_heard = False
         super().__init__(
             instructions=self._with_vision(
                 compose_instructions(state.mode, support_unverified=state.support_unverified)
@@ -149,9 +158,13 @@ class SupportAgent(Agent):
             given = self.join_notice.given if self.join_notice is not None else None
             self._early_refused = not self._may_answer_turn(last) or (
                 last.id not in (self._turn_checked, given)
-                and any(
-                    flow is not None and flow.claims(text)
-                    for flow in (self.feedback, self.join_notice, self.person_request)
+                and (
+                    any(
+                        flow is not None and flow.claims(text)
+                        for flow in (self.feedback, self.join_notice, self.person_request)
+                    )
+                    # An early request does not know yet when the caller started to speak.
+                    or plan.risk(chat_ctx.items).says in ("yes", "repeat", "no")
                 )
             )
             if self._early_refused:
@@ -181,6 +194,14 @@ class SupportAgent(Agent):
         # The transcript gets this turn from ``user_input_transcribed``
         # (_wire_transcript_sources). Do not emit it here too.
 
+        if self._starts:
+            # LiveKit has the start of the last part of the speech. The consent needs the first.
+            began = new_message.metrics.get("started_speaking_at", self._starts[0])
+            new_message.metrics["started_speaking_at"] = min(began, self._starts[0])
+        self._earlier_starts = self._starts[1:] or self._starts
+        self._starts = [] if self._segment_began is None else [self._segment_began]
+        self._words_heard = False
+
         # "End the call" and its confirmation: no reply, and no feedback text.
         if self.join_notice is not None and self.join_notice.claims_turn():
             raise agents.StopResponse()
@@ -190,14 +211,17 @@ class SupportAgent(Agent):
         if self.feedback is not None and self.feedback.on_turn(new_message):
             raise agents.StopResponse()
 
+        risk = plan.Risk()
         if self._may_answer(new_message.text_content or ""):
             before = turn_ctx.items if turn_ctx is not None else []
-            self._record_consent([*(i for i in before if i.id != new_message.id), new_message])
+            risk = plan.risk([*(i for i in before if i.id != new_message.id), new_message])
+            if risk.says in ("yes", "no"):
+                self._record_consent(risk)
 
         # "I want to talk to a person": the answer is fixed text. With more words in the
         # turn, for example an emergency, the LLM answers first.
         if self.person_request is not None and self.person_request.on_turn(
-            new_message.text_content or ""
+            new_message.text_content or "", risk.says, lambda: self._record_consent(risk)
         ):
             raise agents.StopResponse()
 
@@ -227,10 +251,25 @@ class SupportAgent(Agent):
         if self._watch is not None:
             self._watch.expect_answer()
 
-    def _record_consent(self, items: list) -> None:
+    def on_user_state(self, ev) -> None:
+        if ev.new_state != "speaking":
+            if self._segment_began is not None:
+                self._segment_ended, self._segment_began = ev.created_at, None
+            return
+        self._segment_began = ev.created_at
+        # A cough some time ago is not the start of this turn. Words come a moment after the speech.
+        cough = not self._words_heard and ev.created_at - self._segment_ended > NO_WORDS_SECONDS
+        self._starts = [ev.created_at] if cough else [*self._starts, ev.created_at]
+
+    def on_user_words(self, ev) -> None:
+        if ev.transcript.strip():
+            self._words_heard = True
+            if not self._starts:  # "Yes." was a turn when the next words were spoken already
+                self._starts = self._earlier_starts[:1]
+
+    def _record_consent(self, risk: plan.Risk) -> None:
         """Only for a complete turn. An early request can be for half of a sentence."""
-        risk = plan.risk(items)
-        if risk.says in ("yes", "no", "person"):
+        if risk.says:  # a clear wish for a person without our question: no record
             self._sink.record_responsibility(
                 accepted=risk.says == "yes",
                 text_version=plan.RISK_TEXT_VERSION,
@@ -335,6 +374,8 @@ async def _run_session(
     )
     wire_failure_sources(session, ctx.room, state.caller_identity, reporter, watch)
     agent = SupportAgent(state, sink=sink, camera=camera, watch=watch)
+    session.on("user_state_changed", agent.on_user_state)
+    session.on("user_input_transcribed", agent.on_user_words)
     agent.feedback = FeedbackFlow(session=session, state=state, sink=sink, settings=settings)
     agent.feedback.attach()
     ctx.add_shutdown_callback(agent.feedback.aclose)

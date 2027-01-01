@@ -216,7 +216,6 @@ class TranscriptSink:
     async def flush_and_close(self) -> None:
         """Registered via ctx.add_shutdown_callback. Last chance to persist."""
         self._closing.set()
-        records = list(self._records)
         self._closed = True
         if self._flush_task is not None and not self._flush_task.done():
             self._flush_task.cancel()
@@ -224,4 +223,6 @@ class TranscriptSink:
                 await self._flush_task
             except asyncio.CancelledError:
                 pass
-        await asyncio.gather(self.flush(), *records)
+        await self.flush()
+        while self._records:  # also one that another shutdown callback stores now
+            await asyncio.gather(*self._records)

@@ -169,8 +169,9 @@ After `RISK_QUESTION`, fixed rules read the reply. No model decides.
 | The caller says | What happens |
 |---|---|
 | "Yes, I accept sole responsibility for my actions." | Gemma answers the question. Valid for the rest of this call |
-| "Yes", "okay", "a person" | The normal alert to the supporters ([15](15-waiting-callers.md)). The sentence still counts while the caller waits |
-| A part of the sentence | `RISK_REPEAT` one time, then `RISK_NO` |
+| "A person" | The normal alert to the supporters ([15](15-waiting-callers.md)). The sentence still counts while the caller waits |
+| Only "yes" or "okay" | The same alert, after a wait of 2.5 s for more words. "Okay, one moment please." comes after 1 s. When the rest of the sentence comes, there is no alert |
+| A part of the sentence, or a sentence that started before our text ended (it can be our own voice) | `RISK_REPEAT` one time, then `RISK_NO` |
 | "No" | `RISK_NO` |
 | Something else | A new turn |
 
