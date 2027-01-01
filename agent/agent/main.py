@@ -32,7 +32,8 @@ from livekit import agents, api, rtc
 from livekit.agents import Agent, AgentSession, llm, room_io
 from ulid import ULID
 
-from . import gemma, models, plan, voice_tap
+from . import gemma, models, outage, plan, voice_tap
+from .appointment import Appointment
 from .config import get_agent_settings
 from .control import ControlPlane
 from .failures import AnswerWatch, FailureReporter, wire_failure_sources
@@ -84,6 +85,7 @@ class SupportAgent(Agent):
         self.feedback: FeedbackFlow | None = None  # set when the session exists
         self.join_notice: JoinNotice | None = None
         self.person_request: PersonRequest | None = None
+        self.emergency: Callable[[list], Awaitable[bool]] | None = None  # GuardedLLM.is_emergency
         # When the caller started to speak: each time since the last turn, and before it.
         self._starts: list[float] = []
         self._earlier_starts: list[float] = []
@@ -209,6 +211,8 @@ class SupportAgent(Agent):
         # Before the gates below: feedback also works with the AI off and
         # without a wake phrase.
         if self.feedback is not None and self.feedback.on_turn(new_message):
+            if self.person_request is not None and self.person_request.appointment is not None:
+                self.person_request.appointment.close()
             raise agents.StopResponse()
 
         risk = plan.Risk()
@@ -217,6 +221,13 @@ class SupportAgent(Agent):
             risk = plan.risk([*(i for i in before if i.id != new_message.id), new_message])
             if risk.says in ("yes", "no"):
                 self._record_consent(risk)
+
+        # An answer in the dialog of an appointment with other words: first look for an emergency.
+        dialog = self.person_request.appointment if self.person_request is not None else None
+        if dialog is not None and dialog.is_unclear(new_message.text_content or ""):
+            turns = [*(turn_ctx.items if turn_ctx is not None else []), new_message]
+            if self.emergency is not None and await self.emergency(turns):
+                dialog.close()
 
         # "I want to talk to a person": the answer is fixed text. With more words in the
         # turn, for example an emergency, the LLM answers first.
@@ -468,9 +479,22 @@ async def _run_session(
         unanswered=lambda: has_unanswered(agent.chat_ctx),
         earlier=lambda: earlier_alert(agent.chat_ctx),
         offered=lambda text: plan.asks_for_person(agent.chat_ctx.items, text),
+        after_emergency=lambda: outage.after_emergency(agent.chat_ctx.items),
+        risk_open=lambda: plan.question_open(agent.chat_ctx.items),
     )
+    if settings.appointment_offer:
+        agent.person_request.appointment = Appointment(
+            session=session,
+            post=state.request_appointment,
+            tell=agent.person_request.tell,
+            yes=plan.says_yes,
+            topic=lambda: plan.last_question(agent.chat_ctx.items),
+            emergency=outage.is_emergency,
+            other_question=agent.join_notice.question_open,
+        )
     agent.person_request.attach()
     llm_guard.person_request = agent.person_request
+    agent.emergency = llm_guard.is_emergency
     ctx.add_shutdown_callback(agent.person_request.aclose)
     await control.start_heartbeat()
 

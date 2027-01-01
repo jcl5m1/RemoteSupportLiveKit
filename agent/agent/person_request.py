@@ -30,6 +30,8 @@ from datetime import UTC, datetime
 from livekit import rtc
 from livekit.agents import AgentSession, llm
 
+from . import appointment
+from .appointment import Appointment
 from .state import AgentMode, SessionState
 
 logger = logging.getLogger("support-agent.person")
@@ -266,8 +268,8 @@ _OWN = re.compile(
 
 
 def is_own_text(text: str) -> bool:
-    """A fixed text of this file. It is not something that the LLM said."""
-    return _OWN.fullmatch(text.strip()) is not None
+    """A fixed text of this file or of appointment.py. It is not something that the LLM said."""
+    return _OWN.fullmatch(text.strip()) is not None or appointment.is_own_text(text.strip())
 
 
 class Alert(enum.IntEnum):
@@ -287,7 +289,7 @@ def earlier_alert(chat_ctx: llm.ChatContext) -> Earlier:
     for item in reversed(chat_ctx.items):
         if isinstance(item, llm.ChatMessage) and item.role == "assistant":
             text = (item.text_content or "").strip()
-            if is_own_text(text) and text not in _NO_ALERT_TEXTS:
+            if text == appointment.OFFER or (_OWN.fullmatch(text) and text not in _NO_ALERT_TEXTS):
                 return Earlier.LAST if last else Earlier.ALERT
             last = last and HOW_TO_ASK.search(text) is not None
     return Earlier.NO
@@ -344,6 +346,8 @@ class PersonRequest:
         unanswered: Callable[[], bool] = lambda: False,
         earlier: Callable[[], Earlier] = lambda: Earlier.NO,
         offered: Callable[[str], tuple[bool, bool]] = lambda _: (False, False),
+        after_emergency: Callable[[], bool] = lambda: False,
+        risk_open: Callable[[], bool] = lambda: False,
     ) -> None:
         self._state = state
         self._session = session
@@ -356,6 +360,9 @@ class PersonRequest:
         self._earlier = earlier
         # Is this a yes to the person of plan.RISK_QUESTION, and are there more words? (#2906)
         self._offered = offered
+        self.appointment: Appointment | None = None  # main.py sets it when the setting is on
+        self._after_emergency = after_emergency
+        self._risk_open = risk_open
         self._asking: asyncio.Task | None = None
         self._more = False  # the alert waits: the caller can say more than "yes"
         self._record: Callable[[], None] | None = None  # the wish, not stored yet
@@ -399,6 +406,8 @@ class PersonRequest:
         call, the caller speaks with that person. Without a side effect."""
         if self._state.mode is AgentMode.ASSISTED:
             return False
+        if self.appointment is not None and self.appointment.takes(text):
+            return True
         wish, more = self._wish(text)
         return wish is not None and not more and not self._unanswered()
 
@@ -424,6 +433,8 @@ class PersonRequest:
         the answer to a risky question (plan.Risk). ``record`` stores a wish for a person."""
         if self._state.mode is AgentMode.ASSISTED:
             return False
+        if self.appointment is not None and self.appointment.on_turn(text):
+            return True
         if self._more and says in ("yes", "no", "repeat"):  # "Yes." "I accept sole ..."
             self._more, self._record = False, None
             for task in (self._asking, self._speech):
@@ -444,9 +455,9 @@ class PersonRequest:
             elif says != "maybe":
                 self._more = False  # a clear wish: do not wait
         elif wish is Wish.ASK:
-            self._tell(QUESTION, after_answer=llm_first)
+            self.tell(QUESTION, after_answer=llm_first)
         elif confirming and not more:
-            self._tell(NO_ALERT)
+            self.tell(NO_ALERT)
         return not more
 
     def _store_wish(self) -> None:
@@ -456,11 +467,14 @@ class PersonRequest:
 
     async def aclose(self) -> None:
         self._store_wish()  # the call ended during the wait
+        last = self.appointment.aclose() if self.appointment is not None else None
         self._room.off("room_metadata_changed", self._on_metadata)
         self._room.off("participant_connected", self._on_connect)
         self._session.off("conversation_item_added", self._on_item)
         for task in list(self._tasks):
             task.cancel()
+        if last is not None:
+            await last
 
     def _on_item(self, ev) -> None:
         if getattr(ev.item, "role", None) == "assistant":
@@ -469,6 +483,8 @@ class PersonRequest:
     def _on_connect(self, p: rtc.RemoteParticipant) -> None:
         """A supporter is here: the wait is over, and the notice comes first."""
         if p.identity.startswith("support-"):
+            if self.appointment is not None:
+                self.appointment.close()
             for task in (self._timer, self._speech):
                 if task is not None:
                     task.cancel()
@@ -511,7 +527,7 @@ class PersonRequest:
                 until = now + MORE_AFTER_SPEECH_SECONDS
             elif not told and now - start >= ONE_MOMENT_SECONDS:
                 told = True
-                self._tell(ONE_MOMENT)
+                self.tell(ONE_MOMENT)
             await asyncio.sleep(0.05)
         self._more = False
 
@@ -529,12 +545,11 @@ class PersonRequest:
         except Exception:
             # The server can have sent it, also if its answer got lost.
             self.alert = max(self.alert, Alert.UNKNOWN)
-            self._tell(UNKNOWN, after=before if after_answer else None)
+            self.tell(UNKNOWN, after=before if after_answer else None)
             raise
 
-    # Two places know that no person comes. The next work item (an appointment by email, after
-    # #2906) starts there: ``_result`` with "nobody_on_duty" or "not_reached" (nobody is
-    # available), and ``_no_answer`` (nobody joined in time).
+    # Two places know that no person comes, and offer an appointment (#2909): ``_result`` with
+    # "nobody_on_duty" or "not_reached", and ``_no_answer`` (nobody joined in time).
     def _result(self, result: dict, *, gate: bool = False, after: int | None = None) -> None:
         text = answer(result["state"], result["people"])
         if result["state"] in ("alerted", "waiting"):
@@ -545,29 +560,41 @@ class PersonRequest:
             self._stop_timer()
         if result["state"] == "alerted" and not self._supporter_here():
             self._start_timer(result["answer_seconds"])
-        self._tell(text, gate=gate, after=after)
+        if self.appointment is not None:
+            if result["state"] not in ("nobody_on_duty", "not_reached"):
+                self.appointment.close()  # a new alert, for example by the button
+            elif self.appointment.busy:
+                return
+            else:
+                self.tell(appointment.OFFER, gate=gate, after=after, no_offer=text)
+                return
+        self.tell(text, gate=gate, after=after)
 
-    def _tell(
+    def tell(
         self,
         text: str,
         *,
         gate: bool = False,
         after_answer: bool = False,
         after: int | None = None,
+        no_offer: str = "",
     ) -> None:
         """Say ``text`` in place of an older text of this class.
 
         ``gate``: wait until nobody speaks. ``after``: wait also for the answer of the
-        LLM, which is a text of the agent after this count.
+        LLM, which is a text of the agent after this count. ``no_offer``: the text in place
+        of the offer of an appointment when the caller told about an emergency.
         """
         if after_answer:
             after = self._answers
         if self._speech is not None:
             self._speech.cancel()
-        self._result_waits = text not in _NO_ALERT_TEXTS
-        self._speech = self._spawn(self._speak(text, gate or after is not None, after))
+        self._result_waits = text == appointment.OFFER or not (
+            text in _NO_ALERT_TEXTS or appointment.is_own_text(text)
+        )
+        self._speech = self._spawn(self._speak(text, gate or after is not None, after, no_offer))
 
-    async def _speak(self, text: str, gate: bool, after: int | None) -> None:
+    async def _speak(self, text: str, gate: bool, after: int | None, no_offer: str) -> None:
         if gate and not await self._quiet(after):
             logger.info("a text about the support request was left out")
             return
@@ -577,6 +604,17 @@ class PersonRequest:
             return  # the "yes" to that question must not be for this one, or the reverse
         if text == QUESTION:
             self._confirm_until = time.monotonic() + CONFIRM_SECONDS
+        # The LLM answered other words. After an emergency or a new question of ours, the dialog
+        # does not go on.
+        again = after is not None and appointment.is_own_text(text) and text != appointment.OFFER
+        if again and (self._after_emergency() or self._risk_open()):
+            if self.appointment is not None:
+                self.appointment.close()
+            return
+        if no_offer and (self._after_emergency() or self._end_question_open() or self.appointment is None):
+            text = no_offer
+        elif no_offer:
+            self.appointment.open()
         # Before the speech. The SDK stores an interrupted text after the words that
         # interrupted it: the LLM would think that it answered them already.
         await self._remember(text)
@@ -616,4 +654,7 @@ class PersonRequest:
             task is not None and not task.done() for task in (self._asking, self._speech)
         ):
             await asyncio.sleep(WAIT_SECONDS)
-        self._tell(NO_ANSWER, gate=True)
+        if self.appointment is None:
+            self.tell(NO_ANSWER, gate=True)
+        elif not self.appointment.busy:
+            self.tell(appointment.OFFER, gate=True, no_offer=NO_ANSWER)

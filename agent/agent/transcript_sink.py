@@ -23,6 +23,7 @@ logger = logging.getLogger("support-agent.sink")
 
 BATCH_SIZE = 20
 BATCH_INTERVAL_SECONDS = 2.0
+MAX_BATCH = 200  # the backend refuses more in one request
 # Wait this long for the session start, the zero point of all times. Then send
 # with an estimate: a late transcript is worse than a time that is seconds off.
 START_WAIT_SECONDS = 10.0
@@ -177,7 +178,7 @@ class TranscriptSink:
                 self._schedule_timer_flush()
                 return
             self._set_times()
-            batch = self._buffer[:]
+            batch = self._buffer[:MAX_BATCH]
 
         for attempt in range(MAX_RETRIES):
             try:
@@ -205,6 +206,9 @@ class TranscriptSink:
                 self._buffer = [
                     u for u in self._buffer if u["client_utterance_id"] not in posted_ids
                 ]
+            if len(batch) == MAX_BATCH:  # after a long outage of the backend
+                await self.flush()
+                return
             # Items emitted during the POST found a flush task still running,
             # so emit scheduled no timer for them. Schedule one now, or they
             # wait until shutdown.

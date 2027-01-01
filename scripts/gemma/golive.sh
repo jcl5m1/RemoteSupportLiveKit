@@ -154,7 +154,7 @@ async def main():
             text += (chunk.delta and chunk.delta.content) or ""
     await guard.aclose()
     print(f"agent container, {time.perf_counter() - start:.1f} s: {text}")
-    assert not down and "not touch" in text.lower(), "no good answer"
+    assert not down and "this can be risky" in text.lower(), "no good answer"
 
 
 asyncio.run(main())

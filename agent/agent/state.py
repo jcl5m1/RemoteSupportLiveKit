@@ -206,6 +206,15 @@ class SessionState:
         r.raise_for_status()
         return r.json()
 
+    async def request_appointment(self, body: dict) -> None:
+        """POST /v1/sessions/{id}/appointment: a person at another time (#2909)."""
+        if self._http is None:
+            raise RuntimeError("no backend connection")
+        r = await self._http.post(
+            f"/v1/sessions/{self.session_id}/appointment", json=body, timeout=5.0
+        )
+        r.raise_for_status()
+
     async def report_mode(self) -> None:
         """POST /v1/sessions/{id}/agent/mode."""
         if self._http is None:

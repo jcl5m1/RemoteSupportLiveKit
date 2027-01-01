@@ -274,6 +274,27 @@ of the Python standard library).
 | `MAIL_FROM` | The sender, an address of a domain that the relay permits |
 | `SUPPORT_MAILBOX` | The mailbox of the support team |
 
+The spoken part is `agent/agent/appointment.py`, with fixed texts and no LLM. It is off until
+`APPOINTMENT_OFFER=true` is in `agent.env` (then start the agent container again). Switch it
+on only after a test email arrived: the steps are in the [runbook](runbooks/appointments.md).
+
+| Step | The agent says | The caller |
+|---|---|---|
+| Nobody on duty, not reached, or nobody joined in time | "No support person is available right now. We can schedule one for a time that you prefer. Do you want that?" | "No": the call goes on |
+| Time | "What day and time do you prefer?" One more question for a missing day or time | The words are kept. No date is calculated |
+| Contact | "What phone number or email address can we use to reach you?" Then it reads the contact back | Two corrections at most. After it, the contact gets "(not confirmed by the caller)" |
+| Question | "What do you need help with?" Only if the caller did not ask anything before | |
+| Result | `SENT` only after the backend stored the request, else `FAILED` | |
+
+"Never mind" or a supporter who joins stops the dialog. After another question, Gemma answers,
+and then the open question comes again, two times at most. Then the agent says that it sent no
+request. Before an answer with other words in it is taken, the plan of [14](14-gemma.md) looks
+for an emergency. An emergency stops the dialog, and no offer comes after it. A new day or
+clock time is added to the old one until the request is sent. After that, Gemma gets the rule that it cannot
+change the request. After 12 s of silence, a question comes one more time. If the caller
+leaves, or says nothing, after the contact was read back, the request still goes out with
+"(not confirmed by the caller)". The contact is in the transcript, but in no log line.
+
 The link in the email uses `APP_LINK_HOST` and `PUBLIC_BASE_PATH`.
 
 Without `SMTP_HOST`, `MAIL_FROM` or `SUPPORT_MAILBOX`, the requests stay pending. They go
