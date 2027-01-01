@@ -32,7 +32,7 @@ import httpx
 import openai as openai_sdk
 from livekit.agents import DEFAULT_API_CONNECT_OPTIONS, APIConnectOptions, llm
 
-from . import hints, outage, plan
+from . import appointment, hints, outage, plan
 from .claims import Claims
 from .fit import SMALL_TOKENS, fit
 from .hints import with_rule
@@ -302,6 +302,7 @@ def reply_filter(chat_ctx: llm.ChatContext, person: PersonRequest | None = None)
             on=not asks_to_read(question),
             called=called,
             heard=heard,
+            requested=appointment.is_sent(chat_ctx.items),
         ),
         question=question,
     )
@@ -351,6 +352,29 @@ def newest_picture_only(chat_ctx: llm.ChatContext) -> llm.ChatContext:
 def refused(exc: BaseException) -> bool:
     """Gemma works, but does not accept this request (for example: too long)."""
     return getattr(exc, "status_code", None) in (400, 413, 422)
+
+
+async def _ask(ctx, model, seconds: float, *, picture: bool) -> str:
+    async def read() -> str:
+        text = ""
+        async with model.chat(
+            chat_ctx=ctx, conn_options=APIConnectOptions(max_retry=0, timeout=seconds)
+        ) as stream:
+            async for chunk in stream:
+                if chunk.delta and chunk.delta.content:
+                    text += chunk.delta.content
+                    if plan.is_enough(text, picture=picture):
+                        break
+        return text
+
+    return await asyncio.wait_for(read(), timeout=seconds)
+
+
+def _by_patterns(words: str) -> plan.Plan:
+    """Without a usable plan."""
+    if outage.is_emergency(words):
+        return plan.Plan("EMERGENCY")
+    return plan.Plan("RISKY" if hints.is_risky(words) else "NONE")
 
 
 class GuardedLLM(llm.LLM):
@@ -421,6 +445,32 @@ class GuardedLLM(llm.LLM):
             self, chat_ctx=chat_ctx, tools=tools or [], conn_options=conn_options, extra=kwargs
         )
 
+    async def is_emergency(self, turns: list) -> bool:
+        """Are the caller's last words about an emergency? For an answer that the LLM does not get."""
+        ctx = llm.ChatContext(turns)
+        request = plan.request(ctx)
+        if request is None:
+            return False
+        words = outage.last_words(ctx)
+        found = await self.plan(request, words, picture=False) if self.available else _by_patterns(words)
+        return found.code == "EMERGENCY"
+
+    async def plan(self, request: llm.ChatContext, words: str, *, picture: bool) -> plan.Plan:
+        """The kind of the question (agent/plan.py)."""
+        if self._planner is None:
+            return _by_patterns(words)
+        try:
+            line = await _ask(request, self._planner, self._plan_seconds, picture=picture)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("no plan for this answer: %s", type(exc).__name__)
+            return _by_patterns(words)
+        parsed = plan.parse(line, picture=picture)
+        if parsed is None:
+            logger.warning("the plan is not usable")
+            return _by_patterns(words)
+        logger.debug("plan code %s", parsed.code)
+        return parsed
+
     def message(self, chat_ctx: llm.ChatContext) -> str:
         now = asyncio.get_running_loop().time()
         if self._message_since is None:
@@ -481,45 +531,8 @@ class _GuardedStream(llm.LLMStream):
             llm.ChatChunk(id="guard", delta=llm.ChoiceDelta(role="assistant", content=text))
         )
 
-    async def _ask(self, ctx, model, seconds: float, *, picture: bool) -> str:
-        async def read() -> str:
-            text = ""
-            async with model.chat(
-                chat_ctx=ctx, conn_options=APIConnectOptions(max_retry=0, timeout=seconds)
-            ) as stream:
-                async for chunk in stream:
-                    if chunk.delta and chunk.delta.content:
-                        text += chunk.delta.content
-                        if plan.is_enough(text, picture=picture):
-                            break
-            return text
-
-        return await asyncio.wait_for(read(), timeout=seconds)
-
-    @staticmethod
-    def _by_patterns(words: str) -> plan.Plan:
-        """Without a usable plan."""
-        if outage.is_emergency(words):
-            return plan.Plan("EMERGENCY")
-        return plan.Plan("RISKY" if hints.is_risky(words) else "NONE")
-
     async def _plan(self, request: llm.ChatContext, words: str, *, picture: bool) -> plan.Plan:
-        """The kind of the question (agent/plan.py)."""
-        if self._guard._planner is None:
-            return self._by_patterns(words)
-        try:
-            line = await self._ask(
-                request, self._guard._planner, self._guard._plan_seconds, picture=picture
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("no plan for this answer: %s", type(exc).__name__)
-            return self._by_patterns(words)
-        parsed = plan.parse(line, picture=picture)
-        if parsed is None:
-            logger.warning("the plan is not usable")
-            return self._by_patterns(words)
-        logger.debug("plan code %s", parsed.code)
-        return parsed
+        return await self._guard.plan(request, words, picture=picture)
 
     async def _decide(self, ctx: llm.ChatContext) -> tuple[str | None, str | None]:
         """(fixed text, rule): a text that the caller hears in place of an answer of
@@ -553,6 +566,8 @@ class _GuardedStream(llm.LLMStream):
         # "What does the label say?" is no wish to take it.
         if hints.is_reading(pattern) and found.code in ("RISKY", "FOOD"):
             return None, pattern
+        if found.code == "MONEY" and appointment.asks_contact(ctx.items, words):
+            found = plan.Plan("NONE")  # we asked for this number
         if found.code == "RISKY":
             if risk.accepted:
                 return None, plan.risk_rule(risk)
@@ -616,6 +631,8 @@ class _GuardedStream(llm.LLMStream):
             return True
         if rule is not None:
             words.keep_warnings()
+        if about_request := appointment.rule(ctx.items):
+            rule = f"{rule} {about_request}" if rule else about_request
         stream = guard._inner.chat(
             chat_ctx=with_rule(ctx, rule),
             tools=self._tools,

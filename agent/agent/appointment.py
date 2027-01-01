@@ -7,9 +7,10 @@
     agent:  "I have this phone number: 4 1 5, 5 5 5, 2 6 7 1. Is that correct?"
     agent:  SENT
 
-Fixed texts and rules, no LLM. The time stays in the caller's own words. Words that are no
-answer to the question close the dialog, and the turn takes its normal way. The contact is
-never in a log line.
+Fixed texts and rules, no LLM. The time stays in the caller's own words. After words that are
+no answer, Gemma answers, and then the open question comes again, two times at most. An answer
+with other words in it goes through the plan first (main.py): an emergency closes the dialog.
+The contact is never in a log line.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from functools import partial
 from typing import Any, NamedTuple
 
 import httpx
+from livekit.agents import llm
 from ulid import ULID
 
 logger = logging.getLogger("support-agent.appointment")
@@ -41,6 +43,7 @@ DAY = "On which day?"
 CONTACT = "What phone number or email address can we use to reach you?"
 CONTACT_AGAIN = "Please say the whole phone number or email address again."
 NO_NUMBER_HERE = "I cannot see your phone number in this call. Please say it, or say an email address."
+ANY_TIME = "Is any time okay for you?"
 HELP = "What do you need help with?"
 TAKE_TIME = "Okay, take your time."
 WAIT = "One moment, I send your request."
@@ -52,18 +55,64 @@ NO_CONTACT = (
     "Without a phone number or an email address, our team cannot reach you. So I did not send a "
     "request. What else can I help you with?"
 )
+NOT_SENT = "I did not send a request to our support team. To schedule a person, ask for a person again."
+# Before the open question.
+WHY = "Our support team needs it to contact you."
+HOW_LONG = "Our support team will contact you to confirm the time. I do not know how long it takes."
+NEW_TIME = "Okay, I wrote down the time."
 NOT_CONFIRMED = " (not confirmed by the caller)"
 _TEXTS = frozenset({
-    OFFER, OFFER_AGAIN, TIME, TIME_OF_DAY, DAY, CONTACT, CONTACT_AGAIN, NO_NUMBER_HERE, HELP, TAKE_TIME,
-    WAIT, SENT, FAILED, TOO_MANY, CANCELLED, NO_CONTACT,
+    OFFER, OFFER_AGAIN, TIME, TIME_OF_DAY, DAY, ANY_TIME, CONTACT, CONTACT_AGAIN, NO_NUMBER_HERE, HELP, TAKE_TIME,
+    WAIT, SENT, FAILED, TOO_MANY, CANCELLED, NO_CONTACT, NOT_SENT,
 })  # fmt: skip
+_ENDS = (FAILED, TOO_MANY, CANCELLED, NO_CONTACT, NOT_SENT)
 _READ_BACK = re.compile(
     r"I have this (?:phone number|email address): .+\. Is that correct\?|I have .+ so far\. Please say the rest\."
 )
 
 
 def is_own_text(text: str) -> bool:
+    for before in (WHY, HOW_LONG, NEW_TIME):
+        text = text.removeprefix(f"{before} ")
     return text in _TEXTS or _READ_BACK.fullmatch(text) is not None
+
+
+_TEAM_DOES = (
+    "You cannot change, cancel, confirm or add a note to the request, and you do not know when they call. "
+    "The support team will contact the caller, and the caller can tell them"
+)
+_OPEN_RULE = (
+    "The caller is making a request for an appointment with the support team. Answer only their last words, "
+    "in one or two short sentences. The system makes the request and asks for the time and the contact "
+    "after you: do not ask for them, do not say that you noted, scheduled or sent something, and do not say "
+    "how to get a person. You cannot write anything down or pass it on to the team. Their phone number or email address is for this request, so do not warn about it."
+)
+_SENT_RULE = (
+    "A request for an appointment went to the support team. If the caller's last words ask about that "
+    f"request, want to change it, or want to tell the team something: {_TEAM_DOES}. Say that. If the number or address was wrong, they must "
+    "ask for a person again, to make a new request. For all other words, also a thank you, answer as always "
+    "and do not talk about the request."
+)
+
+
+def is_sent(turns: list) -> bool:
+    """Then "The support team will contact you" is true."""
+    return rule(turns) == _SENT_RULE
+
+
+def rule(turns: list) -> str | None:
+    """The rule for an answer of Gemma while a request is open, or after it was sent."""
+    newest = True
+    for turn in reversed(turns):
+        if not isinstance(turn, llm.ChatMessage) or turn.role != "assistant":
+            continue
+        text = (turn.text_content or "").strip()
+        if text == SENT:
+            return _SENT_RULE
+        if is_own_text(text):
+            return _OPEN_RULE if newest and text not in _ENDS else None
+        newest = False
+    return None
 
 
 # --- the caller's words ------------------------------------------------------
@@ -77,12 +126,6 @@ def _bag(words: str) -> frozenset[str]:
     return frozenset(words.split())
 
 
-# In doubt the dialog stops, and the AI decides if it is an emergency.
-_DANGER = re.compile(
-    r"\b(?:breath\w*|bleed\w*|blood|unconscious|faint\w*|chok\w*|fire|smoke|burn\w*|gas|chest|stroke|overdose"
-    r"|poison\w*|suicide|kill\w*|die|dying|dead|emergency|ambulance|police|hurts?|injur\w*|fell|collapsed"
-    r"|drown\w*|attack\w*|trapped|heart|wake (?:up|him|her|them)|911|112|999)\b"
-)
 _PROBLEM = re.compile(r"\b(?:does not|doesn't|is not|isn't|not working|stopped|broke|broken|error)\b")
 _QUESTION = re.compile(r"(?:(?:and|so|but|okay|ok|wait|um|uh|well) )*(?:how(?! about)|what(?! about)|why|where|who|which|whose)\b")
 _ASKS = re.compile(
@@ -91,7 +134,7 @@ _ASKS = re.compile(
 _STOP = re.compile(
     r"(?:(?:no|oh|okay|ok|actually|please|sorry|wait|um|uh|just|well|then) )*"
     r"(?:never ?mind|cancel|stop|forget|leave it|skip it|not (?:now|interested)|no(?:pe)?|nah"
-    r"|i (?:do not|don't) (?:want|need)|i changed my mind)"
+    r"|i (?:do not|don't) (?:want|need)|i changed my mind|no(?: thanks| thank you)? (?:i'll|i will|i can) (?:try|call|ask|wait|come|manage|do)\b.*)"
     r"(?: (?:it|that|this|to|an?|the|any|appointment|request|anymore|any more|more|please|thanks|thank you|now|no|okay|ok"
     r"|it's|fine|i'm|good|i|don't|do not|want|need))*"
 )
@@ -106,17 +149,21 @@ _HOLD = re.compile(
     r"|i'm (?:looking|checking|thinking))\b(?: (?:a|one|second|sec|moment|minute|please|it|that|up|for|my|the|about|number|phone|email"
     r"|address|calendar|on|just|let|me|check|look|see|i|have|to|need))*"
 )
-_YES = _bag("yes yeah yep yup sure ok okay please correct right exactly absolutely definitely perfect course do good great")
-_YES_MORE = _YES | _bag(
-    "i i'd would like want to that that's it it's is works sounds very much thanks thank you of let's let us schedule make an a "
-    "think the appointment one for me time another um uh oh well so and number email address all be nice fine"
+_NO = re.compile(r"\b(?:no|nope|nah|not|wrong|incorrect|isn't|ain't)\b")
+# More words of a yes: to the offer, and to "Is that correct?".
+_OFFER_WORDS = _bag("schedule make book set up appointment time another one later day")
+_CHECK_WORDS = _bag("my number phone email address mail got right correct exactly all so works")
+_RIGHT = _bag("right correct exactly")
+# Questions about the request.
+_ABOUT_REQUEST = _bag(
+    "and so but okay ok um uh well why what for when how long soon fast quickly does do will would can should is it that this "
+    "they you your i me my we the a to need want ask asking take takes be until before get gets give tell say have must call "
+    "calls contact contacts answer come someone somebody person people team support number phone email address mail time day "
+    "please then back usually really know use wait"
 )
-_NO = re.compile(r"\b(?:no|nope|nah|not|wrong|incorrect|isn't)\b")
-
-
-def _says_yes(said: str) -> bool:
-    words = set(said.split())
-    return bool(words & _YES) and words <= _YES_MORE
+_HOW_LONG = re.compile(r"\bhow (?:long|soon|fast|quickly)\b|\bwhen (?:will|do|does|can|would)\b")
+_WHY = re.compile(r"\bwhy\b|\bwhat (?:for|do you (?:need|want|use)\b.*\bfor)\b")
+_UNSURE = re.compile(r"\b(?:don't|do not) know\b|\bnot sure\b|\bno idea\b")
 
 
 _UNIT = "one two three four five six seven eight nine ten eleven twelve"
@@ -127,7 +174,7 @@ _MONTH = (
 )
 _BOTH = r"now|soon|asap|as possible|any ?time|whenever|any day|always|don't care|do not care|you choose|up to you"
 _DAY = re.compile(
-    rf"\b(?:today|tonight|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|weekend|weekdays?|weeks?|months?|{_MONTH}"
+    rf"\b(?:today|tonight|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|weekends?|weekdays?|christmas|easter|thanksgiving|new year'?s?|weeks?|months?|{_MONTH}"
     r"|days?|every day|\d{1,2}(?:st|nd|rd|th)|(?:the|on) (?:first|second|third|\w+(?:th|first|second|third))\b"
     rf"|\d{{1,2}}/\d{{1,2}}|in {_HOUR} (?:hours?|minutes)|an hour|this (?:morning|afternoon|evening)|{_BOTH})\b"
 )
@@ -156,13 +203,18 @@ def read_time(text: str) -> Time | None:
     found = Time(_DAY.search(said) is not None, _TIME.search(said) is not None)
     if _QUESTION.match(said) or _PROBLEM.search(said) or (_ASKS.match(said) and not any(found)):
         return None
-    left = [w for w in _TIME.sub(" ", _DAY.sub(" ", said)).split() if w not in _TIME_FILLER]
-    if len(left) >= (4 if any(found) or _TIME_WORD.search(said) else 3) and not all(found):
+    if len(_no_time(said)) >= 3 and not any(found) and not _TIME_WORD.search(said):
         return None
     return found
 
 
+def _no_time(said: str) -> list[str]:
+    """The words that are not about a time."""
+    return [w for w in _TIME.sub(" ", _DAY.sub(" ", said)).split() if w not in _TIME_FILLER]
+
+
 _DIGIT = {w: str(i) for i, w in enumerate(["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"])}
+_DIGIT |= {"nought": "0", "naught": "0"}
 _ZERO = ("oh", "o")
 _TEEN = {w: str(i) for i, w in enumerate(
     ["ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"], 10)}
@@ -183,11 +235,13 @@ def _with_digits(words: list[str]) -> list[str]:
             continue
         if word in _TENS:
             number = str(_TENS[word]) + ("" if after in _DIGIT and after != "zero" else "0")
-        elif word in _ZERO and out and (times > 1 or out[-1].isdigit() or after in _DIGIT):  # not "Oh, 415 ..."
+        elif word in _ZERO and (times > 1 or after in _DIGIT or (out and out[-1].isdigit())):  # not "Oh 415 ..."
             number = "0"
         elif word in ("hundred", "thousand") and out and out[-1].isdigit():
             number = "00" if word == "hundred" else "000"
-        elif word in _SOUNDS and out and out[-1].isdigit() and (after in _DIGIT or after.isdigit()):
+        elif word in _SOUNDS and out and (after in _DIGIT or after.isdigit()) and (
+            out[-1].isdigit() or (out[-1] in ("is", "it's") and after in _DIGIT)
+        ):
             number = _SOUNDS[word]
         out.append(number * times if number else word)
         times = 1
@@ -195,7 +249,7 @@ def _with_digits(words: list[str]) -> list[str]:
 
 
 class Contact(NamedTuple):
-    kind: str  # "phone number" or "email address"
+    kind: str  # "phone number", "email address", or "" for both
     value: str
     spoken: str
 
@@ -217,6 +271,8 @@ def _spell(text: str) -> str:
 
 
 def _email(text: str) -> Contact | None:
+    text = re.sub(rf"\b({'|'.join(_KNOWN)}) ({'|'.join(_ENDINGS)})\b", r"\1 dot \2", text)
+    text = re.sub(r"[.,](?=\s)", " ", text)  # "It's john smith. At gmail dot com."
     text = re.sub(r"\b(?:capital|upper ?case|lower ?case|all one word|all lower ?case)\b|\bas in \w+", " ", text)
     found = _EMAIL.search(text)
     before = re.findall(r"[a-z0-9]+", text[: found.start()])[-1:] if found else []
@@ -243,9 +299,10 @@ def _email(text: str) -> Contact | None:
 _IN_NUMBER = _bag("um uh then and dash hyphen space area code is the number")
 
 
-def _digits(text: str) -> tuple[str, str]:
-    """The digits in the words, and the plus before them."""
-    words = _with_digits(re.findall(r"\d+|[a-z']+|\+", text.lower()))
+def _runs(text: str) -> list[tuple[str, str]]:
+    """The digits in the words, in parts, each with the plus before it."""
+    text = re.sub(r"^\W*(?:(?:yes|no|okay|ok)\W+)?(?:oh|o),", " ", text.lower())  # "Oh, four one five"
+    words = _with_digits(re.findall(r"\d+|[a-z']+|\+", text))
     runs = [("", "")]
     for word in words:
         digits, plus = runs[-1]
@@ -255,6 +312,11 @@ def _digits(text: str) -> tuple[str, str]:
             runs[-1] = ("", "+")
         elif word not in _IN_NUMBER:
             runs.append(("", ""))
+    return runs
+
+
+def _digits(text: str) -> tuple[str, str]:
+    runs = _runs(text)
     best = max(runs, key=lambda run: len(run[0]))  # "I have one. It is 415 ..."
     return best if len(best[0]) >= 7 else ("".join(digits for digits, _ in runs), best[1])
 
@@ -281,29 +343,82 @@ def _phone(text: str) -> Contact | None:
     return Contact("phone number", value, spoken)
 
 
+def _read(text: str) -> Contact | None:
+    """One contact, or two different ones: "mary at gmail dot com, and my phone is 415 ..."."""
+    whole = _email(text) or _phone(text)
+    found = [c for piece in re.split(r"\b(?:or|and)\b", text) if (c := _email(piece) or _phone(piece))]
+    if len(found) > 1 and found[0].value != found[1].value:
+        both = found[:2]
+        spoken = f"this {both[1].kind}: {both[1].spoken}"
+        return Contact(both[0].kind, " / ".join(c.value for c in both), f"{both[0].spoken}, and {spoken}")
+    if found and found[0].kind == "phone number" and (whole is None or whole.kind != found[0].kind):
+        return found[0]  # "mary or 415 555 2671"
+    return whole or (found[0] if found else None)
+
+
 def read_contact(text: str) -> Contact | None:
     """A complete phone number or email address in the words."""
     text = text.lower().replace("’", "'").strip().rstrip(".!? ")
-    # "415 no sorry 416 555 2671", "my number is ... or my email is ..."
-    for part in (*reversed(re.split(r"\b(?:no|sorry|i mean|actually|correction)\b", text)[1:]), text):
-        pieces = re.split(r"\b(?:or|and)\b", part)
-        for piece in (part, *pieces) if len(pieces) > 1 and _email(part) is None else (part,):
-            if found := _email(piece) or _phone(piece):
-                return found
-    return None
+    # "415 no sorry 416 555 2671", "415 555 2671, sorry, the last digit is 2"
+    first, *later = re.split(r"\b(?:no|sorry|i mean|actually|correction)\b", text)
+    for part in reversed(later):
+        if found := _read(part):
+            return found
+    found = _read(first)
+    for part in later if found else ():
+        found = amend(found, f"no {part}") or found
+    return found or _read(text)
 
 
 _THIS_PHONE = re.compile(
-    r"\b(?:this (?:number|phone|one)|same (?:number|phone)|(?:number|phone) (?:i'm|i am) (?:calling|using)|calling (?:you )?from)\b"
+    r"\b(?:this (?:number|phone|one)|same (?:number|phone)|(?:number|phone) (?:i'm|i am) (?:calling|using)|calling (?:you )?from"
+    r"|(?:you|already) have (?:it|my (?:phone )?number|my email))\b"
 )
 _NONE = re.compile(r"\b(?:don't|do not|haven't) (?:have|got|know)\b|\bno (?:phone|number|email)\b|\bwithout (?:a )?(?:phone|email)\b")
 _CONTACT_WORDS = _bag("at dot email mail gmail yahoo outlook hotmail com phone number address area code plus underscore dash")
 
 
-def _part_of_contact(text: str) -> bool:
+def part_of_contact(text: str) -> bool:
     words = _plain(text).split()
     single = sum(len(w) == 1 for w in words) >= 2  # spelled letters
     return bool(_digits(text)[0]) or single or (len(words) <= 8 and bool(_CONTACT_WORDS & set(words)))
+
+
+_CLEAR = (
+    _TIME_FILLER | _OFFER_WORDS | _CHECK_WORDS | _ABOUT_REQUEST | _CONTACT_WORDS | _IN_NUMBER | _NO_NAME
+    | _DIGIT.keys() | _TEEN.keys() | _TENS.keys() | _SIGNS.keys() | _KNOWN | _ENDINGS
+    | _bag("yep yeah sure fine great perfect thanks thank double triple oh go ahead nope never mind")
+)  # fmt: skip
+
+
+# The caller names another place in the number: we do not guess.
+_ELSEWHERE = re.compile(r"\b(?:first|start|begin\w*|front|middle|second|third|fourth|fifth|area code|missing|forgot)\b")
+# In place of the last digits. Without these words, more digits are the rest of a short number.
+_INSTEAD = re.compile(rf"{_NO.pattern}|\b(?:last|ends?|sorry|wait|actually|mean|instead|correction|it's|it is)\b")
+
+
+def _is_short(number: str) -> bool:
+    """Possibly the caller says more digits after a pause."""
+    return len(number) < (12 if number.startswith("+") else 10)
+
+
+def amend(old: Contact, text: str) -> Contact | None:
+    """ "No, 555 2672." after "415 555 2671": the new digits replace the last ones."""
+    new = next((digits for digits, _ in reversed(_runs(text)) if digits), "")
+    number = old.value.partition(" ext")[0]
+    if old.kind != "phone number" or not new or _ELSEWHERE.search(text.lower()) or len(new) >= len(number):
+        return None
+    if _is_short(number) and not _INSTEAD.search(text.lower()):
+        return _phone(number + new)
+    return _phone(number[: -len(new)] + new)
+
+
+_MONEY = re.compile(r"\b(?:card|password|pin|money|dollars?|bank|pay|gift|code)\b")
+
+
+def asks_contact(turns: list, words: str) -> bool:
+    """Is this the number or address for the request, also a later correction? It is no fraud."""
+    return rule(turns) is not None and part_of_contact(words) and not _MONEY.search(words.lower())
 
 
 # --- the dialog --------------------------------------------------------------
@@ -313,6 +428,7 @@ HOLD_SECONDS = 40.0  # after "wait a moment"
 REST_SECONDS = 3.0  # after the first part of a number
 SHORT_SECONDS = 1.5  # after a number that can have more digits
 MAX_CORRECTIONS = 2
+MAX_OTHERS = 2
 TRIES = 3
 RETRY_SECONDS = 1.0
 POST_SECONDS = 5.0
@@ -338,6 +454,7 @@ class Appointment:
         session: Any,
         post: Callable[[dict], Awaitable[None]],
         tell: Callable[..., None],
+        yes: Callable[[str], bool],
         topic: Callable[[], str] = lambda: "",
         emergency: Callable[[str], bool] = lambda text: False,
         other_question: Callable[[], bool] = lambda: False,
@@ -345,6 +462,7 @@ class Appointment:
         self._session = session
         self._post = post
         self._tell = tell
+        self._yes = yes  # the yes to the offer of a person, also "a person, please" (plan.says_yes)
         self._topic = topic
         self._emergency = emergency
         self._other_question = other_question  # "Do you want to end the call?" is open
@@ -376,6 +494,7 @@ class Appointment:
         self._contact: Contact | None = None
         self._failures = 0  # no complete contact in the words
         self._corrections = 0
+        self._others = 0  # turns with other words, one after the other
         self._question = ""
 
     def open(self) -> None:
@@ -390,16 +509,30 @@ class Appointment:
         return self.active and self._next(text) is not None
 
     def on_turn(self, text: str) -> bool:
-        """True: the LLM must not answer. False: the dialog is closed."""
+        """True: the LLM must not answer. False: the LLM answers, and the dialog then asks again."""
         if not self.active:
             return False
         action = self._next(text)
-        if action is None:
-            logger.info("appointment: other words at step %s", self._step.value)
+        if action is not None:
+            self._others = 0
+            action()
+            return True
+        logger.info("appointment: other words at step %s", self._step.value)
+        self._others += 1
+        if self._emergency(text):
             self.close()
-            return False
-        action()
-        return True
+        elif self._others > MAX_OTHERS:
+            self.close()
+            self._tell(NOT_SENT, after_answer=True)
+        else:
+            self._ask(self._prompt, after_answer=True)
+        return False
+
+    def is_unclear(self, text: str) -> bool:
+        """Does an answer have words that are not about the time or the contact? "Yes, now, he is
+        shaking on the floor." Then the plan must look for an emergency before ``on_turn``."""
+        said = _plain(text)
+        return self.takes(text) and any(w not in _CLEAR and not w.isdigit() for w in _no_time(said))
 
     def _next(self, text: str) -> Callable[[], None] | None:
         said = _plain(text)
@@ -407,32 +540,46 @@ class Appointment:
             return lambda: None
         if self._emergency(text):
             return None
-        # At HELP, "my gas stove" is the answer. An address can have such a word.
-        if self._step is Step.CONTACT:
-            danger = not read_contact(text) and _DANGER.search(re.sub(r"\d+", " ", said))
-        else:
-            danger = self._step is not Step.HELP and _DANGER.search(said)
-        if danger:
-            return None
-        if _REPEAT.fullmatch(said):
-            return lambda: self._ask(self._prompt)
+        if self._step is Step.HELP:
+            return self._ask_again if _REPEAT.fullmatch(said) else partial(self._send, True, text)
+        if self._step is Step.CHECK:
+            return self._at_check(text, said) or self._general(text, said)
+        if action := self._general(text, said):
+            return action
+        if _STOP.fullmatch(said) and self._prompt != ANY_TIME:
+            return lambda: self._end(CANCELLED)
+        return {Step.OFFER: self._at_offer, Step.TIME: self._at_time, Step.CONTACT: self._at_contact}[
+            self._step
+        ](text, said)
+
+    def _general(self, text: str, said: str) -> Callable[[], None] | None:
+        """Words that can come at each step."""
         if _HOLD.fullmatch(said):
             return self._hold
-        if self._step is not Step.CHECK and _STOP.fullmatch(said):
-            return lambda: self._end(CANCELLED)
-        return {
-            Step.OFFER: self._at_offer,
-            Step.TIME: self._at_time,
-            Step.CONTACT: self._at_contact,
-            Step.CHECK: self._at_check,
-            Step.HELP: lambda text, _: partial(self._send, True, text),
-        }[self._step](text, said)
+        if set(said.split()) <= _ABOUT_REQUEST:
+            if _HOW_LONG.search(said):
+                return partial(self._ask_again, HOW_LONG)
+            if _WHY.search(said):
+                return partial(self._ask_again, WHY)
+        if self._says_yes(said):
+            return None if self._step in (Step.OFFER, Step.CHECK) or self._prompt == ANY_TIME else self._ask_again
+        return self._ask_again if _REPEAT.fullmatch(said) else None
+
+    def _says_yes(self, said: str) -> bool:
+        """The rules of the risk question, without the words of this dialog."""
+        more = _CHECK_WORDS if self._step is Step.CHECK else _OFFER_WORDS
+        words = said.split()
+        if _NO.search(said) and "why not" not in said:
+            return False
+        if self._step is Step.CHECK and _RIGHT & set(words):
+            words = ["yes", *words]
+        return self._yes(" ".join(w for w in words if w not in more))
 
     def _at_offer(self, text: str, said: str) -> Callable[[], None] | None:
-        if _says_yes(said):
+        if self._says_yes(said):
             return partial(self._accepted, "")
         found = read_time(text)
-        return partial(self._accepted, text) if found and any(found) else None
+        return partial(self._accepted, text) if found and any(found) and not said.startswith("no ") else None
 
     def _accepted(self, text: str) -> None:
         self._question = self._topic()
@@ -444,6 +591,14 @@ class Appointment:
 
     def _at_time(self, text: str, said: str) -> Callable[[], None] | None:
         found = read_time(text)
+        if self._prompt == ANY_TIME and not (found and any(found)):
+            if self._says_yes(said) or _UNSURE.search(said):
+                return partial(self._add_time, "Any time.", Time(True, True))
+            return partial(self._ask, TIME) if _STOP.fullmatch(said) else None
+        if _UNSURE.search(said) and not self._time and not (found and any(found)):
+            return partial(self._ask, ANY_TIME)
+        if re.fullmatch(_HOUR, said):
+            found = Time(False, True)
         if found is None:
             return None
         if self._asked_time and not self._time and not any(found) and not _TIME_WORD.search(said):
@@ -456,7 +611,11 @@ class Appointment:
         both = read_time(" ".join(self._time)) or found
         if self._asked_time or all(both):
             self._step = Step.CONTACT
-            self._ask(CONTACT)
+            contact = read_contact(text)  # "Tomorrow at ten, my number is 415 555 2671."
+            if contact is not None and (contact.kind != "phone number" or len(contact.value) >= 10):
+                self._check(contact)
+            else:
+                self._ask(CONTACT)
             return
         self._asked_time = True
         self._ask(TIME_OF_DAY if both.day else DAY if both.time else TIME)
@@ -472,12 +631,27 @@ class Appointment:
             return partial(self._no_contact, "", NO_NUMBER_HERE)
         if _NONE.search(said):
             return lambda: self._end(NO_CONTACT)
-        if _QUESTION.match(said) or _ASKS.match(said) or _PROBLEM.search(said) or not _part_of_contact(text):
+        if action := self._new_time(text, said):
+            return action
+        if _QUESTION.match(said) or _ASKS.match(said) or _PROBLEM.search(said):
             return None
-        return partial(self._part, text)
+        # "It's john smith", and after a pause "at gmail dot com".
+        return partial(self._part, text) if part_of_contact(text) or len(said.split()) <= 4 else None
+
+    def _new_time(self, text: str, said: str) -> Callable[[], None] | None:
+        """ "No, better on Friday at four." Before the request is sent, the time can change."""
+        found = read_time(text)
+        if not found or not any(found) or len(_digits(" ".join(_no_time(said)))[0]) >= 3:
+            return None
+
+        def change() -> None:
+            self._time = [text.strip()] if all(found) else [*self._time, text.strip()]
+            self._ask_again(NEW_TIME)
+
+        return change
 
     def _part(self, text: str) -> None:
-        self._parts.append(text)
+        self._parts.append(text.strip(" .,!?"))
         digits = _digits(" ".join(self._parts))[0]
         say = CONTACT_AGAIN
         if digits and len(digits) < 7 and not _CONTACT_WORDS & {"at", "dot"} & set(_plain(text).split()):
@@ -493,14 +667,12 @@ class Appointment:
             else:
                 self._end(NO_CONTACT)
             return
-        if say == CONTACT_AGAIN:
-            self._parts = []
         self._ask(say)
 
     def _check_soon(self, text: str, found: Contact) -> None:
         """A short number can have more digits after a pause."""
-        if found.kind == "phone number" and len(found.value) < 10:
-            self._parts.append(text)
+        if found.kind == "phone number" and _is_short(found.value):
+            self._parts.append(text.strip(" .,!?"))
             self._wait(SHORT_SECONDS, partial(self._check, found))
         else:
             self._check(found)
@@ -511,28 +683,30 @@ class Appointment:
         self._ask(f"I have this {found.kind}: {found.spoken}. Is that correct?")
 
     def _at_check(self, text: str, said: str) -> Callable[[], None] | None:
-        new = read_contact(text)
-        if new is not None:
-            same = self._contact is not None and new.value == self._contact.value
-            if same and set(said.split()) & _YES and not _NO.search(said):
-                return partial(self._checked, True)
-            return partial(self._correct, new)
-        if _says_yes(said) and not _NO.search(said):
-            return partial(self._checked, True)
         if re.search(r"\b(?:never ?mind|cancel|forget it)\b", said):
             return lambda: self._end(CANCELLED)
-        if _NO.search(said) or _part_of_contact(text):
+        if action := self._new_time(text, said):
+            return action
+        new = read_contact(text)
+        if new is None or _is_short(new.value):  # a part: the last digits, or the rest
+            new = amend(self._contact, text) or new
+        if new is not None:
+            same = new.value == self._contact.value and not _NO.search(said)
+            return partial(self._checked, True) if same else partial(self._correct, new)
+        if self._says_yes(said):
+            return partial(self._checked, True)
+        if _QUESTION.match(said) or _ASKS.match(said) or _PROBLEM.search(said):
+            return None
+        if _NO.search(said) or part_of_contact(text):
             return partial(self._correct, None)
-        if len(said.split()) <= 5 and not _QUESTION.match(said) and not _PROBLEM.search(said):
-            return self._unclear  # "Hmm."
-        return None
+        return self._unclear if len(said.split()) <= 3 else None  # "Hmm."
 
     def _unclear(self) -> None:
         self._failures += 1
         if self._failures > MAX_CORRECTIONS:
             self._checked(False)
         else:
-            self._ask(self._prompt)
+            self._ask_again()
 
     def _correct(self, new: Contact | None) -> None:
         self._corrections += 1
@@ -558,9 +732,15 @@ class Appointment:
         self._tell(TAKE_TIME)
         self._wait(HOLD_SECONDS, self._silence)
 
-    def _ask(self, text: str) -> None:
+    def _ask_again(self, before: str = "") -> None:
+        """The open question, after the answer to a question of the caller."""
+        prompt = self._prompt
+        self._ask(f"{before} {prompt}".strip())
+        self._prompt = prompt
+
+    def _ask(self, text: str, *, after_answer: bool = False) -> None:
         self._prompt = text
-        self._tell(text)
+        self._tell(text, after_answer=after_answer)
         self._wait(AGAIN_SECONDS, self._silence)
 
     def _end(self, text: str) -> None:

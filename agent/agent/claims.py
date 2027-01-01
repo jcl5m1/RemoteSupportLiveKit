@@ -192,10 +192,13 @@ def find_claim(sentence: str, before: str = "", *, called: bool = False, picture
     return None
 
 
+_CONTACTS_YOU = re.compile(r"\b(?:team|person|they|someone|somebody)(?:'ll| will) (?:contact|call|talk to|speak with) you\b", re.IGNORECASE)
+
+
 class Claims:
     """The false claims in one reply. ``asked``: the caller asks for a person in this turn.
     PersonRequest then says the true result after the reply. ``alert``: what really happened
-    in this call. Both are asked late: the answer can start before the turn is complete. ``heard``: our own texts before this turn; Gemma can repeat them."""
+    in this call. Both are asked late: the answer can start before the turn is complete. ``heard``: our own texts before this turn; Gemma can repeat them. ``requested``: a request for an appointment went out (#2909)."""
 
     def __init__(
         self,
@@ -207,6 +210,7 @@ class Claims:
         called: bool = False,
         picture: bool = False,
         heard: str = "",
+        requested: bool = False,
     ) -> None:
         self._on = on
         self._asked = asked
@@ -215,6 +219,7 @@ class Claims:
         self._called = called
         self._picture = picture
         self._heard = heard
+        self._requested = requested
         self._replaced: set[Kind] = set()
         self._how = self._again = False
 
@@ -224,7 +229,7 @@ class Claims:
         if not self._on or not words or words in self._heard:
             return sentence
         kind = find_claim(sentence, before, called=self._called, picture=self._picture)
-        if kind is None:
+        if kind is None or (kind is Kind.PERSON and self._requested and _CONTACTS_YOU.search(sentence)):
             return sentence
         only = _ONLY_A_CLAIM.fullmatch(words.replace("\u2019", "'")) is not None
         truth = self._truth(kind)

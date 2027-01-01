@@ -233,13 +233,13 @@ _ONLY_NO = _bag(
 _BARE_YES = _bag("yes yeah yep yup sure ok okay please um uh oh well so and alright all right i thanks thank you")
 _YES_START = re.compile(
     r"(?:(?:um|uh|oh|well|so|hmm?|and|thanks|thank you) )*(?:yes|yeah|yep|yup|ya|ja|sure|ok|okay|alright|all right|please|absolutely"
-    r"|definitely|of course|perfect|great|uh huh|mhm|mm hmm|(?:that )?sounds (?:good|great)|good idea|that would be|that'd be"
+    r"|definitely|i (?:guess|think|suppose) so|of course|perfect|great|uh huh|mhm|mm hmm|(?:that )?sounds (?:good|great)|good idea|that would be|that'd be"
     r"|i would (?:like|love)|i'd (?:like|love)|i do$|go ahead|do it|why not|the first|let's do)\b"
 )
 # An answer to ``_OFFER`` and nothing else.
 _ONLY_PERSON = _BARE_YES | _bag(
     "ya ja uh huh mhm mm hmm absolutely definitely of course perfect great good nice lovely wonderful awesome fine better best "
-    "idea sounds would be that'd it that that's what do does i'd i'll like love want need rather prefer think guess believe hope a an "
+    "idea sounds would be that'd it that that's what do does i'd i'll like love want need rather prefer think guess suppose believe hope a an "
     "the person people human real someone somebody anyone expert operator connect me to with now right who can could you guide "
     "help let's let go ahead get call speak talk is from for first one option very much a lot if possible why not no nope nah"
 )
@@ -437,6 +437,17 @@ def asks_for_person(turns: list, text: str) -> tuple[bool, bool]:
         turns = turns[:-1]  # it is in the call already
     yes = risk([*turns, turn]).says in ("person", "maybe")
     return yes, yes and not set(_plain(text).split()) <= _ONLY_PERSON
+
+
+def says_yes(text: str) -> bool:
+    """A yes to the offer of a person, also in the dialog of an appointment (#2909)."""
+    return _reply(text) in ("person", "maybe", "agree")
+
+
+def question_open(turns: list) -> bool:
+    """Did the agent ask about a risk just now?"""
+    last = next((t for t in reversed(turns) if isinstance(t, llm.ChatMessage) and t.role == "assistant"), None)
+    return last is not None and (last.text_content or "") in (RISK_QUESTION, RISK_REPEAT)
 
 
 _SMALL_TALK = _bag(

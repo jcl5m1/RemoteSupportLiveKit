@@ -347,6 +347,7 @@ class PersonRequest:
         earlier: Callable[[], Earlier] = lambda: Earlier.NO,
         offered: Callable[[str], tuple[bool, bool]] = lambda _: (False, False),
         after_emergency: Callable[[], bool] = lambda: False,
+        risk_open: Callable[[], bool] = lambda: False,
     ) -> None:
         self._state = state
         self._session = session
@@ -361,6 +362,7 @@ class PersonRequest:
         self._offered = offered
         self.appointment: Appointment | None = None  # main.py sets it when the setting is on
         self._after_emergency = after_emergency
+        self._risk_open = risk_open
         self._asking: asyncio.Task | None = None
         self._more = False  # the alert waits: the caller can say more than "yes"
         self._record: Callable[[], None] | None = None  # the wish, not stored yet
@@ -602,6 +604,13 @@ class PersonRequest:
             return  # the "yes" to that question must not be for this one, or the reverse
         if text == QUESTION:
             self._confirm_until = time.monotonic() + CONFIRM_SECONDS
+        # The LLM answered other words. After an emergency or a new question of ours, the dialog
+        # does not go on.
+        again = after is not None and appointment.is_own_text(text) and text != appointment.OFFER
+        if again and (self._after_emergency() or self._risk_open()):
+            if self.appointment is not None:
+                self.appointment.close()
+            return
         if no_offer and (self._after_emergency() or self._end_question_open() or self.appointment is None):
             text = no_offer
         elif no_offer:
