@@ -230,9 +230,9 @@ _ONLY_NO = _bag(
     "to would rather then forget anyone anybody connect me with either need"
 )
 # Also the start of the sentence.
-_BARE_YES = _bag("yes yeah yep yup sure ok okay please um uh oh well so and alright all right i thanks thank you")
+_BARE_YES = _bag("ah dear sir madam ma'am yes yeah yep yup sure ok okay please um uh oh well so and alright all right i thanks thank you")
 _YES_START = re.compile(
-    r"(?:(?:um|uh|oh|well|so|hmm?|and|thanks|thank you) )*(?:yes|yeah|yep|yup|ya|ja|sure|ok|okay|alright|all right|please|absolutely"
+    r"(?:(?:um|uh|oh|ah|well|so|hmm?|and|thanks|thank you) )*(?:yes|yeah|yep|yup|ya|ja|sure|ok|okay|alright|all right|please|absolutely"
     r"|definitely|i (?:guess|think|suppose) so|of course|perfect|great|uh huh|mhm|mm hmm|(?:that )?sounds (?:good|great)|good idea|that would be|that'd be"
     r"|i would (?:like|love)|i'd (?:like|love)|i do$|go ahead|do it|why not|the first|let's do)\b"
 )

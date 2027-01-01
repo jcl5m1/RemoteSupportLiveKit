@@ -183,6 +183,14 @@ _TIME = re.compile(
     rf"|(?:at|around|about|after|before|by|between|from|until|past|to) {_HOUR}(?! (?:days?|weeks?|months?))"
     rf"|hours?|minutes|all day|{_BOTH})\b"
 )
+# A new time at the contact: only a real day or clock time. "I'm at work now" is none.
+_CLOCK = r"(?:(?:1?\d|2[0-3])(?::\d\d)?|" + "|".join(_UNIT.split()) + ")"
+_REAL_TIME = re.compile(
+    rf"\b(?:today|tonight|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|weekends?|next (?:week|month)|{_MONTH}"
+    r"|\d{1,2}(?:st|nd|rd|th)|on the \w+(?:th|first|second|third|rst)|in the (?:morning|afternoon|evening)|noon|\d{1,2}:\d\d"
+    rf"|{_CLOCK} ?(?:a ?m|p ?m|o'clock|thirty|fifteen)|(?:at|around|after|before|between|from|until|make it|half past) {_CLOCK})\b"
+)
+_CHANGES = re.compile(r"\b(?:make|change|move|call|calls|contact|better|rather|instead|(?:how|what) about)\b")
 _TIME_WORD = re.compile(r"\b(?:after|before|when|later|early|late|earlier|next)\b")
 _TIME_FILLER = _bag(
     "a an the i i'd i'm i'll my me we you it it's is at on in to for of or and but then maybe perhaps please would like prefer "
@@ -501,6 +509,7 @@ class Appointment:
         """The caller hears ``OFFER`` now."""
         self.close()
         logger.info("appointment: offer")
+        self._question = self._topic()  # before the answers to this dialog
         self._step, self._prompt = Step.OFFER, OFFER_AGAIN
         self._wait(AGAIN_SECONDS, self._silence)
 
@@ -582,7 +591,6 @@ class Appointment:
         return partial(self._accepted, text) if found and any(found) and not said.startswith("no ") else None
 
     def _accepted(self, text: str) -> None:
-        self._question = self._topic()
         self._step = Step.TIME
         if text:
             self._add_time(text, read_time(text) or Time(False, False))
@@ -639,13 +647,16 @@ class Appointment:
         return partial(self._part, text) if part_of_contact(text) or len(said.split()) <= 4 else None
 
     def _new_time(self, text: str, said: str) -> Callable[[], None] | None:
-        """ "No, better on Friday at four." Before the request is sent, the time can change."""
-        found = read_time(text)
-        if not found or not any(found) or len(_digits(" ".join(_no_time(said)))[0]) >= 3:
+        """ "No, better on Friday at four." The request then has both, in the order of the caller."""
+        spoken = re.sub(r"\b([ap])\.? ?m\b\.?", r"\1m", " ".join(re.findall(r"[\w':]+", text.lower().replace("’", "'"))))
+        asks = "?" in text or _QUESTION.match(said) or _ASKS.match(said) or _PROBLEM.search(said)
+        if not _REAL_TIME.search(spoken) or (asks and not _CHANGES.search(said)):
             return None
+        if len(_digits(" ".join(_no_time(said)))[0]) >= 3:
+            return None  # a number
 
         def change() -> None:
-            self._time = [text.strip()] if all(found) else [*self._time, text.strip()]
+            self._time.append(text.strip())
             self._ask_again(NEW_TIME)
 
         return change
@@ -697,7 +708,7 @@ class Appointment:
             return partial(self._checked, True)
         if _QUESTION.match(said) or _ASKS.match(said) or _PROBLEM.search(said):
             return None
-        if _NO.search(said) or part_of_contact(text):
+        if _NO.search(said) or _digits(text)[0]:
             return partial(self._correct, None)
         return self._unclear if len(said.split()) <= 3 else None  # "Hmm."
 

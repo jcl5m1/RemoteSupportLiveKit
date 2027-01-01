@@ -247,7 +247,7 @@ async def test_a_natural_yes(words) -> None:
     assert _Flow().hears("Yes.", words) == TIME  # no answer to this question
 
 
-@pytest.mark.parametrize("words", ["Yes, that's my number.", "Yep, you got it.", "That's correct, thank you so much.", "Okay."])
+@pytest.mark.parametrize("words", ["Yes, that's my number.", "Yep, you got it.", "That's correct, thank you so much.", "Okay.", "Yes, dear, that's right.", "Ah, yes."])
 async def test_a_natural_yes_to_the_contact(words) -> None:
     flow = _Flow()
     flow.hears("Yes.", "Monday at ten.", "415 555 2671", words)
@@ -295,10 +295,38 @@ async def test_a_new_time_before_the_request_is_sent() -> None:
     flow = _Flow()
     flow.hears("Yes.", "Monday at ten.", "415 555 2671")
     assert flow.hears("No, better on Friday at four.") == f"{appointment.NEW_TIME} {READ}"
-    assert flow._time == ["No, better on Friday at four."]
-    flow.hears("Yes, but only in the morning.", "Yes.")
+    flow.hears("Yes, but only in the morning.", "Actually, can we make it four?", "Yes.")
     assert await flow.result() == SENT
-    assert flow.sent[0]["preferred_time"] == "No, better on Friday at four. Yes, but only in the morning."
+    assert flow.sent[0]["preferred_time"] == (
+        "Monday at ten. No, better on Friday at four. Yes, but only in the morning. Actually, can we make it four?"
+    )
+
+
+@pytest.mark.parametrize("before", TO_STEP[2:])
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Oh wait, now the printer makes a noise, is that normal?", "I'm at work now.", "Do you need that now?",
+        "Yes, but I'm in a meeting right now.", "The water comes out again now.", "I told you this an hour ago.",
+        "Yes, that's right, I have it with me always.", "It rang this morning, so yes, it works.",
+        "Can I wash it again on Friday?", "How do I set the clock to four o'clock?",
+    ],
+)  # fmt: skip
+async def test_other_words_do_not_change_the_time(before, words) -> None:
+    flow = _Flow()
+    flow.hears(*before)
+    flow.on_turn(words)
+    assert flow._time == ["Monday at ten."] and flow.active
+
+
+async def test_the_help_topic_is_from_before_the_offer() -> None:
+    topics = ["My printer is broken."]
+    flow = _Flow()
+    flow._topic = lambda: topics[-1]
+    flow.open()
+    topics.append("How much does it cost?")
+    flow.hears("Yes.")
+    assert flow._question == "My printer is broken."
 
 
 async def test_the_caller_does_not_know_a_time() -> None:

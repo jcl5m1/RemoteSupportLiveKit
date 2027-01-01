@@ -276,7 +276,7 @@ of the Python standard library).
 
 The spoken part is `agent/agent/appointment.py`, with fixed texts and no LLM. It is off until
 `APPOINTMENT_OFFER=true` is in `agent.env` (then start the agent container again). Switch it
-on only after a test email arrived.
+on only after a test email arrived: the steps are in the [runbook](runbooks/appointments.md).
 
 | Step | The agent says | The caller |
 |---|---|---|
@@ -289,8 +289,8 @@ on only after a test email arrived.
 "Never mind" or a supporter who joins stops the dialog. After another question, Gemma answers,
 and then the open question comes again, two times at most. Then the agent says that it sent no
 request. Before an answer with other words in it is taken, the plan of [14](14-gemma.md) looks
-for an emergency. An emergency stops the dialog, and no offer comes after it. A new time can
-replace the old one until the request is sent. After that, Gemma gets the rule that it cannot
+for an emergency. An emergency stops the dialog, and no offer comes after it. A new day or
+clock time is added to the old one until the request is sent. After that, Gemma gets the rule that it cannot
 change the request. After 12 s of silence, a question comes one more time. If the caller
 leaves, or says nothing, after the contact was read back, the request still goes out with
 "(not confirmed by the caller)". The contact is in the transcript, but in no log line.
