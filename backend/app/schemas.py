@@ -560,3 +560,60 @@ class FeedbackListItem(BaseModel):
 class FeedbackPage(BaseModel):
     feedback: list[FeedbackListItem]
     next_before: datetime | None = None
+
+
+class ResponsibilityIn(BaseModel):
+    """What the caller said to the question about the risk (#2906)."""
+
+    client_event_id: str = Field(pattern=r"^[0-9A-Za-z-]{8,64}$")
+    accepted: bool
+    text_version: str = Field(pattern=r"^[0-9A-Za-z._-]{1,40}$")
+    asked: str = Field(max_length=20_000)  # the text that the agent said
+    question: str = Field(max_length=20_000)  # the risky question of the caller
+    words: str = Field(max_length=20_000)  # the exact words of the caller
+    occurred_at: AwareDatetime
+
+
+class ResponsibilitySaved(BaseModel):
+    client_event_id: str
+    duplicate: bool
+
+
+class ResponsibilityOut(BaseModel):
+    accepted: bool
+    text_version: str
+    question: str
+    words: str
+    occurred_at: datetime  # clock of the agent
+    received_at: datetime  # clock of the server
+
+
+class QuestionLine(BaseModel):
+    role: Literal["caller", "agent"]
+    text: str
+
+
+class QuestionOut(BaseModel):
+    """What a caller asked, and what the AI said before the next caller sentence."""
+
+    id: int
+    session_id: uuid.UUID
+    asked_at: datetime
+    question: str
+    answer: str | None = None
+    # After a risky question the AI asks for the responsibility. ``answer`` has that
+    # text. These are the words after it, up to and with the answer that followed.
+    follow_up: list[QuestionLine]
+    emergency: bool  # the AI gave the fixed answer to an emergency
+    # Only from the stored record, never from the words. no_record: the AI asked, and
+    # there is no record.
+    risk: Literal["accepted", "not_accepted", "no_record"] | None = None
+    responsibility: ResponsibilityOut | None = None
+    no_answer: bool
+    supporter_spoke: bool  # a support person spoke after the question
+    has_call_page: bool  # support-web/failures shows this session with its transcript
+
+
+class QuestionPage(BaseModel):
+    questions: list[QuestionOut]
+    next_cursor: str | None = None

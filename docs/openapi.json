@@ -1084,6 +1084,76 @@
         }
       }
     },
+    "/v1/sessions/{session_id}/responsibility": {
+      "post": {
+        "tags": [
+          "transcripts"
+        ],
+        "summary": "Save Responsibility",
+        "description": "The caller accepted or refused the responsibility for a risky question. Auth:\nservice (agent worker). Idempotent: a repeated ``client_event_id`` changes nothing.",
+        "operationId": "save_responsibility_v1_sessions__session_id__responsibility_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "x-service-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Service-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResponsibilityIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponsibilitySaved"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/sessions/{session_id}/transcript": {
       "get": {
         "tags": [
@@ -1673,6 +1743,235 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/questions": {
+      "get": {
+        "tags": [
+          "questions"
+        ],
+        "summary": "List Questions",
+        "description": "Questions, newest first. ``cursor`` is ``next_cursor`` of the previous page.",
+        "operationId": "list_questions_v1_admin_questions_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "show",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "review",
+                "emergency",
+                "accepted",
+                "not_accepted",
+                "no_record",
+                "no_answer",
+                "all"
+              ],
+              "type": "string",
+              "default": "review",
+              "title": "Show"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "pattern": "^[^\\x00]*$",
+              "default": "",
+              "title": "Q"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Until"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/questions/export.csv": {
+      "get": {
+        "tags": [
+          "questions"
+        ],
+        "summary": "Export Questions",
+        "description": "The same list as a CSV file, at most 5000 rows. The header ``X-Truncated: true``\nsays that there are more.",
+        "operationId": "export_questions_v1_admin_questions_export_csv_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "show",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "review",
+                "emergency",
+                "accepted",
+                "not_accepted",
+                "no_record",
+                "no_answer",
+                "all"
+              ],
+              "type": "string",
+              "default": "review",
+              "title": "Show"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "pattern": "^[^\\x00]*$",
+              "default": "",
+              "title": "Q"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Until"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
           },
           "422": {
             "description": "Validation Error",
@@ -4468,6 +4767,151 @@
         "title": "PushTestResult",
         "description": "Browsers of this supporter for which the push service took the alert."
       },
+      "QuestionLine": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "caller",
+              "agent"
+            ],
+            "title": "Role"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "role",
+          "text"
+        ],
+        "title": "QuestionLine"
+      },
+      "QuestionOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Session Id"
+          },
+          "asked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asked At"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer"
+          },
+          "follow_up": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionLine"
+            },
+            "type": "array",
+            "title": "Follow Up"
+          },
+          "emergency": {
+            "type": "boolean",
+            "title": "Emergency"
+          },
+          "risk": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "accepted",
+                  "not_accepted",
+                  "no_record"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Risk"
+          },
+          "responsibility": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResponsibilityOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "no_answer": {
+            "type": "boolean",
+            "title": "No Answer"
+          },
+          "supporter_spoke": {
+            "type": "boolean",
+            "title": "Supporter Spoke"
+          },
+          "has_call_page": {
+            "type": "boolean",
+            "title": "Has Call Page"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "session_id",
+          "asked_at",
+          "question",
+          "follow_up",
+          "emergency",
+          "no_answer",
+          "supporter_spoke",
+          "has_call_page"
+        ],
+        "title": "QuestionOut",
+        "description": "What a caller asked, and what the AI said before the next caller sentence."
+      },
+      "QuestionPage": {
+        "properties": {
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionOut"
+            },
+            "type": "array",
+            "title": "Questions"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "questions"
+        ],
+        "title": "QuestionPage"
+      },
       "RecorderFileResponse": {
         "properties": {
           "file_id": {
@@ -4773,6 +5217,114 @@
           "recordings"
         ],
         "title": "RecordingsResponse"
+      },
+      "ResponsibilityIn": {
+        "properties": {
+          "client_event_id": {
+            "type": "string",
+            "pattern": "^[0-9A-Za-z-]{8,64}$",
+            "title": "Client Event Id"
+          },
+          "accepted": {
+            "type": "boolean",
+            "title": "Accepted"
+          },
+          "text_version": {
+            "type": "string",
+            "pattern": "^[0-9A-Za-z._-]{1,40}$",
+            "title": "Text Version"
+          },
+          "asked": {
+            "type": "string",
+            "maxLength": 20000,
+            "title": "Asked"
+          },
+          "question": {
+            "type": "string",
+            "maxLength": 20000,
+            "title": "Question"
+          },
+          "words": {
+            "type": "string",
+            "maxLength": 20000,
+            "title": "Words"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Occurred At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "client_event_id",
+          "accepted",
+          "text_version",
+          "asked",
+          "question",
+          "words",
+          "occurred_at"
+        ],
+        "title": "ResponsibilityIn",
+        "description": "What the caller said to the question about the risk (#2906)."
+      },
+      "ResponsibilityOut": {
+        "properties": {
+          "accepted": {
+            "type": "boolean",
+            "title": "Accepted"
+          },
+          "text_version": {
+            "type": "string",
+            "title": "Text Version"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "words": {
+            "type": "string",
+            "title": "Words"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Occurred At"
+          },
+          "received_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Received At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "accepted",
+          "text_version",
+          "question",
+          "words",
+          "occurred_at",
+          "received_at"
+        ],
+        "title": "ResponsibilityOut"
+      },
+      "ResponsibilitySaved": {
+        "properties": {
+          "client_event_id": {
+            "type": "string",
+            "title": "Client Event Id"
+          },
+          "duplicate": {
+            "type": "boolean",
+            "title": "Duplicate"
+          }
+        },
+        "type": "object",
+        "required": [
+          "client_event_id",
+          "duplicate"
+        ],
+        "title": "ResponsibilitySaved"
       },
       "SessionDetail": {
         "properties": {

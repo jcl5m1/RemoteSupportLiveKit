@@ -787,7 +787,8 @@ async def purge_session_data(
             await db.delete(rec)
 
         # Count utterances before deleting them for the tombstone.
-        from ..models import SessionFeedback, TranscriptUtterance
+        from ..models import AgentEvent, SessionFeedback, TranscriptUtterance
+        from ..services.responsibility import EVENT_TYPES
         count_result = await db.execute(
             select(func.count()).where(TranscriptUtterance.session_id == session_id)
         )
@@ -797,6 +798,12 @@ async def purge_session_data(
         )
 
         await db.execute(delete(SessionFeedback).where(SessionFeedback.session_id == session_id))
+        # These events have the words of the caller. The other events have none.
+        await db.execute(
+            delete(AgentEvent).where(
+                AgentEvent.session_id == session_id, AgentEvent.event_type.in_(EVENT_TYPES)
+            )
+        )
 
         # Clear sensitive fields but keep the skeleton row.
         session.state = SessionState.PURGED

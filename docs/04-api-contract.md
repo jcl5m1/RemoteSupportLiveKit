@@ -439,6 +439,33 @@ Auth: support user. All comments, newest first. Query: `days`, `limit` and
 `before`, as `GET /v1/admin/failures`. Each read is stored in `media_access`, one
 entry for each session.
 
+## Responsibility for a risky question
+
+### `POST /v1/sessions/{id}/responsibility`
+
+Auth: service key (agent worker). The caller accepted or refused the responsibility for
+a risky question (#2906). Body: `client_event_id` (8-64 characters), `accepted`,
+`text_version` (for example `risk-v1`), `asked` (the text of the agent), `question`,
+`words` (the exact words of the caller), `occurred_at` (ISO 8601 with the time zone).
+Response: `{"client_event_id", "duplicate"}`. Idempotent: a second call with the same
+`client_event_id` gives `200` and changes nothing. `404` for an unknown or a purged
+session.
+
+## Questions of callers
+
+### `GET /v1/admin/questions`
+
+Auth: support user. What callers asked and what the AI answered, newest first, from
+the transcript (#2907). Query: `show` (`review`, the default: emergency and risky;
+`emergency`, `accepted`, `not_accepted`, `no_record`, `no_answer`, `all`), `q` (search),
+`since`, `until` (not included), `limit` (max 200), `cursor` (the `next_cursor` of the
+previous page). Each read is stored in `media_access`, one entry for each session.
+
+### `GET /v1/admin/questions/export.csv`
+
+Auth: support user. The same list as a file, at most 5000 rows. The header
+`X-Truncated: true` says that there are more.
+
 ---
 
 ## Open calls

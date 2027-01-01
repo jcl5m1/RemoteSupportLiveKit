@@ -33,6 +33,7 @@ from .routers import (
     calls,
     failures,
     feedback,
+    questions,
     recorder,
     recordings,
     sessions,
@@ -227,6 +228,7 @@ def create_app() -> FastAPI:
     app.include_router(failures.admin_router)
     app.include_router(feedback.router)
     app.include_router(feedback.admin_router)
+    app.include_router(questions.admin_router)
     app.include_router(webhooks.router)
     app.include_router(calls.router)
     app.include_router(translation.router)

@@ -292,6 +292,16 @@ class AgentEvent(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
+    __table_args__ = (
+        # Makes a retry of the agent free. Events without this id are never equal.
+        Index(
+            "ux_agent_events_client_event",
+            "session_id",
+            text("(payload ->> 'client_event_id')"),
+            unique=True,
+        ),
+    )
+
 
 class SessionFailure(Base):
     """One failure in a support session (#2616). See services/failures.py.

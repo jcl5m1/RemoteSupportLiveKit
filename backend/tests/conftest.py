@@ -180,6 +180,7 @@ def app():
     import app.routers.calls as calls_module
     import app.routers.failures as failures_router_module
     import app.routers.feedback as feedback_module
+    import app.routers.questions as questions_module
     import app.routers.recordings as recordings_module
     import app.routers.sessions as sessions_module
     import app.routers.support as support_module
@@ -209,6 +210,7 @@ def app():
         transcripts_module,
         recordings_module,
         feedback_module,
+        questions_module,
         webhooks_module,
         egress_module,
         rate_limit_module,
