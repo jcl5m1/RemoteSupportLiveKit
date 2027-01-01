@@ -67,9 +67,11 @@ _NOT_NOW = _p(
     rf"^(?!.*\b{_RINGS}\w*\b).*\b(how|what|where|which|is|buy|need|test|install)\b.*\b{_ALARM}\b",
     rf"\b{_ALARM}\b.*\b(once|every|batter\w+|chirp\w*)\b|\bbatter\w+\b.*\b{_ALARM}\b(?!.*\b{_RINGS})",
     r"\b(what is (a |the )?(carbon|co\b)|movie|film|book|song|video|game|course|class|training|flavou?r|smoking area|in price)\b",
+    rf"\b({_THINGS}|baby monitor) ((is|has|had|having|gets|got|a) )*(heart attack|stroke|chok\w*)\b",
     r"\bdid (he|she|they|you|someone) call\b|\bnumber of\b",
 )
 _HARMLESS = _p(
+    r"\bchest (freezer|of drawers|strap|pocket)\b",
     r"\bfire ?(place|works?|fox|wall|stick|tv|tablet|wood|man|men|fighters?|truck|extinguisher|escape|door|exit|drill|pit|department)\b",
     r"\b(amazon|kindle) fire\b|\bcamp ?fire\b|\bfire (him|her|them|me)\b|\b(candle|incense)( is)?( still)? burning\b|\bflame (on|of) (my|the)( \w+)? (stove|burner|hob|candle)\b|\blight(ing)? the( \w+)? (flame|burner|stove|candle)\b",
     r"\bgas (bill|station|price|prices|company|card|mileage|pedal|meter|money|account)\b|\bbirth certificate\b|\blabou?r law\b",

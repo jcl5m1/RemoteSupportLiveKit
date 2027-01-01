@@ -343,7 +343,7 @@ class PersonRequest:
         end_question_open: Callable[[], bool] = lambda: False,
         unanswered: Callable[[], bool] = lambda: False,
         earlier: Callable[[], Earlier] = lambda: Earlier.NO,
-        offered: Callable[[str], bool] = lambda _: False,
+        offered: Callable[[str], tuple[bool, bool]] = lambda _: (False, False),
     ) -> None:
         self._state = state
         self._session = session
@@ -354,7 +354,8 @@ class PersonRequest:
         self._end_question_open = end_question_open
         self._unanswered = unanswered
         self._earlier = earlier
-        self._offered = offered  # is this a yes to the person of plan.RISK_QUESTION? (#2906)
+        # Is this a yes to the person of plan.RISK_QUESTION, and are there more words? (#2906)
+        self._offered = offered
         self._asking: asyncio.Task | None = None
         self._more = False  # the alert waits: the caller can say more than "yes"
         self._record: Callable[[], None] | None = None  # the wish, not stored yet
@@ -413,8 +414,9 @@ class PersonRequest:
                 return Wish.NO, others
             if first in _SAY_YES:
                 return Wish.YES, others
-        if self._offered(text):
-            return Wish.YES, False
+        yes, others = self._offered(text)
+        if yes:
+            return Wish.YES, others
         return (wish, True) if wish is Wish.ASK else (None, True)
 
     def on_turn(self, text: str, says: str = "", record: Callable[[], None] = lambda: None) -> bool:

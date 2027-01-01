@@ -1096,3 +1096,13 @@ async def test_the_call_ends_during_the_wait():
     async with _Risky() as call:
         assert not await call.says("Yes.")
     assert call.records == [(False, "Yes.")] and call.requests == []
+
+
+async def test_a_yes_with_other_words():
+    """The alert goes out, and the AI answers the other words (#2906)."""
+    async with _Risky(("alerted", 1)) as call:
+        assert await call.says("Yes please, and my printer is broken too.")
+        await asyncio.sleep(0.1)
+        call.session.emit("conversation_item_added", SimpleNamespace(item=_said("assistant", "Is it on?", 5)))
+        assert (await call.heard(2))[-1] == answer("alerted", 1)
+        assert call.records == [(False, "Yes please, and my printer is broken too.")]
