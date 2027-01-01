@@ -48,7 +48,7 @@ sentence with two messages:
 Two turns count as one: "My chest hurts." and then "I need a human", before an answer
 came. The LLM then answers too, and its answer comes first.
 
-While Gemma does not answer, the fixed advice of `agent/agent/outage.py` comes first, then
+While Gemma does not answer, the fixed text of `agent/agent/outage.py` comes first, then
 the text about the alert. Without a request, the outage message says: "To get a person,
 say: ask for a person." It does not say that a person can help: nobody has an alert yet.
 
@@ -66,11 +66,11 @@ The caller gets the normal result: a new alert, `waiting` or `limit`.
 **A false claim gets the truth** (`agent/agent/claims.py`). The LLM sometimes said "I have
 sent another alert" when no alert went out. The agent speaks the sentence, and adds the truth
 directly after it: "Correction: I have not sent an alert.", "Correction: I sent an alert
-earlier. I do not know if somebody will join." or "Correction: I cannot call anybody." In a
-present danger, "Call the local emergency number now." comes too. No word of the LLM is cut or
+earlier. I do not know if somebody will join." or "Correction: I cannot call anybody. If this
+is an emergency, please contact your local emergency services." No word of the LLM is cut or
 changed, because it can be part of an instruction. Only a sentence that is one claim from a
 short list, with nothing else, is replaced. When the caller asks to read something ("What does
-this letter say?"), and there is no danger, the check is off: a letter can hold such words.
+this letter say?"), the check is off: a letter can hold such words.
 The patterns know only common English sentences, so a rare form can still pass.
 
 There is no list of emergency words, because such a list always has gaps. The texts are

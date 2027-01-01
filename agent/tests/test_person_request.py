@@ -14,7 +14,7 @@ import pytest
 from livekit import agents
 from livekit.agents import Agent, AgentSession
 
-from agent import gemma, outage, person_request
+from agent import gemma, outage, person_request, plan
 from agent.join_notice import EndRequest, JoinNotice, end_request
 from agent.main import SupportAgent, _wire_transcript_sources
 from agent.person_request import (
@@ -282,9 +282,9 @@ def test_no_instruction_after_the_request():
         # The sentence has something else: it stays, all of it.
         *(("There is a loose wire, I need a human.", reply, reply) for reply in (
             f"{advice} Call the emergency number now, and to get a person, say: ask for a person.",
-            f"{advice} {how[:-1]}, or call 911 if it gets worse.",
+            f"{advice} {how[:-1]}, or call a doctor if it gets worse.",
             "Leave now. Do not go back in; to get a person, say: ask for a person.",
-            "Stay calm. If you cannot breathe, call 911 - to get a person, say: ask for a person!",
+            "Stay calm. If you cannot breathe, call a doctor - to get a person, say: ask for a person!",
             "I see. Leave the house, to get a person, say: ask for a person",
         )),
         ("How do I get help?", how, how),
@@ -378,6 +378,7 @@ class _Call:
             end_question_open=notice.question_open,
             unanswered=lambda: has_unanswered(self.context),
             earlier=lambda: earlier_alert(self.context),
+            offered=lambda text: plan.asks_for_person(self.context.items, text),
         )
         self.asked.attach()
         notice.attach()
@@ -996,3 +997,18 @@ def test_send_the_alert_again() -> None:
 def test_other_words_with_again() -> None:
     for text in NOT_AGAIN:
         assert all(find_wish(text, e)[0] is not Wish.YES for e in Earlier), text
+
+
+async def test_a_yes_to_the_person_of_a_risky_question(monkeypatch):
+    """One alert, in the normal way (#2906)."""
+    async with _Call(("alerted", 1)) as call:
+        call.agent._sink = SimpleNamespace(emit=call.sink.emit, record_responsibility=lambda **_: None)
+        call.context.add_message(role="user", content="How do I connect the wires of a lamp?")
+        call.context.add_message(role="assistant", content=plan.RISK_QUESTION)
+        assert call.asked.claims("Yes, please.") and not call.asked.claims(plan.CONSENT)
+        assert not await call.says("Yes, please.")
+        assert await call.heard(1) == [answer("alerted", 1)]
+        call.context.add_message(role="assistant", content=answer("alerted", 1))
+        assert await call.says("Okay, thank you.")  # no second alert
+        assert await call.says(plan.CONSENT)
+        assert len(call.requests) == 1

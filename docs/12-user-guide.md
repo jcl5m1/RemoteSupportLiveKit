@@ -31,8 +31,8 @@ How to use the RemoteSupportLiveKit system as a caller or support operator.
 Say **"Ask for a person"**, or tap the button **Ask for a person** in the Waiting Room.
 The assistant tells you how many support persons got an alert, or that nobody is on
 duty. If nobody joins in 2 minutes, it tells you that too. You can then ask again. If you
-say more in the same sentence, the assistant answers that first. In an emergency, call
-the emergency number: a support person cannot replace it.
+say more in the same sentence, the assistant answers that first. In an emergency,
+contact your local emergency services: a support person cannot replace them.
 
 The assistant understands only English. The Waiting Room says this in English and
 Spanish. The support person may also speak only English.

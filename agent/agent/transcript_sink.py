@@ -12,6 +12,7 @@ to /v1/sessions/{id}/utterances, which is idempotent -- so retries are free.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from datetime import UTC, datetime
 
@@ -38,6 +39,57 @@ class TranscriptSink:
         self._lock = asyncio.Lock()
         self._flush_task: asyncio.Task | None = None
         self._closed = False
+        self._records: set[asyncio.Task] = set()
+        self._closing = asyncio.Event()
+
+    def record_responsibility(
+        self, *, accepted: bool, text_version: str, asked: str, question: str, words: str
+    ) -> None:
+        """The caller accepted or refused the responsibility for a risky question (#2906). The
+        answer to the caller does not wait for this."""
+        body = {
+            "client_event_id": str(ULID()),
+            "accepted": accepted,
+            "text_version": text_version,
+            "asked": asked,
+            "question": question,
+            "words": words,
+            "occurred_at": datetime.now(UTC).isoformat(),
+        }
+        logger.info("responsibility accepted=%s version=%s", accepted, text_version)
+        task = asyncio.create_task(self._post_responsibility(body))
+        self._records.add(task)
+        task.add_done_callback(self._records.discard)
+
+    async def _post_responsibility(self, body: dict) -> None:
+        error = "no client"
+        try:
+            for attempt in range(MAX_RETRIES):
+                if attempt:  # at the end of the call, there is no time for a long wait
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(self._closing.wait(), 2 ** (attempt - 1))
+                if self._state._http is None:
+                    break
+                try:
+                    r = await self._state._http.post(
+                        f"/v1/sessions/{self._state.session_id}/responsibility", json=body, timeout=10.0
+                    )
+                    r.raise_for_status()
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    # The type only: a message can hold the caller's words.
+                    error = type(exc).__name__
+                    logger.warning("responsibility record failed (attempt %d): %s", attempt + 1, error)
+        except asyncio.CancelledError:
+            self._record_lost(body, "cancelled")
+            raise
+        self._record_lost(body, error)
+
+    @staticmethod
+    def _record_lost(body: dict, error: str) -> None:
+        logger.error(
+            "responsibility record lost id=%s accepted=%s: %s", body["client_event_id"], body["accepted"], error
+        )
 
     def emit(
         self,
@@ -163,6 +215,8 @@ class TranscriptSink:
 
     async def flush_and_close(self) -> None:
         """Registered via ctx.add_shutdown_callback. Last chance to persist."""
+        self._closing.set()
+        records = list(self._records)
         self._closed = True
         if self._flush_task is not None and not self._flush_task.done():
             self._flush_task.cancel()
@@ -170,4 +224,4 @@ class TranscriptSink:
                 await self._flush_task
             except asyncio.CancelledError:
                 pass
-        await self.flush()
+        await asyncio.gather(self.flush(), *records)

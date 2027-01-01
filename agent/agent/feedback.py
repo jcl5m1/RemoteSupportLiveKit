@@ -323,17 +323,6 @@ CLOSING_PROMPTS = frozenset(
 PROMPTS = CLOSING_PROMPTS | {ASK, ASK_SHORT, ASK_AGAIN, CONFIRM, SAVED_MORE}
 
 
-# "The picture is freezing" is a usual comment. outage.py reads it as a cold person.
-_PICTURE_FREEZES = re.compile(
-    r"\b(app|picture|video|image|camera|screen|call|connection|voice|sound)\b[^.!?]{0,20}\bfreez\w+",
-    re.IGNORECASE,
-)
-
-
-def _is_danger(text: str) -> bool:
-    return outage.advice(_PICTURE_FREEZES.sub("-", text)) is not None
-
-
 class Phase(enum.Enum):
     IDLE = "idle"
     CONFIRM = "confirm"
@@ -485,9 +474,9 @@ class FeedbackFlow:
         return True
 
     def _needs_answer(self, text: str) -> bool:
-        """A danger, or a request for a person with other words around it. Those words can
+        """An emergency, or a request for a person with other words around it. Those words can
         be an emergency that the patterns do not know."""
-        if _is_danger(text):
+        if outage.is_emergency(text):
             return True
         return self._state.mode is not AgentMode.ASSISTED and find_wish(text) == (Wish.YES, True)
 

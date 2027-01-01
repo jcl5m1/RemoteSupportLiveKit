@@ -32,7 +32,7 @@ from livekit import agents, api, rtc
 from livekit.agents import Agent, AgentSession, llm, room_io
 from ulid import ULID
 
-from . import gemma, models, voice_tap
+from . import gemma, models, plan, voice_tap
 from .config import get_agent_settings
 from .control import ControlPlane
 from .failures import AnswerWatch, FailureReporter, wire_failure_sources
@@ -190,6 +190,10 @@ class SupportAgent(Agent):
         if self.feedback is not None and self.feedback.on_turn(new_message):
             raise agents.StopResponse()
 
+        if self._may_answer(new_message.text_content or ""):
+            before = turn_ctx.items if turn_ctx is not None else []
+            self._record_consent([*(i for i in before if i.id != new_message.id), new_message])
+
         # "I want to talk to a person": the answer is fixed text. With more words in the
         # turn, for example an emergency, the LLM answers first.
         if self.person_request is not None and self.person_request.on_turn(
@@ -222,6 +226,18 @@ class SupportAgent(Agent):
                 )
         if self._watch is not None:
             self._watch.expect_answer()
+
+    def _record_consent(self, items: list) -> None:
+        """Only for a complete turn. An early request can be for half of a sentence."""
+        risk = plan.risk(items)
+        if risk.says in ("yes", "no", "person"):
+            self._sink.record_responsibility(
+                accepted=risk.says == "yes",
+                text_version=plan.RISK_TEXT_VERSION,
+                asked=plan.RISK_QUESTION,
+                question=risk.question,
+                words=risk.words,
+            )
 
 
 @server.rtc_session(agent_name="support-agent")
@@ -410,6 +426,7 @@ async def _run_session(
         end_question_open=agent.join_notice.question_open,
         unanswered=lambda: has_unanswered(agent.chat_ctx),
         earlier=lambda: earlier_alert(agent.chat_ctx),
+        offered=lambda text: plan.asks_for_person(agent.chat_ctx.items, text),
     )
     agent.person_request.attach()
     llm_guard.person_request = agent.person_request

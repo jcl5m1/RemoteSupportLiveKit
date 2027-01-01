@@ -337,6 +337,7 @@ class PersonRequest:
         end_question_open: Callable[[], bool] = lambda: False,
         unanswered: Callable[[], bool] = lambda: False,
         earlier: Callable[[], Earlier] = lambda: Earlier.NO,
+        offered: Callable[[str], bool] = lambda _: False,
     ) -> None:
         self._state = state
         self._session = session
@@ -347,6 +348,7 @@ class PersonRequest:
         self._end_question_open = end_question_open
         self._unanswered = unanswered
         self._earlier = earlier
+        self._offered = offered  # is this a yes to the person of plan.RISK_QUESTION? (#2906)
         self._asking: asyncio.Task | None = None
         self._timer: asyncio.Task | None = None
         self._speech: asyncio.Task | None = None
@@ -403,6 +405,8 @@ class PersonRequest:
                 return Wish.NO, others
             if first in _SAY_YES:
                 return Wish.YES, others
+        if self._offered(text):
+            return Wish.YES, False
         return (wish, True) if wish is Wish.ASK else (None, True)
 
     def on_turn(self, text: str) -> bool:
@@ -483,6 +487,9 @@ class PersonRequest:
             self._tell(UNKNOWN, after=before if after_answer else None)
             raise
 
+    # Two places know that no person comes. The next work item (an appointment by email, after
+    # #2906) starts there: ``_result`` with "nobody_on_duty" or "not_reached" (nobody is
+    # available), and ``_no_answer`` (nobody joined in time).
     def _result(self, result: dict, *, gate: bool = False, after: int | None = None) -> None:
         text = answer(result["state"], result["people"])
         if result["state"] in ("alerted", "waiting"):

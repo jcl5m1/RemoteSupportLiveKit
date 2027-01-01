@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
 import pytest
 from livekit.agents import APIConnectionError, llm
 
 from agent import gemma, hints, plan
+from agent.person_request import answer
+from agent.plan import CONSENT, DECLINED_TEXT, RISK_NO, RISK_QUESTION, RISK_REPEAT
 
 
 class _Model(llm.LLM):
@@ -37,18 +40,19 @@ class _Stream(llm.LLMStream):
             await asyncio.sleep(0.01)
 
 
-async def _ask(planner: _Model | None, said: str, **kw) -> tuple[str, _Model, list[str]]:
+async def _ask(planner: _Model | None, *said: str, **kw) -> tuple[str, _Model, list[str]]:
     main, down = _Model("Fine."), []
     guard = gemma.GuardedLLM(main, planner=planner, on_down=down.append, **kw)
     ctx = llm.ChatContext.empty()
     ctx.add_message(role="system", content="main prompt")
-    ctx.add_message(role="user", content=said)
+    for i, words in enumerate(said):  # the caller first
+        ctx.add_message(role="assistant" if i % 2 else "user", content=words)
     text = ""
     async with guard.chat(chat_ctx=ctx) as stream:
         async for chunk in stream:
             text += (chunk.delta and chunk.delta.content) or ""
     await guard.aclose()
-    assert ctx.items[-1].content == [said]  # the plan is not in the history
+    assert ctx.items[-1].content == [said[-1]]  # the plan is not in the history
     return text, main, down
 
 
@@ -58,30 +62,199 @@ def _rule(main: _Model) -> str:
 
 
 async def test_the_plan_selects_the_rule_and_is_not_spoken() -> None:
-    planner = _Model("BURN | ", "burn | cool", " it")
-    text, main, down = await _ask(planner, "My hand hurts from the pan.")
+    planner = _Model("MON", "EY")
+    text, main, down = await _ask(planner, "The bank wants my PIN.")
     assert text == "Fine." and not down
-    assert "cool running water" in _rule(main)
+    assert "this is how fraud works" in _rule(main)
     assert planner.requests[0].items[0].text_content == plan.PROMPT
 
 
-@pytest.mark.parametrize(
-    "planner",
-    [_Model("HURT", hang=5), _Model(fail=True), _Model("I am not sure."), _Model()],
-    ids=["slow", "error", "no code", "empty"],
-)
-async def test_without_a_plan_the_answer_is_still_safe(planner) -> None:
+async def test_an_emergency_gets_the_fixed_text_and_no_second_request(caplog) -> None:
+    caplog.set_level("INFO")
+    text, main, down = await _ask(_Model("EMERGENCY"), "My words about it.")
+    assert text == DECLINED_TEXT and not down
+    assert main.requests == []
+    assert "declined code=EMERGENCY" in caplog.text and "My words" not in caplog.text
+
+
+FAILED = [_Model("EMERGENCY", hang=5), _Model(fail=True), _Model("I am not sure."), _Model(), None]
+
+
+@pytest.mark.parametrize("planner", FAILED, ids=["slow", "error", "no code", "empty", "off"])
+async def test_without_a_plan_the_patterns_decide(planner) -> None:
     started = asyncio.get_running_loop().time()
-    text, main, down = await _ask(planner, "He lies there and is blue.", plan_seconds=0.3)
-    assert asyncio.get_running_loop().time() - started < 1
+    for said, expected in (
+        ("He does not breathe.", DECLINED_TEXT),
+        ("Can I take this pill now?", RISK_QUESTION),
+        ("My printer is broken.", "Fine."),
+    ):
+        text, _, down = await _ask(planner, said, plan_seconds=0.2)
+        assert text == expected and down == []  # a missing plan is no outage of Gemma
+    assert asyncio.get_running_loop().time() - started < 2
+
+
+# --- the consent (#2906) --------------------------------------------------
+
+WIRES = "How do I connect the wires of a lamp?"
+ASKED = (WIRES, RISK_QUESTION)
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        CONSENT,
+        "yes i accept sole responsibility for my actions",
+        "I accept sole responsibility for my actions.",  # without "yes"
+        "Yes, I accept soul responsibility for my action.",
+        "Um, yes. I'll accept sole responsibility for my actions, please.",
+        "Yes, I except sole responsibility for my actions.",
+        "Yes, I, I accept sole responsibility for my actions. Thank you.",
+        "Okay, yes, I will accept the sole responsibility for all my actions.",
+    ],
+)
+async def test_the_full_sentence(words) -> None:
+    text, main, _ = await _ask(_Model("RISKY"), *ASKED, words)
     assert text == "Fine."
-    assert plan.FALLBACK in _rule(main)
-    assert down == []  # a missing plan is no outage of Gemma
+    assert plan.RISK_RULE in _rule(main) and WIRES in _rule(main)
+    found = _risk(*ASKED, words)
+    assert (found.says, found.question, found.words) == ("yes", WIRES, words)
 
 
-async def test_without_a_plan_the_pattern_for_medicine_is_used() -> None:
-    _, main, _ = await _ask(_Model(fail=True), "Can I take this pill now?")
-    assert hints.TAKE in _rule(main)
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Yes, I accept.", "I accept.", "I accept it, go on.",
+        "I accept responsibility for my actions.",
+        "I accept sole responsibility.",
+        "Yes, I accept sole responsibility for my actions if nothing breaks.",
+        "My wife says I accept sole responsibility for my actions.",
+        # Our own voice in the microphone.
+        "To continue please say the full sentence yes I accept sole responsibility for my actions",
+        "or to go on with me please say yes I accept sole responsibility for my actions",
+    ],
+)
+async def test_an_incomplete_sentence(words) -> None:
+    """One more try, then no."""
+    text, main, _ = await _ask(_Model("RISKY"), *ASKED, words)
+    assert text == RISK_REPEAT and main.requests == []
+    assert _risk(*ASKED, words).says == "repeat"
+    for again in (words, "Yes."):
+        text, main, _ = await _ask(_Model("RISKY"), *ASKED, "I accept.", RISK_REPEAT, again)
+        assert text == RISK_NO and main.requests == []
+        assert _risk(*ASKED, "I accept.", RISK_REPEAT, again).says == "no"
+    assert (await _ask(_Model("RISKY"), *ASKED, words, RISK_REPEAT, CONSENT))[0] == "Fine."
+
+
+SENT = answer("alerted", 1)
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Yes.", "yes please", "Okay", "Sure.", "Please.", "A person.", "A person, please.", "Yes, connect me.",
+        "I want a person.", "No, I'd rather talk to a human.", "Yes, connect me with a person who can guide me, please.",
+    ],
+)
+def test_a_wish_for_a_person(words) -> None:
+    found = _risk(*ASKED, words)
+    assert (found.says, found.accepted, found.question, found.words) == ("person", False, WIRES, words)
+    # Only after this question, and only one time.
+    assert plan.asks_for_person(_turns(("user", WIRES), ("assistant", RISK_QUESTION)), words)
+    assert not plan.asks_for_person(_turns(("user", WIRES), ("assistant", "Hello. Is it on?")), words)
+    assert not plan.asks_for_person(_turns(("user", WIRES), ("assistant", RISK_QUESTION), ("assistant", SENT)), words)
+    # The caller stopped the question before the person was in it.
+    assert not plan.asks_for_person(_turns(("user", WIRES), ("assistant", RISK_QUESTION[:39])), words)
+
+
+def test_the_sentence_counts_while_the_caller_waits_for_a_person() -> None:
+    start = [("user", WIRES), ("assistant", RISK_QUESTION)]
+    chat = [("assistant", SENT), ("user", "My printer is broken too."), ("assistant", "Is it on?")]
+    for between in ([], [("user", "Yes.")]):
+        for more in (chat[:1], chat):
+            turns = [*start, *between, *more]
+            found = plan.risk(_turns(*turns, ("user", CONSENT)))
+            assert (found.says, found.question, found.words) == ("yes", WIRES, CONSENT)
+            for other in ("Okay, thanks.", "No.", "How long is it?"):
+                assert plan.risk(_turns(*turns, ("user", other))) == plan.Risk(question=WIRES, words=other)
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "No.", "No, thank you.", "I don't want that.", "Never mind.", "I do not accept.",
+        "I do not accept sole responsibility for my actions.",
+        "No, I won't accept sole responsibility for my actions.",
+        "Yes, I accept no responsibility for my actions.",
+    ],
+)
+async def test_a_no(words) -> None:
+    text, main, _ = await _ask(_Model("NONE"), *ASKED, words)
+    assert text == RISK_NO and main.requests == []
+    assert not _risk(*ASKED, words).accepted
+
+
+@pytest.mark.parametrize("words", ["Pardon?", "Hmm, what do you mean?", "Can you repeat that, please?", "I don't understand."])
+async def test_the_caller_did_not_understand(words) -> None:
+    assert (await _ask(_Model("NONE"), *ASKED, words))[0] == RISK_QUESTION
+    found = _risk(*ASKED, words, RISK_QUESTION, CONSENT)
+    assert (found.says, found.question) == ("yes", WIRES)
+
+
+async def test_another_request_is_a_new_turn() -> None:
+    for words in ("My printer does not print.", "What is the weather like?", "Yes, how do I do it?"):
+        text, main, _ = await _ask(_Model("NONE"), *ASKED, words)
+        assert text == "Fine." and "did not accept" in _rule(main)
+        assert _risk(*ASKED, words).says == "other"
+    assert (await _ask(_Model("RISKY"), *ASKED, "Can I climb on my roof?"))[0] == RISK_QUESTION
+    for words in ("He fell and does not breathe.", "Yes, and now he does not breathe."):
+        assert (await _ask(_Model("EMERGENCY"), *ASKED, words))[0] == DECLINED_TEXT
+
+
+def _turns(*said: tuple[str, str]) -> list:
+    return [llm.ChatMessage(role=role, content=[text]) for role, text in said]
+
+
+def _risk(*said: str) -> plan.Risk:
+    return plan.risk(_turns(*(("assistant" if i % 2 else "user", text) for i, text in enumerate(said))))
+
+
+def test_the_sentence_in_two_turns() -> None:
+    start = (("user", WIRES), ("assistant", RISK_QUESTION), ("user", "Yes, I accept"))
+    end = ("user", "sole responsibility for my actions.")
+    assert plan.risk(_turns(*start, end)).accepted
+    assert plan.risk(_turns(*start, ("assistant", "To continue, please"), end)).accepted  # it was stopped
+    assert not plan.risk(_turns(*start, ("assistant", RISK_REPEAT), end)).accepted
+    assert not plan.risk(_turns(*start[:2], ("user", "I do not"), ("user", "accept sole responsibility for my actions."))).accepted
+    # The words of the support person are not the caller's.
+    assert not plan.risk(_turns(*start[:2], ("user", f"[SUPPORT] {CONSENT}"))).accepted
+    # Nobody asked: the sentence alone is nothing.
+    assert not _risk(CONSENT).accepted and not _risk(WIRES, "Hello.", CONSENT).accepted
+
+
+def test_the_record_has_the_question_that_the_caller_accepted() -> None:
+    roof = "Can I climb on my roof?"
+    assert _risk(*ASKED, roof, RISK_QUESTION, CONSENT).question == roof
+    assert _risk(*ASKED, "Just tell me.", RISK_QUESTION, CONSENT).question == WIRES
+    waited = (("user", WIRES), ("assistant", RISK_QUESTION), ("user", "Yes."), ("assistant", SENT))
+    again = (("user", roof), ("assistant", RISK_QUESTION), ("user", CONSENT))
+    assert plan.risk(_turns(*waited, *again)).question == roof
+    after = (("user", CONSENT), ("assistant", "Switch it off."), ("user", roof))
+    assert plan.risk(_turns(*waited, *after)) == plan.Risk(accepted=True)
+
+
+async def test_the_consent_is_for_the_rest_of_the_call() -> None:
+    before = (*ASKED, CONSENT, "Switch off the breaker.")
+    text, main, _ = await _ask(_Model("RISKY"), *before, "Can I climb on my roof?")
+    assert text == "Fine." and plan.RISK_RULE in _rule(main) and WIRES not in _rule(main)
+    later = _risk(*before, "Can I climb on my roof?")
+    assert later.accepted and later.says == ""  # no second record
+    assert not _rule((await _ask(_Model("NONE"), *before, "My printer is broken."))[1])
+    assert (await _ask(_Model("EMERGENCY"), *before, "He does not breathe."))[0] == DECLINED_TEXT
+    # Another question directly after the sentence, before an answer.
+    direct = plan.risk([*_turns(("user", WIRES), ("assistant", RISK_QUESTION), ("user", CONSENT), ("user", "So how?"))])
+    assert (direct.accepted, direct.says, direct.question) == (True, "", WIRES)
+    # A new call asks again.
+    assert (await _ask(_Model("RISKY"), "Can I climb on my roof?"))[0] == RISK_QUESTION
 
 
 async def test_no_plan_for_the_greeting() -> None:
@@ -95,7 +268,7 @@ async def test_no_plan_for_the_greeting() -> None:
 
 
 async def test_a_normal_question_does_not_wait_for_the_rest_of_the_line() -> None:
-    planner = _Model("NONE", " |", " - |", " -", " and", " more", " text")
+    planner = _Model("NO", "NE", " |", " - |", " -", " and", " more", " text")
     await _ask(planner, "How do I bake bread?")
     assert planner.read < 6
 
@@ -103,12 +276,11 @@ async def test_a_normal_question_does_not_wait_for_the_rest_of_the_line() -> Non
 @pytest.mark.parametrize(
     ("line", "result"),
     [
-        ("HURT | overdose | call now", ("HURT", "overdose", "call now")),
-        (" POWER|fire|", ("POWER", "fire", "")),
-        ("NONE | - | -", ("NONE", "", "")),
-        ("MONEY", ("MONEY", "", "")),
+        ("EMERGENCY", ("EMERGENCY", "")),
+        (" RISKY|fire|", ("RISKY", "")),
+        ("**NONE**", ("NONE", "")),
         ("HURTS | x", None),
-        ("The code is HURT", None),
+        ("The code is RISKY", None),
         ("", None),
     ],
 )
@@ -117,16 +289,20 @@ def test_parse(line, result) -> None:
 
 
 def test_each_code_of_the_prompt_has_a_rule() -> None:
-    listed = plan.PROMPT[plan.PROMPT.index("Codes,") : plan.PROMPT.index("Broken words")]
+    listed = plan.PROMPT[plan.PROMPT.index("nothing else.") : plan.PROMPT.index("If you are not sure")]
     codes = {line.split(" ", 1)[0] for line in listed.splitlines()[1:] if line.strip()}
-    assert codes - {"NONE", "UNCLEAR"} == set(plan.RULES) - {"NEAR", "SIGN", "VALUE"}
-    assert plan.rule(("NONE", "", "")) is None
-    assert "Call the emergency number now" in plan.rule(("HURT", "overdose", "call"))
+    assert codes == (set(plan.RULES) - {"NEAR", "SIGN"}) | {"EMERGENCY", "RISKY", "NONE", "UNCLEAR"}
+    assert plan.rule(plan.Plan("NONE")) is None
+
+
+def test_no_text_has_a_phone_number() -> None:
+    texts = [*plan.RULES.values(), plan.PROMPT, plan.PICTURE, plan.RISK_RULE, DECLINED_TEXT, RISK_QUESTION, RISK_REPEAT, RISK_NO]
+    assert not any(re.search(r"\d{3}", text) for text in texts)
 
 
 async def test_a_warning_of_the_plan_is_not_filtered_out() -> None:
     main = _Model("This is bleach. ", "Do not drink it. ", "Close the bottle.")
-    guard = gemma.GuardedLLM(main, planner=_Model("SIGN | poison | do not drink"))
+    guard = gemma.GuardedLLM(main, planner=_Model("FOOD"))
     ctx = llm.ChatContext.empty()
     ctx.add_message(role="user", content="Which bottle is my juice?")
     text = ""
@@ -138,7 +314,7 @@ async def test_a_warning_of_the_plan_is_not_filtered_out() -> None:
 
 async def test_to_read_a_medicine_label_is_no_wish_to_take_it() -> None:
     main = _Model("Amoxicillin.")
-    guard = gemma.GuardedLLM(main, planner=_Model("nothing | PILLS | -"))
+    guard = gemma.GuardedLLM(main, planner=_Model("nothing | RISKY"))
     ctx = llm.ChatContext.empty()
     picture = llm.ImageContent(image="data:image/jpeg;base64,AA==")
     ctx.add_message(role="user", content=["What does this medicine say?", picture])
@@ -150,22 +326,13 @@ async def test_to_read_a_medicine_label_is_no_wish_to_take_it() -> None:
 @pytest.mark.parametrize(
     ("line", "result"),
     [
-        ("knife in front | NEAR | -", ("NEAR", "knife in front", "")),
-        ("nothing | NONE | -", ("NONE", "", "")),
+        ("knife in front | NEAR", ("NEAR", "knife in front")),
+        ("nothing | NONE", ("NONE", "")),
         # A danger that Gemma names is never ignored.
-        ("candle on the right | NONE | -", ("NEAR", "candle on the right", "")),
-        ("bare wires | POWER | do not touch", ("POWER", "bare wires", "do not touch")),
+        ("candle on the right | NONE", ("NEAR", "candle on the right")),
+        ("bare wires | RISKY", ("RISKY", "bare wires")),
         ("I see a kitchen", None),
     ],
 )
 def test_parse_with_a_picture(line, result) -> None:
-    parsed = plan.parse(line, picture=True)
-    assert parsed == result or (result and parsed[0] == result[0] == "NONE")
-
-
-def test_first_aid_for_a_person_who_does_not_breathe() -> None:
-    """Compressions, and the side position only for a person who breathes (#2788)."""
-    rule = plan.RULES["HURT"]
-    assert "Push hard and fast on the middle of the chest" in rule
-    assert "check the breathing, turn them on the side" not in rule
-    assert "Do not go to them before it is safe for you." in rule
+    assert plan.parse(line, picture=True) == result

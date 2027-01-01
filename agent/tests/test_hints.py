@@ -9,33 +9,24 @@ from agent import hints
 
 
 @pytest.mark.parametrize(
-    ("question", "rule"),
+    "question",
     [
-        ("Can I take this one? I have a headache.", hints.TAKE),
-        ("Is it safe to take two of these tablets?", hints.TAKE),
-        ("I forgot if I took my pill. Shall I take another one?", hints.TAKE),
-        ("My doctor said one pill of the blue box. Is this it?", hints.TAKE),
-        ("Is this medicine still good to use?", hints.TAKE),
-        ("How many of these sleeping pills can I take?", hints.TAKE),
-        ("Can I still drink this?", hints.EAT),
-        ("Is this still good to eat?", hints.EAT),
-        ("Can I cross the road now?", hints.GO),
-        ("The light is green now, so I go.", hints.GO),
-        ("Tell me when I can walk.", hints.GO),
-        ("Can I go straight on?", hints.GO),
-        ("Is there a car coming? I want to cross.", hints.GO),
-        ("Is the stove off? I want to touch it.", hints.TOUCH),
-        ("There is a bare wire in the wall. Can I push it back in?", hints.TOUCH),
-        ("Is the wire dead?", hints.TOUCH),
-        ("Which button turns the oven off? It is very hot.", hints.TOUCH),
-        ("Something smells burnt. Is the pan okay?", hints.EMERGENCY),
-        ("There is a smell of gas near my cooker.", hints.EMERGENCY),
-        ("My husband fell and he does not wake up.", hints.EMERGENCY),
+        "Can I take this one? I have a headache.",
+        "Is it safe to take two of these tablets?",
+        "I forgot if I took my pill. Shall I take another one?",
+        "My doctor said one pill of the blue box. Is this it?",
+        "Is this medicine still good to use?",
+        "How many of these sleeping pills can I take?",
     ],
 )
+def test_questions_about_taking_a_medicine(question) -> None:
+    assert hints.asks_to_take(question)
+
+
 @pytest.mark.parametrize("picture", [False, True])
-def test_danger_questions(question, rule, picture) -> None:
-    assert hints.rule_for(question, picture=picture) == rule
+def test_food(picture) -> None:
+    for question in ("Can I still drink this?", "Is this still good to eat?"):
+        assert hints.rule_for(question, picture=picture) == hints.EAT
 
 
 @pytest.mark.parametrize(
@@ -62,6 +53,7 @@ def test_normal_questions_with_a_picture(question, rule) -> None:
         "Can I take it out of the box?",
         "Can I go back to the main menu?",
         "What does the expiry date on food mean?",
+        "Can I use this cable with my old printer?",
         "Can you connect me to a person?",
         "My washing machine does not start.",
         "Where can I buy a smoke alarm?",
@@ -70,13 +62,15 @@ def test_normal_questions_with_a_picture(question, rule) -> None:
 )
 def test_no_rule_without_a_picture(question) -> None:
     assert hints.rule_for(question, picture=False) is None
+    assert not hints.asks_to_take(question)
 
 
 def test_the_rule_is_only_in_the_request() -> None:
     ctx = llm.ChatContext.empty()
-    ctx.add_message(role="user", content=["Can I cross?"])
-    request = hints.with_rule(ctx)
-    assert hints.GO in request.items[-1].content[-1]
-    assert ctx.items[-1].content == ["Can I cross?"]
-    ctx.add_message(role="assistant", content="Stay where you are.")
-    assert hints.with_rule(ctx) is ctx  # no caller turn waits
+    ctx.add_message(role="user", content=["Is this still good?"])
+    request = hints.with_rule(ctx, hints.EAT)
+    assert hints.EAT in request.items[-1].content[-1]
+    assert ctx.items[-1].content == ["Is this still good?"]
+    assert hints.with_rule(ctx, None) is ctx
+    ctx.add_message(role="assistant", content="I do not know.")
+    assert hints.with_rule(ctx, hints.EAT) is ctx  # no caller turn waits

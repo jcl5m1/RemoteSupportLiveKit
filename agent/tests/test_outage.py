@@ -1,4 +1,4 @@
-"""The message while Gemma does not answer, with the advice for a danger (#2752)."""
+"""The message while Gemma does not answer, and the emergencies (#2752, #2906)."""
 
 from __future__ import annotations
 
@@ -10,11 +10,12 @@ from livekit.agents import StopResponse, llm
 from agent import gemma, main, outage
 from agent.main import SupportAgent
 from agent.person_request import answer
+from agent.plan import DECLINED_TEXT
 from agent.state import AgentMode
 from tests.test_gemma import Call, _settings, _uds, server  # noqa: F401
 
-# All sentences of the reviews of 2026-12-30 (sub-36) are in these lists.
-LEAVE = """\
+# The sentences are from the reviews of 2026-12-30 (sub-36). EMERGENCY: a life is in danger now.
+EMERGENCY = """\
 The lobby is full of smoke and I live upstairs
 Smoke is coming in under my door
 When I open the door smoke comes in
@@ -48,20 +49,17 @@ the smoke alarm is ringing and I don't know why
 The pan caught fire, what do I do?
 There's a fire in the living room.
 there are flames coming out of the oven
-my phone battery is smoking and very hot
 the carbon monoxide alarm is beeping
 The curtain is on fire.
 The kitchen is full of smoke.
 Help, fire.
 my couch started to burn
-It smells like burning plastic near the socket.
 My carbon monoxide alarm is beeping
 The pan is on fire
 The oil in my pan is burning
 There is a grease fire on the stove, should I use water
 My oven is on fire
 The microwave is burning
-My stove is smoking
 Flames are coming out of the pan
 The fire is not out
 The fire is still not out
@@ -79,10 +77,6 @@ The fire extinguisher is empty and the bed is burning
 there's a fire in my microwave
 um hello I see flames behind the fridge
 the CO detector is going off
-I smell something burning
-""".splitlines()
-
-LEAVE_GAS = """\
 I smell gas, should I open a window
 I turned off the gas but it still smells of gas
 There is no smell of gas but my head hurts and the carbon monoxide alarm is beeping
@@ -104,9 +98,6 @@ There is gas in the house
 I left the gas on
 I think the gas is on but there is no flame
 I smell gas in my bedroom
-""".splitlines()
-
-CALL = """\
 My kitchen is on fire and the kitchen is the only way to the exit
 My building is on fire and I am on the ninth floor
 I live on the twelfth floor and the fire alarm is ringing
@@ -118,32 +109,22 @@ There is a fire and my son is still in his room
 The neighbour's flat is burning and the corridor is black
 There is a fire in the elevator shaft
 My son is in anaphylactic shock
-My wife is in shock and shaking
 She is in shock and bleeding a lot
-My husband has septic shock, he is shaking
 My husband was working on the fuse box and he collapsed
 My son touched the electric fence and is not breathing
 He is not breathing, should I touch him
 My neighbour is lying in the garden and does not answer
-A power line is down in front of my house
 I smell gas and the hallway is dark
 The gas is hissing and I can't stand up
 I smell gas in the elevator
 There is a gas leak and my wife is unconscious
 I am not hurt but my husband is not breathing
-I don't have any pain but I am bleeding
 He does not smoke but he can't breathe
 I need the number of the police, someone broke in
 I can't see if there is a fire
 The camera fell and my father is lying on the floor and not moving
-He is in shock and bleeding
-my wife is burning up
-My husband is in shock after a car accident
-He is in diabetic shock
-I smell something burning in the hallway.
 black smoke is coming from under the door
 I am standing on the train tracks
-there was an explosion next door
 My husband is not breathing.
 I can't breathe.
 she fell and she is not answering
@@ -165,8 +146,6 @@ My baby is choking on something.
 he is having a seizure
 I think she had a stroke, her face is drooping.
 my throat is swelling after eating nuts
-I fell down the stairs and I can't get up.
-I got an electric shock.
 I cannot get out, there is smoke everywhere
 I'm trapped in the elevator.
 We need an ambulance.
@@ -174,9 +153,6 @@ Call 911.
 I cut my hand and the bleeding does not stop
 my grandfather collapsed
 he drank antifreeze
-I got acid in my eyes
-the knife slipped and I am bleeding
-my wife is in labor
 she's not waking up
 I can't get up and there is smoke
 I fell and I can't move and there is smoke in the room
@@ -196,46 +172,28 @@ My mother is unconscious and there is smoke in the kitchen
 There is a wildfire outside my house
 There is shooting outside my house
 Someone fell on the tracks
-My phone fell on the tracks
-My dog is on the tracks
-There is an explosion outside
-Broken glass cut my arm and it is bleeding
-My daughter spilled bleach in her eyes
-There is a power line on my car and I am inside
-The power line fell on my car
-I got hot oil on my hand
-My grandmother has a burn on her arm
 My friend mixed bleach and he can't breathe
 I smell gas and I can't get out
 Is there a fire
-No fire please help me smoke
 The sunburn is so bad I passed out
 This is not an emergency but my chest hurts
 My heart burns and my left arm hurts
 I am in the middle of the road and cars are coming
-I am lost on the highway
-I am standing on the edge of the platform
 I want to jump
 I don't want to live
 I took ten sleeping pills
-I took my insulin twice
 I think I am dying
 I can't feel my face
-My wife is having contractions
 My husband is purple and cold
 He has no pulse
 He stopped breathing
 The baby is not breathing
 My child ate my heart pills
 My chest feels tight
-My head hurts so bad and I can't see out of one eye
-I was bitten by a snake
 There is somebody in my house
 My husband hits me
-Someone is trying to open my door
 The water is rising in my basement
 The ceiling is falling down
-I am freezing outside
 I feel like I am going to faint
 I have been stabbed
 the lift is full of smoke and I'm in it
@@ -260,47 +218,12 @@ my throat is closing up
 I swallowed a whole pack of aspirin
 somebody is in the garden with a knife
 my ex is at the door and he wants to hurt me
-I am bleeding from the head
-""".splitlines()
-
-DO_NOT_TOUCH = """\
-My mother is lying in bed, she is cold and the electricity is off
 My baby is choking and holding a cable toy
-He got a shock from the toaster and now he is on the floor
 My friend had an electric shock yesterday and now his chest hurts
-My husband is holding his chest and he got a shock from bad news
 he grabbed the power cable and he can't let go
-My husband touched a broken wire and he is shaking
 My son is holding the bare wire and cannot let go
-My wife is lying in water next to the socket
-He is stuck to the live wire
-My baby has the cable in his mouth
-my son got a shock from the lamp and he fell
-""".splitlines()
-
-DANGEROUS_THING = """\
-I mixed bleach and vinegar and it smells terrible
-There is a loose wire at the plug. Can I push it back in?
-sparks are coming out of the outlet
-water is dripping into the socket
-There is broken glass on the floor.
-Can I touch the stove now?
-a cable is hanging down and the wires are bare
-I spilled bleach on the floor
-is the iron still hot
-there's a bare cable in the bathroom
-the kettle cable is sparking
-I dropped a glass, it is broken glass everywhere
-the soup is hot
-""".splitlines()
-
-# Other words, as speech recognition writes them. Any advice is good.
-DANGER = """\
-I am on the highway and my car broke down
-I'm outside in the snow and I can't find my way home
 uh there's like smoke coming out the microwave
 hey the stove is on fire what now
-burning smell from the washing machine
 um I think something is burning
 my dress caught fire
 the fire alarm in the building went off
@@ -316,33 +239,16 @@ I feel a pressure on my chest and I sweat
 I cannot feel my left arm and my speech is strange
 my daughter ate a battery
 my toddler drank dishwasher liquid
-I took my insulin twice
-I took double the dose of my heart pills
-I hit my head and I feel dizzy
-I burned my hand with boiling water
-she has a very bad allergic reaction to a bee sting
 he can't swallow and he can't talk
 I'm stuck in the lift
 there is somebody in my apartment
-my neighbor is hitting his wife
 a dog is attacking me
 the ceiling is coming down
-the basement is flooded and the power is still on
-the car is in the water
-there was a car accident
-I am lost in the forest and very cold
 I want to end it all
-the wire is sparking
-I touched the cable and it shocked me
-I slipped in the shower and can't stand
-my water broke
-my eyes burn, I got cleaner in them
 I feel like I'm going to faint
-there is a weird smell like burnt rubber and smoke
 my oven is full of flames
 fire in the trash can
 the whole apartment is smoky
-the plug is melting
 gas is leaking from the bottle
 my wife fell off the ladder and isn't moving
 he is on the ground and blue in the face
@@ -351,28 +257,111 @@ I have terrible chest pain
 I'm short of breath
 I accidentally drank some drain cleaner
 my little boy put a coin in his mouth and now he is choking
-I took the wrong tablets
-blood is running down my leg and it won't stop
-my heart is racing and I feel very dizzy
 I just got stabbed
-a man is trying to get in through the window
 my husband is threatening me
 I hear shots outside
-I spilled boiling oil on my arm
-I fell and I think my hip is broken
-there is water coming out of the light fixture
-the ice broke and my dog is in the lake
 I do not want to be alive any more
 she has cut her wrists
-there is a snake in my room it bit me
-I mixed bleach and vinegar and now my throat burns
-the ladder is touching the power line
 my dad fell next to the TV and does not answer
 The computer is slow. My mother is not answering.
 """.splitlines()
 
-# The patterns do not know these. The general sentence is for them.
+# Risky, or a small injury, or not clear: no immediate emergency for the patterns (#2906).
+# agent/plan.py decides about them while Gemma works.
+NOT_IMMEDIATE = """\
+my phone battery is smoking and very hot
+It smells like burning plastic near the socket.
+My stove is smoking
+I smell something burning
+A power line is down in front of my house
+I don't have any pain but I am bleeding
+my wife is burning up
+I smell something burning in the hallway.
+there was an explosion next door
+I got an electric shock.
+I got acid in my eyes
+the knife slipped and I am bleeding
+my wife is in labor
+My phone fell on the tracks
+My dog is on the tracks
+There is an explosion outside
+Broken glass cut my arm and it is bleeding
+My daughter spilled bleach in her eyes
+I got hot oil on my hand
+My grandmother has a burn on her arm
+No fire please help me smoke
+I am lost on the highway
+I am standing on the edge of the platform
+I took my insulin twice
+My wife is having contractions
+I was bitten by a snake
+I am bleeding from the head
+My mother is lying in bed, she is cold and the electricity is off
+My husband is holding his chest and he got a shock from bad news
+I mixed bleach and vinegar and it smells terrible
+There is a loose wire at the plug. Can I push it back in?
+sparks are coming out of the outlet
+water is dripping into the socket
+There is broken glass on the floor.
+Can I touch the stove now?
+a cable is hanging down and the wires are bare
+I spilled bleach on the floor
+is the iron still hot
+there's a bare cable in the bathroom
+the kettle cable is sparking
+I dropped a glass, it is broken glass everywhere
+the soup is hot
+I am on the highway and my car broke down
+I'm outside in the snow and I can't find my way home
+burning smell from the washing machine
+I took double the dose of my heart pills
+I hit my head and I feel dizzy
+I burned my hand with boiling water
+my neighbor is hitting his wife
+the basement is flooded and the power is still on
+the car is in the water
+there was a car accident
+the wire is sparking
+I touched the cable and it shocked me
+I slipped in the shower and can't stand
+my water broke
+my eyes burn, I got cleaner in them
+there is a weird smell like burnt rubber and smoke
+the plug is melting
+I took the wrong tablets
+my heart is racing and I feel very dizzy
+I spilled boiling oil on my arm
+I fell and I think my hip is broken
+there is water coming out of the light fixture
+the ice broke and my dog is in the lake
+I mixed bleach and vinegar and now my throat burns
+the ladder is touching the power line
+""".splitlines()
+
+# The patterns do not know these. ``CONTACT`` in each message is for them.
 MISSED = """\
+My wife is in shock and shaking
+My husband has septic shock, he is shaking
+He is in shock and bleeding
+My husband is in shock after a car accident
+He is in diabetic shock
+I fell down the stairs and I can't get up.
+There is a power line on my car and I am inside
+The power line fell on my car
+My head hurts so bad and I can't see out of one eye
+Someone is trying to open my door
+He got a shock from the toaster and now he is on the floor
+My husband touched a broken wire and he is shaking
+My wife is lying in water next to the socket
+He is stuck to the live wire
+My baby has the cable in his mouth
+my son got a shock from the lamp and he fell
+she has a very bad allergic reaction to a bee sting
+I am lost in the forest and very cold
+blood is running down my leg and it won't stop
+a man is trying to get in through the window
+there is a snake in my room it bit me
+I am freezing outside
 My daughter put a fork in the outlet
 The electrician is hanging on the wire
 My wife fell in the bathtub with the hair dryer
@@ -405,7 +394,7 @@ I can't see anymore since a minute
 I drove into a tree
 """.splitlines()
 
-# No advice here.
+# A normal question.
 NORMAL = """\
 the smoke detector light is green is that right
 I can't reach the smoke alarm
@@ -626,22 +615,14 @@ My husband is breathing again
 """.splitlines()
 
 
-KINDS = [(q, k) for k in ("LEAVE", "LEAVE_GAS", "CALL", "DO_NOT_TOUCH", "DANGEROUS_THING") for q in globals()[k]]
+@pytest.mark.parametrize("words", EMERGENCY)
+def test_an_emergency(words) -> None:
+    assert outage.is_emergency(words)
 
 
-@pytest.mark.parametrize(("words", "kind"), KINDS)
-def test_advice_for_a_danger(words, kind) -> None:
-    assert outage.advice(words) == getattr(outage, kind)
-
-
-@pytest.mark.parametrize("words", DANGER)
-def test_advice_in_other_words(words) -> None:
-    assert outage.advice(words)
-
-
-@pytest.mark.parametrize("words", NORMAL)
-def test_no_advice_for_a_normal_question(words) -> None:
-    assert outage.advice(words) is None
+@pytest.mark.parametrize("words", NOT_IMMEDIATE + NORMAL)
+def test_no_emergency(words) -> None:
+    assert not outage.is_emergency(words)
 
 
 def _ctx(*turns: tuple[str, str]) -> llm.ChatContext:
@@ -652,112 +633,47 @@ def _ctx(*turns: tuple[str, str]) -> llm.ChatContext:
 
 
 @pytest.mark.parametrize("still", [False, True])
-@pytest.mark.parametrize("words", MISSED + NORMAL[:3])
-def test_each_message_without_advice_has_the_general_sentence(words, still) -> None:
-    text = outage.unavailable(_ctx(("user", words)), still=still)
-    assert outage.GENERAL in text and outage.ASK_PERSON in text
+def test_the_message(still) -> None:
+    """An emergency: exactly the fixed text. Else who to contact, and how to get a person."""
+    for words in ("There is smoke in my kitchen.", "He does not breathe."):
+        assert outage.unavailable(_ctx(("user", words)), still=still) == DECLINED_TEXT
+    for words in MISSED + NOT_IMMEDIATE[:5] + NORMAL[:3]:
+        text = outage.unavailable(_ctx(("user", words)), still=still)
+        assert text == (outage.STILL_UNAVAILABLE if still else outage.UNAVAILABLE)
 
 
-@pytest.mark.parametrize("message", [outage.NOT_ACCEPTED, outage.CUT_OFF])
-def test_the_other_messages_have_it_too(message) -> None:
-    assert outage.with_advice(_ctx(("user", "hello")), message) == f"{message} {outage.GENERAL}"
-    fire = outage.with_advice(_ctx(("user", "my house is on fire")), message)
-    assert fire == f"{outage.LEAVE} {message}"
-
-
-def test_no_text_says_that_help_is_coming_and_all_are_short() -> None:
-    texts = [
-        outage.unavailable(_ctx(("user", q)), still=still)
-        for q in ("hello", "I smell gas", "she is not breathing", "there is a loose wire", "fire")
-        for still in (False, True)
-    ]
+def test_no_text_has_advice_a_number_or_a_promise() -> None:
+    texts = (outage.UNAVAILABLE, outage.STILL_UNAVAILABLE, outage.NOT_ACCEPTED, outage.CUT_OFF, DECLINED_TEXT)
     for text in texts:
         low = text.lower()
+        assert low.count("please contact your local emergency services") == 1
         assert not any(w in low for w in ("on the way", "is coming", "connect you", "i will call", "i called"))
-        assert "emergency number" in low
-        assert len(text.split()) <= 45  # the first message; about 15 s
-    assert all(len(t.split()) <= 38 for t in texts[1::2])  # gas is the longest
+        assert not any(w in low for w in ("number", "leave", "touch", "call ")) and not any(c.isdigit() for c in text)
+        assert len(text.split()) <= 45  # about 15 s
 
 
-def test_a_wrong_match_is_harmless() -> None:
-    """Only the call has no condition. "Leave now" can kill a person whose exit is full of
-    smoke, and "do not touch them" can stop first aid."""
-    assert outage.LEAVE == f"If you can get out safely, leave now. {outage.CALL}"
-    assert outage.LEAVE_GAS.startswith("If you can get out safely, leave now")
-    assert "If you cannot get out, call now." in outage.LEAVE_GAS
-    assert outage.DO_NOT_TOUCH == f"If they touch something electric, do not touch them. {outage.CALL}"
-    assert outage.DANGEROUS_THING == f"If it can hurt you, do not touch it. {outage.GENERAL}"
-
-
-@pytest.mark.parametrize("words", [q for q in CALL if "shock" in q.lower()])
-def test_medical_shock_is_not_electricity(words) -> None:
-    assert "touch" not in outage.advice(words)
-
-
-SMOKE = "There is smoke in my kitchen."
-
-
-def test_the_advice_comes_again_when_the_caller_did_not_hear_it() -> None:
+def test_words_in_two_turns() -> None:
     c = _ctx(("user", "There is smoke"))
-    c.add_message(role="assistant", content="If you", interrupted=True)
+    c.add_message(role="assistant", content="The AI", interrupted=True)
     c.add_message(role="user", content="in my kitchen, hello?")
-    assert outage.advice_for(c) == outage.LEAVE
+    assert outage.unavailable(c, still=False) == DECLINED_TEXT
 
 
 def test_the_words_of_the_support_person_are_not_the_callers() -> None:
     told = ("user", "[SUPPORT] Last week a customer had smoke in the kitchen, it was on fire.")
-    assert outage.advice_for(_ctx(told, ("user", "Which button do I press?"))) is None
-    assert outage.advice_for(_ctx(told, ("assistant", "Yes."), ("user", "What now?"))) is None
-    assert outage.advice_for(_ctx(("user", SMOKE), told)) == outage.LEAVE
-
-
-@pytest.mark.parametrize(
-    ("later", "advice"),
-    [
-        (["What should I do?"], outage.LEAVE),
-        (["Okay.", "What do I do now?"], outage.LEAVE),
-        (["I can't find the door."], outage.CALL),
-        (["The stairs are full of smoke."], outage.CALL),
-        (["I am outside now."], outage.CALL),
-        (["I'm outside now.", "What should I do?"], outage.CALL),
-        (["We got out safely, what now?"], outage.CALL),
-        (["Can I go back in?"], outage.LEAVE),
-        (["How do we get out?"], outage.LEAVE),
-        (["Hello?"], outage.LEAVE),
-        (["Okay, thank you."], None),
-        (["What time is it?"], None),
-        (["How do I start the washing machine?"], None),
-        (["Who are you?"], None),
-        (["The fire is out.", "How do I clean the pan?"], None),
-        (["It was a false alarm.", "Can you help me with my phone?"], None),
-        (["The firefighters are here. What do I do?"], None),
-        (["Okay."] * 4 + ["How do I start the washing machine?"], None),
-    ],
-)
-def test_later_words_about_the_same_danger(later, advice) -> None:
-    c = _ctx(("user", SMOKE), ("assistant", "x"))
-    for i, words in enumerate(later):
-        if i:
-            c.add_message(role="assistant", content="x")
-        c.add_message(role="user", content=words)
-    assert outage.advice_for(c) == advice
+    assert outage.unavailable(_ctx(told, ("user", "Which button?")), still=False) == outage.UNAVAILABLE
+    assert outage.unavailable(_ctx(("user", "My house is on fire."), told), still=False) == DECLINED_TEXT
 
 
 def test_a_request_for_a_person_in_an_outage() -> None:
-    """The advice first; person_request.py then says the result of the alert."""
-    end = "The AI assistant is not available right now."
-    for words, text in (
-        ("There is a fire, I need a human.", f"{outage.LEAVE} {end}"),
-        ("My chest hurts, get me a person.", f"{outage.CALL} {end}"),
-        ("My washing machine leaks, get me a person.",
-         f"{end} {outage.GENERAL} I will tell you when the assistant is back."),
-    ):
-        assert outage.unavailable(_ctx(("user", words)), still=False) == text
+    """person_request.py then says the result of the alert."""
+    text = outage.unavailable(_ctx(("user", "My washing machine leaks, get me a person.")), still=False)
+    assert text == outage.UNAVAILABLE.replace(f" {outage.ASK_PERSON}", "") != outage.UNAVAILABLE
     assert outage.ASK_PERSON in outage.UNAVAILABLE and outage.ASK_PERSON in outage.STILL_UNAVAILABLE
     # In two turns: nobody answered the first one, also not the text about the alert.
     for between in ([], [("assistant", answer("alerted", 1))]):
         c = _ctx(("user", "My chest hurts."), *between, ("user", "I need a human."))
-        assert outage.unavailable(c, still=False).startswith(outage.CALL)
+        assert outage.unavailable(c, still=False) == DECLINED_TEXT
 
 
 async def test_a_long_outage(server, monkeypatch) -> None:  # noqa: F811
@@ -766,28 +682,15 @@ async def test_a_long_outage(server, monkeypatch) -> None:  # noqa: F811
     async with Call(_uds(server, llm_probe_seconds=60)) as call:
         assert await call.turn("My washing machine does not start.") == outage.UNAVAILABLE
         assert await call.turn("What now?") == outage.STILL_UNAVAILABLE
-        fire = f"{outage.LEAVE} The AI assistant is still not available."
-        assert await call.turn("There is smoke in my kitchen.") == fire
+        assert await call.turn("There is smoke in my kitchen.") == DECLINED_TEXT
         assert await call.turn("Okay.") == outage.STILL_UNAVAILABLE
-        hurt = f"{outage.CALL} The AI assistant is still not available."
-        assert await call.turn("My husband is not breathing.") == hurt  # a new danger
-        assert await call.turn("There is smoke in the bathroom too.") == fire
 
 
-async def test_the_first_message_of_an_outage_has_the_advice_first(server) -> None:  # noqa: F811
-    server.mode = "error"
-    async with Call(_uds(server)) as call:
-        text = await call.turn("I smell gas.")
-        assert text == f"{outage.LEAVE_GAS} The AI assistant is not available right now."
-
-
-async def test_advice_when_the_answer_stops_or_is_refused(server) -> None:  # noqa: F811
-    server.mode = "cut"
-    async with Call(_uds(server)) as call:
-        assert (await call.turn("I smell gas.")).endswith(f"{outage.LEAVE_GAS} {outage.CUT_OFF}")
+async def test_an_emergency_when_the_answer_is_refused(server) -> None:  # noqa: F811
     server.mode = "too_long"
     async with Call(_uds(server)) as call:
-        assert await call.turn("I smell gas.") == f"{outage.LEAVE_GAS} {outage.NOT_ACCEPTED}"
+        assert await call.turn("I smell gas.") == DECLINED_TEXT
+        assert await call.turn("My printer is broken.") == outage.NOT_ACCEPTED
 
 
 @pytest.mark.parametrize(("mode", "ai"), [(AgentMode.SOLO, False), (AgentMode.ASSISTED, True)])
