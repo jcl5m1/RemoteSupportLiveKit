@@ -533,13 +533,8 @@ class _GuardedStream(llm.LLMStream):
             "no": plan.RISK_NO, "unsure": plan.RISK_NO, "repeat": plan.RISK_REPEAT,
             "sentence": plan.RISK_REPEAT, "again": plan.RISK_QUESTION if risk.times < 2 else plan.RISK_NO,
         }  # fmt: skip
-        # The plan is not for words about the consent: it took them for an emergency.
-        about_consent = plan.has_consent_words(words) or (
-            risk.says in ("yes", "why", *answers) and len(risk.words.split()) <= 12
-        )
-        if about_consent and not outage.is_emergency(words):
-            if risk.says == "why":
-                return None, plan.why_rule(risk)
+        # The plan took the sentence for an emergency. All other words need the plan.
+        if (risk.says == "yes" or plan.has_sentence(words)) and not outage.is_emergency(words):
             if risk.says in answers:
                 logger.info("risk %s code=RISKY", risk.says)
                 return answers[risk.says], None
@@ -552,6 +547,8 @@ class _GuardedStream(llm.LLMStream):
         if risk.says in answers:
             logger.info("risk %s code=RISKY", risk.says)
             return answers[risk.says], None
+        if risk.says == "why":
+            return None, plan.why_rule(risk)
         pattern = hints.rule_for(words, picture=picture)
         # "What does the label say?" is no wish to take it.
         if hints.is_reading(pattern) and found.code in ("RISKY", "FOOD"):

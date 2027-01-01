@@ -193,19 +193,33 @@ def _bag(words: str) -> frozenset[str]:
     return frozenset(words.split())
 
 
-# The sentence, with what speech recognition makes of it. Other words can be before and after it.
-_ACCEPT = r"\b(?:i|i'll|i will|i do) (?:uh |um )*(?:accepts?|except)\b"
+_UM = r"(?:(?:uh|um) )*"
+# The sentence, with what speech recognition makes of it. No other words can be in it.
 _SENTENCE = re.compile(
-    _ACCEPT + r"(?: \w+){0,3}? (?:sole|soul|so|sold|seoul)\b(?: \w+){0,2}? responsibilit(?:y|ies)\b"
-    r"(?: \w+){0,5}? my (?:uh |um )*(?:own )?action(?:s|'s)?\b"
+    rf"\b(?:i|i'll|i will|i do) {_UM}(?:accepts?|except) {_UM}(?:the )?(?:sole|soul|so|sold|seoul) {_UM}"
+    rf"responsibilit(?:y|ies) {_UM}(?:for|of|to) {_UM}(?:all (?:of )?)?(?:my {_UM}(?:for )?{_UM})?my {_UM}(?:own )?action(?:s|'s)?\b"
 )
-# A question, another person, a condition, or our own voice in the microphone.
-_NOT_SAID = re.compile(
-    r"\b(?:do|did|does|will|would|should|shall|must|can|could|if|when|unless|before|until|say|says|said|that) i (?:accept|except)"
-    r"|\bplease say\b|\bfull sentence\b|\bgo on with me\b|\bactions? (?:if|unless|as long as|only)\b"
+_NEGATED = re.compile(r"\b(?:no|nope|nah|not|never|cannot|refuse|decline|\w+n't)\b")
+# With one of these words in the turn, the sentence does not count: a negation, a condition,
+# words about the sentence, a doubt. The caller then hears RISK_REPEAT.
+_NOT_MEANT = re.compile(
+    _NEGATED.pattern + r"|\b(?:nothing|none|nobody|neither|nor|hardly|barely|without"
+    r"|if|unless|until|till|when|whenever|once|before|after|only|provided|assuming|as (?:soon|long) as|actions? except"
+    r"|say|says|said|saying|means?|meant|meaning|repeat\w*|read|reads|reading|sentence|words|tells|told|hear|heard"
+    r"|maybe|perhaps|possibly|probably|might|think|thinks|guess|suppose|supposed|wonder|kidding|jok(?:e|ing)"
+    r"|to continue|to go on with me)\b"
+)
+# Directly before the sentence, or anywhere before it: a question, or the wish of another person.
+_NOT_BEFORE = re.compile(
+    r"\b(?:do|did|does|will|would|should|shall|can|could|may|am|have|that)(?: uh| um)*$"
+    r"|\b(?:why|what|how|who|whether|must|(?:have|has|need) to|(?:want|wants|need|needs|ask|asks|asked) (?:me|that))\b"
+    r"|(?<!\bwith )(?<!\bthank )\byou\b"
+)
+_CONSENT_WORDS = re.compile(
+    r"\b(?:i|i'll)(?: \w+){0,2}? (?:accept\w*|except)(?: \w+){0,4}? responsib"
+    r"|\b(?:sole|soul|sold|seoul) responsib"
 )
 _INCOMPLETE = re.compile(r"\b(?:accept\w*|responsib\w+|agree)\b|\bi except\b")
-_NEGATED = re.compile(r"\b(?:no|nope|nah|not|never|cannot|refuse|decline|don't|won't|can't|wouldn't|didn't)\b")
 _REFUSED = re.compile(
     r"\b(?:not|never|cannot|refuse to|decline to|don't|won't|can't|wouldn't|didn't)(?: \w+){0,2} (?:accept|except|agree)"
     r"|\b(?:accept|except) no\b|\b(?:refuse|decline)\b"
@@ -229,6 +243,11 @@ _ONLY_PERSON = _BARE_YES | _bag(
     "the person people human real someone somebody anyone expert operator connect me to with now right who can could you guide "
     "help let's let go ahead get call speak talk is from for first one option very much a lot if possible why not no nope nah"
 )
+# The same small words, but the caller does something, or talks about the risk.
+_NOT_OFFER = re.compile(
+    r"\blet me (?:think|do|try|get|go|guide|help)\b|\b(?:it is|it's)$"
+    r"|\bi(?:'ll| will| can| could)? (?:do (?:it|that)|get (?:it|that)|call|go|guide|help)\b"
+)
 _AGAIN = re.compile(
     r"(?:(?:um|uh|hmm?|oh|sorry|please|pardon(?: me)?|excuse me|huh|what) )*(?:pardon(?: me)?|sorry|huh|what|excuse me"
     r"|what (?:do|did) you (?:mean|say)|what was that|(?:say|repeat)(?: (?:that|it))?(?: again)?"
@@ -245,6 +264,15 @@ _GO_ON = re.compile(
     r"\b(?:just (?:tell|show|explain|answer|do)|tell me anyway|with you|continue|go on|keep going|you do it|already said"
     r"|second (?:one|option)|(?:don't|do not) (?:want|need) (?:a|the|any|another) (?:person|human|one))\b"
 )
+# A turn about the consent or the risk has only these words, and words of the risky question.
+# "Why is my printer so slow?" has others: it is a new question.
+_ABOUT_CONSENT = _ONLY_NO | _ONLY_PERSON | _bag(
+    "but hmm hm are isn't aren't is it's there really exactly too so even still actually should must have has doing done by "
+    "myself yourself bad worst any all in on or if when how what which why risk risky risks danger dangerous dangers safe unsafe "
+    "happen happens happening wrong go goes going explain tell show answer anyway say said already sentence repeat words word "
+    "again continue keep confirm accept accepts except agree responsible responsibility responsibilities full total "
+    "take second option just ai robot computer kind thing here because then another don't can't won't am i'm we"
+)
 _ASKS = re.compile(r"\b(?:how|what|why|where|when|which|whose)\b|(?<!person )(?<!someone )(?<!somebody )\bwho\b")
 _PERSON = re.compile(r"\b(?:person|people|human|someone|somebody|expert|operator|agent|representative|support)\b")
 
@@ -253,37 +281,38 @@ def _plain(text: str) -> str:
     return " ".join(re.findall(r"[^\W_]+(?:'[^\W_]+)*", text.lower().replace("\u2019", "'")))
 
 
-def has_consent_words(text: str) -> bool:
-    """Words of the sentence. They are about the consent, not about a danger."""
-    said = _plain(text)
-    return "responsib" in said and re.search(r"\b(?:ac|ex)cept", said) is not None
+def has_sentence(text: str) -> bool:
+    """The sentence is in these words, also with a "not" or an "if"."""
+    return _SENTENCE.search(_plain(text)) is not None
 
 
-def _reply(text: str) -> str:
+def _reply(text: str, question: str = "") -> str:
     """What the caller says to ``RISK_QUESTION``: "yes" (the full sentence), "no", "person" (a
-    clear wish), "agree" (a yes with more words), "maybe" (only "yes" or "okay": a person, or the
+    clear wish), "agree" (a yes in more words), "maybe" (only "yes" or "okay": a person, or the
     start of the sentence), "incomplete", "again" (not understood), "sentence" (what do I have to
-    say?), "why" (why is it risky?), or "other" for words about something else."""
+    say?), "why" (why is it risky?), or "other" for words about something else. ``question``: the
+    risky words from before."""
     said = _plain(text)
     words = set(said.split())
+    about_consent = words <= _ABOUT_CONSENT | set(_plain(question).split())
     if _AGAIN.fullmatch(said) and not said.endswith("uh huh"):
         return "again"
-    if _REFUSED.search(said):
+    if _REFUSED.search(said) and (about_consent or _CONSENT_WORDS.search(said)):
         return "no"
     if found := _SENTENCE.search(said):
-        asks = re.search(r"\bactions?\s*\?", text.lower()) and said.endswith(found[0])
-        return "incomplete" if asks or _NOT_SAID.search(said) or _NEGATED.search(said) else "yes"
+        asks = re.search(r"\bactions?\W*\?", text.lower()) or _NOT_BEFORE.search(said[: found.start()].strip())
+        return "incomplete" if asks or _NOT_MEANT.search(said) else "yes"
     if find_wish(text)[0] is Wish.YES:
         return "person"
-    if _ASKS_SENTENCE.search(said):
+    if about_consent and _ASKS_SENTENCE.search(said):
         return "sentence"
-    if _INCOMPLETE.search(said):
+    if _CONSENT_WORDS.search(said) or (about_consent and _INCOMPLETE.search(said)):
         return "incomplete"
-    if _ASKS_WHY.search(said) and said != "why not" and len(said.split()) <= 10:
+    if about_consent and _ASKS_WHY.search(said) and said != "why not":
         return "why"
-    if _GO_ON.search(said) and not _ASKS.search(said):
+    if about_consent and _GO_ON.search(said) and not _ASKS.search(said):
         return "incomplete"
-    only = words <= _ONLY_PERSON
+    only = words <= _ONLY_PERSON and not _NOT_OFFER.search(said)
     if only and (_PERSON.search(said) or "connect" in words):
         return "person"
     if words and words <= _ONLY_NO and (_NEGATED.search(said) or "forget" in words) and said != "why not":
@@ -291,8 +320,8 @@ def _reply(text: str) -> str:
     if _YES_START.match(said):
         if words <= _BARE_YES:
             return "maybe"
-        new = "?" in text or _ASKS.search(said) or _NEGATED.search(said)
-        return "agree" if only or not new else "other"
+        new = _ASKS.search(said) or _NEGATED.search(said)
+        return "agree" if only and (not new or said.endswith("why not")) else "other"
     return "other"
 
 
@@ -334,6 +363,8 @@ def risk(turns: list) -> Risk:
             continue
         if turn.role == "assistant":
             says, done, out = out.says, out.accepted, Risk(out.accepted)
+            # Each text can come back through the microphone. A text of the alert has no time.
+            ended = turn.metrics.get("stopped_speaking_at", ended)
             if text.startswith(_RISK_WARNING):
                 # Another risky question. "Just tell me" is still the one before.
                 words = " ".join(said)
@@ -367,15 +398,18 @@ def risk(turns: list) -> Risk:
         if out.accepted:  # also "So how do I do it?" directly after the sentence
             out = Risk(True, "", " ".join(question))
             continue
-        words, last = " ".join(said), _reply(text)
-        says = _reply(words)
-        if len(said) > 1 and says not in ("no", "yes") and last not in ("other", "incomplete"):
+        words, before = " ".join(said), " ".join(question)
+        says, last = _reply(words, before), _reply(text, before)
+        vague = ("other", "incomplete")
+        # "Do I have to say", then the sentence: one question.
+        joined = last == "yes" and _reply(" ".join(said[:-1]), before) in vague
+        if len(said) > 1 and says not in ("no", "yes") and last not in vague and not joined:
             says = last  # "Pardon?", then the sentence
         if says == "yes":
             if not (in_time[-1] if last == "yes" else all(in_time)):
                 says = "unsure" if repeated else "repeat"
         elif not direct:
-            says = "repeat" if has_consent_words(text) and says == "incomplete" else ""
+            says = "repeat" if _CONSENT_WORDS.search(_plain(text)) and says == "incomplete" else ""
         elif says in ("maybe", "agree") and sentence:  # not an answer to the offer of a person
             says = "incomplete"
         elif says in ("maybe", "agree", "person") and not offer and not sentence:
