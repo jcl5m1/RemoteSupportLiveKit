@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
 from .models import AgentMode, ParticipantRole, RecordingKind, RecordingState, UtteranceSource
 
@@ -586,6 +586,51 @@ class ResponsibilityOut(BaseModel):
     words: str
     occurred_at: datetime  # clock of the agent
     received_at: datetime  # clock of the server
+
+
+def _words(shortest: int, longest: int) -> StringConstraints:
+    # Postgres has no text with a zero character.
+    return StringConstraints(
+        strip_whitespace=True, min_length=shortest, max_length=longest, pattern=r"^[^\x00]*$"
+    )
+
+
+class AppointmentIn(BaseModel):
+    """No person is available now: the caller wants one at another time (#2909)."""
+
+    client_event_id: str = Field(pattern=r"^[0-9A-Za-z-]{8,64}$")
+    preferred_time: Annotated[str, _words(1, 500)]  # the caller's own words
+    contact: Annotated[str, _words(1, 200)]  # phone or email, as the caller confirmed it
+    question: Annotated[str, _words(0, 2000)]  # what they need help with
+    occurred_at: AwareDatetime
+
+
+class AppointmentSaved(BaseModel):
+    """In the database. This does not say that the email is out."""
+
+    client_event_id: str
+    state: Literal["stored"] = "stored"
+    duplicate: bool
+
+
+class AppointmentOut(BaseModel):
+    id: int
+    session_id: uuid.UUID
+    caller_name: str | None = None
+    occurred_at: datetime
+    preferred_time: str
+    contact: str
+    question: str
+    email_state: Literal["pending", "sent", "failed"]
+    email_error: str | None = None  # a code. ``result_unknown``: look in the mailbox
+    attempts: int
+    sent_at: datetime | None = None
+
+
+class AppointmentPage(BaseModel):
+    appointments: list[AppointmentOut]
+    email_on: bool
+    next_before_id: int | None = None
 
 
 class QuestionLine(BaseModel):

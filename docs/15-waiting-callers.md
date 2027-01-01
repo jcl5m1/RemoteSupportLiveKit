@@ -256,3 +256,44 @@ To undo only the agent, do only `agent`: it works with the new backend.
 - With a new agent and an old backend, the caller hears "I do not know if the alert went
   out". The app shows the same. To take the app back, run
   `gh workflow run android-build.yml -f commit=<old commit> -f release=true`.
+
+## Appointments by email (#2909)
+
+If no person is available, the caller can ask for an appointment. The agent asks for the
+preferred time and a contact, and sends them to `POST /v1/sessions/{id}/appointment`
+([04](04-api-contract.md)). The backend stores the request first. Then a background task
+sends an email to the support team (`backend/app/services/appointments.py`, with `smtplib`
+of the Python standard library).
+
+| Setting | Value |
+|---|---|
+| `SMTP_HOST` | For example `smtp-relay.gmail.com`. Empty: no email |
+| `SMTP_PORT` | `587`. STARTTLS and a good certificate are always necessary |
+| `SMTP_USER`, `SMTP_PASSWORD` | Empty for a relay that permits the address of the server |
+| `SMTP_EHLO_NAME` | The public host name of the server. The relay can refuse a wrong name |
+| `MAIL_FROM` | The sender, an address of a domain that the relay permits |
+| `SUPPORT_MAILBOX` | The mailbox of the support team |
+
+The link in the email uses `APP_LINK_HOST` and `PUBLIC_BASE_PATH`.
+
+Without `SMTP_HOST`, `MAIL_FROM` or `SUPPORT_MAILBOX`, the requests stay pending. They go
+out when the three settings are there. The page `/support-web/questions/` shows all requests
+with the filter "Appointments", also those with a failed email.
+
+- Temporary error (also: no connection, no TLS): new tries after 1, 5 and 30 minutes, then
+  every 2 hours for 48 hours. Then the email is failed.
+- Permanent error (SMTP code 5xx): failed at once.
+- `result_unknown`: the connection broke, or the backend stopped, while the text went to the
+  server. The email possibly arrived. There is no new try, so that no email comes two times.
+
+Each failed email is one ERROR line in the log: `appointment email failed: request=<id>
+code=<code>`. It has no data of the caller. After a correction of the settings, send failed
+emails again with this (not those with `result_unknown`, before you looked in the mailbox):
+
+```sql
+UPDATE appointment_requests SET email_state = 'pending', attempts = 0, next_attempt_at = now()
+WHERE email_state = 'failed' AND last_error <> 'result_unknown';
+```
+
+A purge of the call deletes its requests, and an email that is not out does not go out. **A
+purge cannot delete an email that was sent.** Delete it in the support mailbox by its call id.

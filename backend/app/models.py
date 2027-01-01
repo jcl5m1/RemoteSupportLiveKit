@@ -526,6 +526,44 @@ class SupportRequest(Base):
     alerted_people: Mapped[int | None] = mapped_column(Integer)
 
 
+class AppointmentRequest(Base):
+    """A caller wants a person at a later time (#2909). The row is also the outbox of the
+    email to the support team, see services/appointments.py."""
+
+    __tablename__ = "appointment_requests"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    client_event_id: Mapped[str] = mapped_column(Text, nullable=False)
+    preferred_time: Mapped[str] = mapped_column(Text, nullable=False)  # the caller's words
+    contact: Mapped[str] = mapped_column(Text, nullable=False)
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    # pending | sending | sent | failed
+    email_state: Mapped[str] = mapped_column(Text, nullable=False, server_default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    # The next try. While a worker sends: when its claim ends.
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)  # a code, never a text
+
+    __table_args__ = (
+        Index("ux_appointment_requests_event", "session_id", "client_event_id", unique=True),
+        Index(
+            "ix_appointment_requests_open",
+            "next_attempt_at",
+            postgresql_where=text("email_state IN ('pending', 'sending')"),
+        ),
+    )
+
+
 class CallEvent(Base):
     """One interaction in an open call (chat, pointer, control, server event),
     exported as JSON lines next to the call's recordings.

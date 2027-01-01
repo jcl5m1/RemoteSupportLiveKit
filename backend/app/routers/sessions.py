@@ -787,7 +787,12 @@ async def purge_session_data(
             await db.delete(rec)
 
         # Count utterances before deleting them for the tombstone.
-        from ..models import AgentEvent, SessionFeedback, TranscriptUtterance
+        from ..models import (
+            AgentEvent,
+            AppointmentRequest,
+            SessionFeedback,
+            TranscriptUtterance,
+        )
         from ..services.responsibility import EVENT_TYPES
         count_result = await db.execute(
             select(func.count()).where(TranscriptUtterance.session_id == session_id)
@@ -798,6 +803,10 @@ async def purge_session_data(
         )
 
         await db.execute(delete(SessionFeedback).where(SessionFeedback.session_id == session_id))
+        # An email that is not sent yet does not go out.
+        await db.execute(
+            delete(AppointmentRequest).where(AppointmentRequest.session_id == session_id)
+        )
         # These events have the words of the caller. The other events have none.
         await db.execute(
             delete(AgentEvent).where(

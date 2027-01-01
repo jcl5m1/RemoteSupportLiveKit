@@ -90,16 +90,43 @@ function entry(q) {
   return item;
 }
 
+const EMAIL = { pending: 'Email pending', sent: 'Email sent', failed: 'Email failed' };
+
+function appointment(a) {
+  const item = el('li');
+  const top = el('div', undefined, 'top');
+  top.append(el('span', new Date(a.occurred_at).toLocaleString()));
+  top.append(el('span', EMAIL[a.email_state] || a.email_state, `tag ${a.email_state}`));
+  top.append(el('span', `Call ${a.session_id.slice(0, 8)}`));
+  item.append(
+    top, said('Name', a.caller_name || 'unknown'), said('Preferred time', a.preferred_time),
+    said('Contact', a.contact), said('Question', a.question || '–'),
+  );
+  if (a.email_error) {
+    const next = {
+      pending: 'The server tries again.',
+      failed: a.email_error === 'result_unknown'
+        ? 'The email possibly arrived: look in the support mailbox.'
+        : 'No email arrived. Contact the caller from this list.',
+    }[a.email_state] || '';
+    item.append(el('p', `Tries: ${a.attempts}. Last error: ${a.email_error}. ${next}`, 'said muted'));
+  }
+  return item;
+}
+
 async function load(append = false) {
   const request = ++newest;
   const query = filters();
-  if (append && nextCursor) query.set('cursor', nextCursor);
-  const page = await (await api(`/v1/admin/questions?${query}`)).json();
+  const booked = show === 'appointments';
+  if (append && nextCursor) query.set(booked ? 'before_id' : 'cursor', nextCursor);
+  const page = await (await api(`/v1/admin/${booked ? 'appointments' : 'questions'}?${query}`)).json();
   if (request !== newest) return; // the filter changed since
-  const items = page.questions.map(entry);
+  const items = booked ? page.appointments.map(appointment) : page.questions.map(entry);
+  $('csv').hidden = $('riskNote').hidden = booked;
+  $('emailOff').hidden = !booked || page.email_on;
   if (append) $('list').append(...items);
   else $('list').replaceChildren(...items);
-  nextCursor = page.next_cursor;
+  nextCursor = booked ? page.next_before_id : page.next_cursor;
   $('more').hidden = !nextCursor;
   $('empty').hidden = $('list').children.length > 0;
 }
@@ -117,13 +144,16 @@ async function download() {
   }
 }
 
+function choose(button) {
+  show = button.dataset.show;
+  for (const b of $('show').children) b.setAttribute('aria-pressed', String(b === button));
+}
+
 async function start() {
   for (const button of $('show').children) {
-    button.onclick = () => {
-      show = button.dataset.show;
-      for (const b of $('show').children) b.setAttribute('aria-pressed', String(b === button));
-      guarded(load);
-    };
+    button.onclick = () => { choose(button); guarded(load); };
+    // The link in the email about an appointment.
+    if (button.dataset.show === new URLSearchParams(location.search).get('show')) choose(button);
   }
   $('form').onsubmit = (e) => { e.preventDefault(); guarded(load); };
   $('from').onchange = $('to').onchange = () => guarded(load);

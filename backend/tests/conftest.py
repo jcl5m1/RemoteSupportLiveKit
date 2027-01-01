@@ -177,6 +177,7 @@ def app():
     import app.db as db_module
     import app.routers.agent as agent_module
     import app.routers.agent_voice as agent_voice_router_module
+    import app.routers.appointments as appointments_router_module
     import app.routers.calls as calls_module
     import app.routers.failures as failures_router_module
     import app.routers.feedback as feedback_module
@@ -189,6 +190,7 @@ def app():
     import app.routers.webhooks as webhooks_module
     import app.services.agent_voice as agent_voice_module
     import app.services.agent_watch as agent_watch_module
+    import app.services.appointments as appointments_module
     import app.services.call_events as call_events_module
     import app.services.consent as consent_module
     import app.services.egress as egress_module
@@ -211,6 +213,8 @@ def app():
         recordings_module,
         feedback_module,
         questions_module,
+        appointments_router_module,
+        appointments_module,
         webhooks_module,
         egress_module,
         rate_limit_module,

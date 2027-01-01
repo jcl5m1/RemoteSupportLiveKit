@@ -247,6 +247,14 @@ Tombstone left behind by `DELETE /v1/sessions/{id}/data`.
 Purging sets `sessions.state = 'purged'` and nulls out media/transcript content,
 but keeps the session row and this tombstone so audits stay coherent.
 
+### `appointment_requests`
+
+A caller wants a person at another time (#2909). The row has the preferred time, the contact
+and the question, and it is the outbox of the email: `email_state` (`pending`, `sending`,
+`sent`, `failed`), `attempts`, `next_attempt_at`, `sent_at`, `last_error` (a code). Unique:
+`(session_id, client_event_id)`. Deleted with the session and by a purge. See
+[15](15-waiting-callers.md).
+
 ### `support_requests`, `support_duty`, `push_subscriptions`
 
 For [15](15-waiting-callers.md) (#2666). `support_requests` has one row for each call

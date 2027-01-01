@@ -41,6 +41,19 @@ ROWS = [
 ]
 
 
+BOOKED = [
+    {
+        "id": n, "session_id": "11111111-2222-3333-4444-555555555555", "caller_name": EVIL,
+        "occurred_at": "2027-01-01T12:00:00Z", "preferred_time": EVIL, "contact": EVIL,
+        "question": EVIL, "email_state": state, "email_error": error, "attempts": 1,
+        "sent_at": None,
+    }
+    for n, (state, error) in enumerate(
+        [("pending", None), ("sent", None), ("failed", "smtp_550"), ("failed", "result_unknown")]
+    )
+]
+
+
 @pytest.fixture
 def opened(browser: Browser):
     page = browser.new_context(viewport={"width": 360, "height": 740}).new_page()
@@ -56,7 +69,9 @@ def opened(browser: Browser):
         url = urlparse(route.request.url)
         assert route.request.headers["authorization"] == "Bearer token-of-dana"
         asked.append({"path": url.path, **{k: v[0] for k, v in parse_qs(url.query).items()}})
-        if url.path.endswith(".csv"):
+        if url.path.endswith("/appointments"):
+            route.fulfill(json={"appointments": BOOKED, "email_on": False, "next_before_id": None})
+        elif url.path.endswith(".csv"):
             route.fulfill(body="Time\n", content_type="text/csv", headers={"X-Truncated": "true"})
         else:
             more = "cursor" not in url.query
@@ -68,7 +83,7 @@ def opened(browser: Browser):
     page.route("**/v1/sessions/public-config", lambda r: r.fulfill(json={
         "firebase_api_key": "k", "firebase_auth_domain": "d", "firebase_project_id": "p",
     }))
-    page.route(re.compile(r"/v1/admin/questions"), answer)
+    page.route(re.compile(r"/v1/admin/(questions|appointments)"), answer)
     page.goto(f"{BACKEND_URL}/support-web/questions/")
     yield page, asked
     page.context.close()
@@ -124,3 +139,24 @@ def test_filters_pages_and_file(opened) -> None:
     assert asked[-1] == {
         "path": asked[-1]["path"], "show": "all", "q": "50% & more",
     } and asked[-1]["path"].endswith("/v1/admin/questions/export.csv")
+
+
+def test_appointments(opened) -> None:
+    page, asked = opened
+    page.goto(page.url + "?show=appointments")  # the link in the email
+    _sign_in(page)
+    assert asked[-1]["path"].endswith("/v1/admin/appointments")
+    rows = page.locator("#list li")
+    expect(rows.locator(".tag")).to_have_text(
+        ["Email pending", "Email sent", "Email failed", "Email failed"]
+    )
+    expect(rows.nth(0)).to_contain_text(f"Contact: {EVIL}")
+    expect(rows.nth(2)).to_contain_text("Last error: smtp_550. No email arrived.")
+    expect(rows.nth(3)).to_contain_text("look in the support mailbox")
+    expect(page.locator("#emailOff")).to_be_visible()
+    expect(page.get_by_role("button", name="Download CSV")).to_be_hidden()
+    assert page.evaluate("window.hacked") is None
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.get_by_role("button", name="Emergency and risky").click()
+    expect(rows.first).to_contain_text("Emergency (declined)")
+    expect(page.locator("#emailOff")).to_be_hidden()

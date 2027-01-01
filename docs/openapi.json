@@ -1986,6 +1986,191 @@
         }
       }
     },
+    "/v1/sessions/{session_id}/appointment": {
+      "post": {
+        "tags": [
+          "appointments"
+        ],
+        "summary": "Save Appointment",
+        "description": "The caller wants a person at another time. Auth: service (agent worker).\nIdempotent: a repeated ``client_event_id`` changes nothing. At most 3 requests for\neach session. A background task sends the email to the support team.",
+        "operationId": "save_appointment_v1_sessions__session_id__appointment_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "x-service-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Service-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppointmentIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppointmentSaved"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/appointments": {
+      "get": {
+        "tags": [
+          "appointments"
+        ],
+        "summary": "List Appointments",
+        "description": "Newest first. ``before_id`` is ``next_before_id`` of the previous page.",
+        "operationId": "list_appointments_v1_admin_appointments_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "pattern": "^[^\\x00]*$",
+              "default": "",
+              "title": "Q"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Until"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "exclusiveMaximum": 9223372036854775808
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppointmentPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/webhooks/livekit": {
       "post": {
         "tags": [
@@ -3184,6 +3369,197 @@
           "created"
         ],
         "title": "AgentVoiceResponse"
+      },
+      "AppointmentIn": {
+        "properties": {
+          "client_event_id": {
+            "type": "string",
+            "pattern": "^[0-9A-Za-z-]{8,64}$",
+            "title": "Client Event Id"
+          },
+          "preferred_time": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "pattern": "^[^\\x00]*$",
+            "title": "Preferred Time"
+          },
+          "contact": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[^\\x00]*$",
+            "title": "Contact"
+          },
+          "question": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 0,
+            "pattern": "^[^\\x00]*$",
+            "title": "Question"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Occurred At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "client_event_id",
+          "preferred_time",
+          "contact",
+          "question",
+          "occurred_at"
+        ],
+        "title": "AppointmentIn",
+        "description": "No person is available now: the caller wants one at another time (#2909)."
+      },
+      "AppointmentOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Session Id"
+          },
+          "caller_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caller Name"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Occurred At"
+          },
+          "preferred_time": {
+            "type": "string",
+            "title": "Preferred Time"
+          },
+          "contact": {
+            "type": "string",
+            "title": "Contact"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "email_state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "sent",
+              "failed"
+            ],
+            "title": "Email State"
+          },
+          "email_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email Error"
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts"
+          },
+          "sent_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sent At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "session_id",
+          "occurred_at",
+          "preferred_time",
+          "contact",
+          "question",
+          "email_state",
+          "attempts"
+        ],
+        "title": "AppointmentOut"
+      },
+      "AppointmentPage": {
+        "properties": {
+          "appointments": {
+            "items": {
+              "$ref": "#/components/schemas/AppointmentOut"
+            },
+            "type": "array",
+            "title": "Appointments"
+          },
+          "email_on": {
+            "type": "boolean",
+            "title": "Email On"
+          },
+          "next_before_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Before Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "appointments",
+          "email_on"
+        ],
+        "title": "AppointmentPage"
+      },
+      "AppointmentSaved": {
+        "properties": {
+          "client_event_id": {
+            "type": "string",
+            "title": "Client Event Id"
+          },
+          "state": {
+            "type": "string",
+            "const": "stored",
+            "title": "State",
+            "default": "stored"
+          },
+          "duplicate": {
+            "type": "boolean",
+            "title": "Duplicate"
+          }
+        },
+        "type": "object",
+        "required": [
+          "client_event_id",
+          "duplicate"
+        ],
+        "title": "AppointmentSaved",
+        "description": "In the database. This does not say that the email is out."
       },
       "CallEventBatch": {
         "properties": {

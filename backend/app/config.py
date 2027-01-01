@@ -71,6 +71,16 @@ class Settings(BaseSettings):
     # Private VAPID key for web push. Empty: alerts only ring in the open page.
     # To make one, see .env.example.
     web_push_private_key: str = ""
+    # Email to the support team when a caller asks for an appointment (#2909,
+    # services/appointments.py). Without all of host, from and mailbox, email is off:
+    # the requests stay pending, and the questions page shows them.
+    smtp_host: str = ""
+    smtp_port: int = 587  # always with STARTTLS and a check of the certificate
+    smtp_user: str = ""  # empty: no login, the server permits our address
+    smtp_password: str = ""
+    smtp_ehlo_name: str = ""  # empty: the name of this host
+    mail_from: str = ""
+    support_mailbox: str = ""
     livekit_token_ttl_seconds: int = 900
     room_empty_timeout_seconds: int = 300
     room_departure_timeout_seconds: int = 60

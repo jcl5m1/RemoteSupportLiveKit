@@ -25,7 +25,7 @@
     #list li { padding: 12px 0; border-top: 1px solid var(--line); }
     .top { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; font-size: 13px; color: var(--muted); }
     .tag { padding: 1px 8px; border-radius: 10px; background: #3c4043; color: #e8eaed; }
-    .tag.emergency { background: #8c1d18; }
+    .tag.emergency, .tag.failed { background: #8c1d18; }
     .tag.accepted { background: #6b4a00; }
     .tag.not_accepted { background: #1e4a7a; }
     .tag.no_record { background: #7b1fa2; }
@@ -54,6 +54,7 @@
         <button data-show="no_record" aria-pressed="false">Record missing</button>
         <button data-show="no_answer" aria-pressed="false">No answer</button>
         <button data-show="all" aria-pressed="false">All questions</button>
+        <button data-show="appointments" aria-pressed="false">Appointments</button>
       </div>
       <form class="filters" id="form">
         <input id="search" type="search" maxlength="200" placeholder="Search the words" aria-label="Search the words">
@@ -62,7 +63,8 @@
         <button>Search</button>
         <button type="button" id="csv">Download CSV</button>
       </form>
-      <p class="muted">Before a risky question, the AI asks the caller to accept the responsibility. The result comes from the stored record of the call. "Record missing": the AI asked, and there is no record. The caller possibly left, asked for a person or spoke about something else, or the record was lost.</p>
+      <p id="emailOff" class="muted" hidden>Email is off on this server. The requests stay pending: contact the callers from this list.</p>
+      <p id="riskNote" class="muted">Before a risky question, the AI asks the caller to accept the responsibility. The result comes from the stored record of the call. "Record missing": the AI asked, and there is no record. The caller possibly left, asked for a person or spoke about something else, or the record was lost.</p>
       <ul id="list"></ul>
       <p id="empty" class="muted" hidden>No questions for this filter.</p>
       <button id="more" hidden>Show more</button>

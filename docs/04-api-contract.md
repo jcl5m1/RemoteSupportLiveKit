@@ -451,6 +451,25 @@ Response: `{"client_event_id", "duplicate"}`. Idempotent: a second call with the
 `client_event_id` gives `200` and changes nothing. `404` for an unknown or a purged
 session.
 
+## Appointments
+
+### `POST /v1/sessions/{id}/appointment`
+
+Auth: service key (agent worker). No person is available, and the caller wants one at
+another time (#2909). Body: `client_event_id` (8-64 characters), `preferred_time` (the
+caller's own words, 1-500 characters), `contact` (phone or email, as the caller confirmed
+it, 1-200), `question` (0-2000), `occurred_at` (ISO 8601 with the time zone). Response:
+`{"client_event_id", "state": "stored", "duplicate"}`. `stored` says only that the request
+is in the database; the email goes out later. Idempotent for `client_event_id`. `404`:
+unknown or purged session. `422`: a field is not valid. `429`: this call has 3 requests.
+
+### `GET /v1/admin/appointments`
+
+Auth: support user. The requests, newest first, with `email_state` (`pending`, `sent`,
+`failed`), `email_error` and `attempts`. `email_on`: the server can send email. Query: `q`,
+`since`, `until` (not included), `limit` (max 200), `before_id` (the `next_before_id` of
+the previous page). Each read is stored in `media_access`, one entry for each session.
+
 ## Questions of callers
 
 ### `GET /v1/admin/questions`

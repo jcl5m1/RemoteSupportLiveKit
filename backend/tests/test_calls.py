@@ -602,6 +602,7 @@ async def test_stored_media_is_for_verified_lgitech_accounts_only(
         "/v1/admin/failures",
         "/v1/admin/questions",
         "/v1/admin/questions/export.csv",
+        "/v1/admin/appointments",
     )
     refused = {
         "no token": {},

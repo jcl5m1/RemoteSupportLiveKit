@@ -30,6 +30,7 @@ from .local_storage import LocalStorageClient
 from .routers import (
     agent,
     agent_voice,
+    appointments,
     calls,
     failures,
     feedback,
@@ -44,6 +45,7 @@ from .routers import (
 )
 from .services import agent_voice as agent_voice_service
 from .services import agent_watch, egress, idle_sweeper
+from .services import appointments as appointments_service
 from .services import recorder as recorder_service
 from .services.room_codes import normalize_code
 
@@ -151,9 +153,11 @@ async def lifespan(app: FastAPI):
     guard_task = asyncio.create_task(agent_watch.guard(app.state.lkapi))
     resume_task = asyncio.create_task(webhooks.resume_recordings(app.state.lkapi))
 
+    mail_task = asyncio.create_task(appointments_service.watch())
+
     yield
 
-    for task in (sweep_task, watch_task, agent_task, guard_task, resume_task):
+    for task in (sweep_task, watch_task, agent_task, guard_task, resume_task, mail_task):
         task.cancel()
         try:
             await task
@@ -229,6 +233,8 @@ def create_app() -> FastAPI:
     app.include_router(feedback.router)
     app.include_router(feedback.admin_router)
     app.include_router(questions.admin_router)
+    app.include_router(appointments.router)
+    app.include_router(appointments.admin_router)
     app.include_router(webhooks.router)
     app.include_router(calls.router)
     app.include_router(translation.router)
