@@ -11,10 +11,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import DBAPIError
 
 from app.config import get_settings
 from app.core.firebase_auth import AuthError
+from app.db import engine
 from app.deps import require_admin
 from app.models import (
     AgentEvent,
@@ -174,6 +176,48 @@ async def test_each_record_belongs_to_its_risky_question(client, db) -> None:
     assert await _get(client, "no_answer") == [three]
 
 
+async def test_a_record_with_another_clock(client, db) -> None:
+    """The clock of the agent can be 5 s different. The question in the record decides."""
+    lines = (("caller", "Risk one"), ("agent", RISK), ("caller", "No."), ("agent", "A"),
+             ("caller", "Risk two"), ("agent", RISK), ("caller", SENTENCE), ("agent", "B"))
+    sid = await _call(db, client, *lines)
+    await _save(client, sid, False, second=-4.5, question="Risk  ONE")
+    await _save(client, sid, True, second=1.5, question="Risk two", client_event_id="second-id")
+    got = {r["question"]: r["risk"] for r in await _get(client, "review")}
+    assert got == {"Risk one": "not_accepted", "Risk two": "accepted"}
+    # Other words: the last risky question before the record.
+    sid = await _call(db, client, *lines, hours=1)
+    await _save(client, sid, False, second=2.5, hours=1, question="x")
+    await _save(client, sid, True, second=6.5, hours=1, question="x", client_event_id="second-id")
+    two, one = (await _get(client, "review"))[:2]
+    assert (one["risk"], two["risk"]) == ("not_accepted", "accepted")
+    # Too long before the question: not its record.
+    sid = await _call(db, client, *lines, hours=2)
+    await _save(client, sid, second=-5.5, hours=2, question="Risk one")
+    assert {r["risk"] for r in (await _get(client, "review"))[:2]} == {"no_record"}
+
+
+async def test_a_slow_list_stops(client, db, monkeypatch) -> None:
+    await _call(db, client, ("caller", "Q"), ("agent", EMERGENCY))
+    slow = select(func.pg_sleep(5))
+    monkeypatch.setattr("app.routers.questions.STATEMENT_TIMEOUT_MS", 50)
+    with monkeypatch.context() as m:
+        m.setattr("app.routers.questions.questions.query", lambda **_: slow)
+        for path in (URL, f"{URL}/export.csv"):
+            r = await client.get(path)
+            assert (r.status_code, r.json()["error"]["code"]) == (503, "too_slow")
+    # The limit is only for the list.
+    assert await db.scalar(text("SHOW statement_timeout")) == "0"
+
+
+async def test_an_error_of_the_database_has_no_words() -> None:
+    with pytest.raises(DBAPIError) as error:
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT * FROM no_such_table WHERE a = :a"), {"a": "private"})
+    assert "private" not in str(error.value) and "no_such_table" in str(error.value)
+    await engine.dispose()
+
+
 async def test_an_emergency_or_a_new_risk_in_the_reply_is_not_hidden(client, db) -> None:
     await _call(
         db, client,
@@ -217,7 +261,17 @@ async def test_who_can_send_a_record(client, db) -> None:
     assert (await _save(client, uuid.uuid4())).status_code == 404
     assert (await _save(client, sid, occurred_at="2027-01-01T12:00:00")).status_code == 422
     assert (await _save(client, sid, client_event_id="")).status_code == 422
+    for when in ("0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00"):
+        assert (await _save(client, sid, occurred_at=when)).status_code == 422
     assert (await db.execute(select(AgentEvent.id))).all() == []
+
+
+async def test_a_zero_character_does_not_lose_the_record(client, db) -> None:
+    sid = await _call(db, client, ("caller", "Q"))
+    r = await _save(client, sid, words="Yes,\x00 I", question="\x00Q", asked="R\x00")
+    assert r.status_code == 200
+    payload = (await db.execute(select(AgentEvent.payload))).scalar_one()
+    assert (payload["words"], payload["question"], payload["asked"]) == ("Yes, I", "Q", "R")
 
 
 async def test_the_export_has_the_record(client, db) -> None:
@@ -295,6 +349,9 @@ async def test_dates_and_pages(client, db) -> None:
     "params,status",
     [
         ({"cursor": "x"}, 400), ({"cursor": "é"}, 400), ({"cursor": "MjAyNywx"}, 400),
+        ({"since": "0001-01-01T00:00:00+14:00"}, 422),
+        ({"until": "9999-12-31T23:59:59-14:00"}, 422),
+        ({"until": "1999-12-31"}, 422), ({"cursor": "OTk5OS0xMi0zMVQyMzo1OTo1OS0xNDowMCwx"}, 400),
         ({"show": "x"}, 422), ({"q": "a\x00"}, 422), ({"q": "a" * 201}, 422), ({"limit": 201}, 422),
     ],
 )
@@ -382,6 +439,10 @@ async def test_purge_removes_the_questions_and_a_late_batch_stays_out(
     assert (await client.delete(f"/v1/sessions/{sid}/data")).status_code == 200
     assert [r["session_id"] for r in await _get(client)] == [str(kept)]
     assert "private" not in (await client.get(f"{URL}/export.csv?show=all")).text
+    # A late end of the call does not open the purged session again.
+    assert (await client.post(f"/v1/sessions/{sid}/end", headers=KEY)).status_code == 202
+    session = await db.get(Session, sid, populate_existing=True)
+    assert session.state == SessionState.PURGED
     # The agent did not hear that its batch arrived, and sends it again.
     assert (await _ingest(client, sid, *lines)).status_code == 404
     assert (await _save(client, sid)).status_code == 404

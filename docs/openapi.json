@@ -3381,21 +3381,18 @@
             "type": "string",
             "maxLength": 500,
             "minLength": 1,
-            "pattern": "^[^\\x00]*$",
             "title": "Preferred Time"
           },
           "contact": {
             "type": "string",
             "maxLength": 200,
             "minLength": 1,
-            "pattern": "^[^\\x00]*$",
             "title": "Contact"
           },
           "question": {
             "type": "string",
             "maxLength": 2000,
             "minLength": 0,
-            "pattern": "^[^\\x00]*$",
             "title": "Question"
           },
           "occurred_at": {

@@ -13,6 +13,8 @@ engine = create_async_engine(
     _settings.database_url,
     echo=_settings.environment == "development",
     future=True,
+    # The text of an error goes to the log. It must not have the words of a caller.
+    hide_parameters=True,
 )
 
 AsyncSessionLocal = async_sessionmaker(

@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from sqlalchemy import select, text, update
 
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.deps import require_admin
 from app.models import AppointmentRequest, MediaAccess, Session, SessionState
 from app.services import appointments
@@ -36,6 +36,7 @@ class _Smtp:
     def __init__(self, tmp_path) -> None:
         self.answers: dict[str, str] = {}
         self.tls = True
+        self.auth = False
         self.mails: list[bytes] = []
         self.commands: list[tuple[str, bool]] = []  # the command, and if it was encrypted
         self.before_text = lambda: None
@@ -86,7 +87,8 @@ class _Smtp:
             self.commands.append((command, secure))
             good = {
                 "EHLO": "250-localhost\r\n250 STARTTLS" if self.tls and not secure
-                else "250 localhost",
+                else "250-localhost\r\n250 AUTH PLAIN" if self.auth else "250 localhost",
+                "AUTH": "235 welcome",
                 "STARTTLS": "220 go", "DATA": "354 go", "QUIT": "221 bye",
             }.get(word, "250 ok")
             answer = self.answers.get(word, good)
@@ -190,12 +192,24 @@ async def test_it_is_stored_one_time_and_three_in_a_call(client, db, smtp) -> No
     "change",
     [
         {"preferred_time": " "}, {"preferred_time": "a" * 501}, {"contact": ""},
-        {"contact": "1" * 201}, {"question": "a" * 2001}, {"question": "a\x00"},
+        {"contact": "1" * 201}, {"question": "a" * 2001}, {"contact": "\x00"},
+        {"occurred_at": "0001-01-01T00:00:00+14:00"}, {"occurred_at": "9999-12-31T23:59:59-14:00"},
         {"occurred_at": "2027-01-01T12:00:00"}, {"client_event_id": "x"},
     ],
 )
 async def test_bad_input(client, db, smtp, change) -> None:
     assert (await _ask(client, await _session(db), **change)).status_code == 422
+
+
+async def test_a_zero_character_is_left_out(client, db, smtp) -> None:
+    assert (await _ask(client, await _session(db), question="a\x00b")).status_code == 200
+    assert (await _row(db)).question == "ab"
+
+
+@pytest.mark.parametrize("value,port", [("", 587), (" ", 587), ("25", 25)])
+def test_an_empty_port_is_the_usual_one(monkeypatch, value, port) -> None:
+    monkeypatch.setenv("SMTP_PORT", value)
+    assert Settings().smtp_port == port
 
 
 async def test_who_can_send_and_read(app, client, db, smtp) -> None:
@@ -320,6 +334,33 @@ async def test_a_permanent_error(client, db, smtp, caplog, step) -> None:
     assert await appointments.send_due() == 0
     (shown,) = (await client.get(URL)).json()["appointments"]
     assert (shown["email_state"], shown["email_error"]) == ("failed", "smtp_550")
+
+
+@pytest.mark.parametrize(
+    "step,answer",
+    [
+        ("EHLO", "550 go away"), ("AUTH", "535 5.7.8 wrong password"), ("MAIL", "550 no sender"),
+        ("MAIL", "550 5.7.1 relay denied"), ("RCPT", "550-5.7.1 relay denied\r\n550 5.7.1 x"),
+        ("TEXT", "550 5.7.1 blocked"),
+    ],
+)
+async def test_a_wrong_setting_is_tried_again(
+    client, db, smtp, monkeypatch, caplog, step, answer
+) -> None:
+    if step == "AUTH":
+        smtp.auth = True
+        monkeypatch.setattr(appointments.settings, "smtp_user", "u")
+        monkeypatch.setattr(appointments.settings, "smtp_password", "secret-word")
+    await _ask(client, await _session(db))
+    smtp.answers[step] = answer
+    await appointments.send_due()
+    row = await _row(db)
+    assert (row.email_state, smtp.mails, _errors(caplog)) == ("pending", [], [])
+    assert row.last_error and "secret" not in caplog.text
+    smtp.answers.clear()
+    await _make_due(db)
+    await appointments.send_due()
+    assert ((await _row(db)).email_state, len(smtp.mails)) == ("sent", 1)
 
 
 async def test_no_second_email_if_the_answer_is_lost(client, db, smtp, caplog) -> None:

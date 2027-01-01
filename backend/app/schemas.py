@@ -6,9 +6,17 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StringConstraints,
+)
 
 from .models import AgentMode, ParticipantRole, RecordingKind, RecordingState, UtteranceSource
+from .times import AwareMoment
 
 FAILURE_CODE_PATTERN = r"^[A-Za-z0-9_.:-]{1,80}$"
 
@@ -562,16 +570,25 @@ class FeedbackPage(BaseModel):
     next_before: datetime | None = None
 
 
+def _no_zero(text: object) -> object:
+    """Postgres has no text with a zero character. Without it, the record is still good."""
+    return text.replace("\x00", "") if isinstance(text, str) else text
+
+
+NoZero = BeforeValidator(_no_zero)
+LongText = Annotated[str, Field(max_length=20_000), NoZero]
+
+
 class ResponsibilityIn(BaseModel):
     """What the caller said to the question about the risk (#2906)."""
 
     client_event_id: str = Field(pattern=r"^[0-9A-Za-z-]{8,64}$")
     accepted: bool
     text_version: str = Field(pattern=r"^[0-9A-Za-z._-]{1,40}$")
-    asked: str = Field(max_length=20_000)  # the text that the agent said
-    question: str = Field(max_length=20_000)  # the risky question of the caller
-    words: str = Field(max_length=20_000)  # the exact words of the caller
-    occurred_at: AwareDatetime
+    asked: LongText  # the text that the agent said
+    question: LongText  # the risky question of the caller
+    words: LongText  # the exact words of the caller
+    occurred_at: AwareMoment
 
 
 class ResponsibilitySaved(BaseModel):
@@ -589,20 +606,17 @@ class ResponsibilityOut(BaseModel):
 
 
 def _words(shortest: int, longest: int) -> StringConstraints:
-    # Postgres has no text with a zero character.
-    return StringConstraints(
-        strip_whitespace=True, min_length=shortest, max_length=longest, pattern=r"^[^\x00]*$"
-    )
+    return StringConstraints(strip_whitespace=True, min_length=shortest, max_length=longest)
 
 
 class AppointmentIn(BaseModel):
     """No person is available now: the caller wants one at another time (#2909)."""
 
     client_event_id: str = Field(pattern=r"^[0-9A-Za-z-]{8,64}$")
-    preferred_time: Annotated[str, _words(1, 500)]  # the caller's own words
-    contact: Annotated[str, _words(1, 200)]  # phone or email, as the caller confirmed it
-    question: Annotated[str, _words(0, 2000)]  # what they need help with
-    occurred_at: AwareDatetime
+    preferred_time: Annotated[str, _words(1, 500), NoZero]  # the caller's own words
+    contact: Annotated[str, _words(1, 200), NoZero]  # phone or email, as the caller confirmed it
+    question: Annotated[str, _words(0, 2000), NoZero]  # what they need help with
+    occurred_at: AwareMoment
 
 
 class AppointmentSaved(BaseModel):

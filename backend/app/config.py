@@ -4,6 +4,7 @@ import base64
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -190,6 +191,12 @@ class Settings(BaseSettings):
     # Serve /docs, /redoc and /openapi.json. Keep off in production; the schema
     # is in docs/openapi.json.
     api_docs_enabled: bool = False
+
+    @field_validator("smtp_port", mode="before")
+    @classmethod
+    def _empty_port(cls, value: object) -> object:
+        """``SMTP_PORT=`` must not stop the backend."""
+        return 587 if isinstance(value, str) and not value.strip() else value
 
     @staticmethod
     def _csv_set(raw: str) -> frozenset[str]:

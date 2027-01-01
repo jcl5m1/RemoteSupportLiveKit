@@ -280,9 +280,10 @@ Without `SMTP_HOST`, `MAIL_FROM` or `SUPPORT_MAILBOX`, the requests stay pending
 out when the three settings are there. The page `/support-web/questions/` shows all requests
 with the filter "Appointments", also those with a failed email.
 
-- Temporary error (also: no connection, no TLS): new tries after 1, 5 and 30 minutes, then
+- Temporary error (also: no connection, no TLS, a refused login or sender, and each
+  answer 5.7.x, for example when the relay does not permit our address): new tries after 1, 5 and 30 minutes, then
   every 2 hours for 48 hours. Then the email is failed.
-- Permanent error (SMTP code 5xx): failed at once.
+- The server refuses the recipient or the text (5xx, but not 5.7.x): failed at once.
 - `result_unknown`: the connection broke, or the backend stopped, while the text went to the
   server. The email possibly arrived. There is no new try, so that no email comes two times.
 

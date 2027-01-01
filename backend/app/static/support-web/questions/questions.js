@@ -30,6 +30,7 @@ async function api(path) {
   const resp = await fetch(`${BASE}${path}`, { headers: { Authorization: `Bearer ${token}` } });
   if (resp.status === 401) throw new Error('Sign in again.');
   if (resp.status === 403) throw new Error('This account cannot see the questions. Sign in with your lgitech.net account.');
+  if (resp.status === 503) throw new Error('There are too many calls to search. Set the dates, then search again.');
   if (!resp.ok) throw new Error(`The server gave an error (HTTP ${resp.status}).`);
   return resp;
 }

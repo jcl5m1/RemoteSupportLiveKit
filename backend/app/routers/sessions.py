@@ -722,14 +722,17 @@ async def end_session(
     lkapi: api.LiveKitAPI = request.app.state.lkapi
 
     async with AsyncSessionLocal() as db:
-        session = await db.get(Session, session_id)
+        # The lock: a purge at the same moment must not be undone.
+        session = await db.get(Session, session_id, with_for_update=True)
         if session is None:
             _error("not_found", "Session not found", status.HTTP_404_NOT_FOUND)
         assert session is not None
 
-        # First the state: nobody can come back while the room closes.
-        session.state = SessionState.COMPLETED
-        session.ended_at = datetime.now(UTC)
+        # First the state: nobody can come back while the room closes. PURGED stays: it
+        # keeps late words of the caller out.
+        if session.state != SessionState.PURGED:
+            session.state = SessionState.COMPLETED
+            session.ended_at = datetime.now(UTC)
         await db.commit()
 
         try:

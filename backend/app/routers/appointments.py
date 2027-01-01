@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import uuid
 from collections import Counter
-from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -18,6 +17,7 @@ from ..db import AsyncSessionLocal
 from ..deps import SupportTokenPayload, require_service_key, require_support_user
 from ..models import AppointmentRequest, Session, SessionState
 from ..services import appointments, media_access
+from ..times import Moment
 
 router = APIRouter(prefix="/v1/sessions", tags=["appointments"])
 admin_router = APIRouter(prefix="/v1/admin/appointments", tags=["appointments"])
@@ -33,10 +33,6 @@ def _error(code: str, message: str, status_code: int) -> HTTPException:
         status_code=status_code,
         detail={"error": {"code": code, "message": message, "details": {}}},
     )
-
-
-def _utc(when: datetime) -> datetime:
-    return when if when.tzinfo else when.replace(tzinfo=UTC)
 
 
 @router.post("/{session_id}/appointment", response_model=schemas.AppointmentSaved)
@@ -77,8 +73,8 @@ async def save_appointment(
 async def list_appointments(
     support: Annotated[SupportTokenPayload, Depends(require_support_user)],
     q: Annotated[str, Query(max_length=200, pattern=r"^[^\x00]*$")] = "",
-    since: datetime | None = None,
-    until: datetime | None = None,
+    since: Moment | None = None,
+    until: Moment | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     before_id: Annotated[int | None, Query(ge=1, lt=2**63)] = None,
 ) -> schemas.AppointmentPage:
@@ -95,9 +91,9 @@ async def list_appointments(
         columns = (row.preferred_time, row.contact, row.question, Session.caller_name)
         query = query.where(or_(*(c.icontains(q, autoescape=True) for c in columns)))
     if since is not None:
-        query = query.where(row.occurred_at >= _utc(since))
+        query = query.where(row.occurred_at >= since)
     if until is not None:
-        query = query.where(row.occurred_at < _utc(until))
+        query = query.where(row.occurred_at < until)
     if before_id is not None:
         query = query.where(row.id < before_id)
     async with AsyncSessionLocal() as db:

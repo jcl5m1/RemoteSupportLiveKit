@@ -9,27 +9,55 @@ import base64
 import csv
 import io
 from collections import Counter
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import select, union
+from sqlalchemy import Row, Select, func, select, union
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import schemas
 from ..db import AsyncSessionLocal
 from ..deps import SupportTokenPayload, require_support_user
 from ..models import SessionFailure, SessionFeedback
 from ..services import media_access, questions
+from ..times import Moment
 
 admin_router = APIRouter(prefix="/v1/admin/questions", tags=["questions"])
 
 MAX_CSV_ROWS = 5000
+STATEMENT_TIMEOUT_MS = 8000
+QUERY_CANCELED = "57014"  # code of Postgres
 # A spreadsheet runs a cell that starts with one of these. The wide forms count too.
 _FORMULA_STARTS = tuple("=+-@\uff1d\uff0b\uff0d\uff20")
 
 Support = Annotated[SupportTokenPayload, Depends(require_support_user)]
 # Postgres has no text with a zero character.
 Search = Annotated[str, Query(max_length=200, pattern=r"^[^\x00]*$")]
+
+
+async def _run(db: AsyncSession, query: Select[Any]) -> Sequence[Row[Any]]:
+    """The list reads many transcripts. It must not hold up the calls."""
+    limit = func.set_config("statement_timeout", str(STATEMENT_TIMEOUT_MS), True)
+    await db.execute(select(limit))  # only for this transaction
+    try:
+        rows: Sequence[Row[Any]] = (await db.execute(query)).all()
+        return rows
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) != QUERY_CANCELED:
+            raise
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "error": {
+                    "code": "too_slow",
+                    "message": "Too many calls to search. Set the dates.",
+                    "details": {},
+                }
+            },
+        ) from None
 
 
 def _follow_up(row: Any) -> list[tuple[Literal["caller", "agent"], str]]:
@@ -50,7 +78,7 @@ def _decode(cursor: str) -> tuple[datetime, int]:
     try:
         at, _, row_id = base64.urlsafe_b64decode(cursor.encode()).decode().partition(",")
         when, last = datetime.fromisoformat(at), int(row_id)
-        if when.tzinfo is None or not 0 <= last < 2**63:
+        if when.tzinfo is None or not 2000 <= when.year <= 2100 or not 0 <= last < 2**63:
             raise ValueError("not one of our cursors")
         return when, last
     except ValueError as exc:
@@ -67,8 +95,8 @@ async def list_questions(
     support: Support,
     show: questions.Show = "review",
     q: Search = "",
-    since: datetime | None = None,
-    until: datetime | None = None,
+    since: Moment | None = None,
+    until: Moment | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     cursor: str | None = None,
 ) -> schemas.QuestionPage:
@@ -77,7 +105,7 @@ async def list_questions(
         show=show, search=q, since=since, until=until, before=_decode(cursor) if cursor else None
     )
     async with AsyncSessionLocal() as db:
-        found = (await db.execute(query.limit(limit + 1))).all()
+        found = await _run(db, query.limit(limit + 1))
         rows = found[:limit]
         ids = {r.session_id for r in rows}
         # The page of a call (support-web/failures) exists only for these sessions.
@@ -139,14 +167,14 @@ async def export_questions(
     support: Support,
     show: questions.Show = "review",
     q: Search = "",
-    since: datetime | None = None,
-    until: datetime | None = None,
+    since: Moment | None = None,
+    until: Moment | None = None,
 ) -> Response:
     """The same list as a CSV file, at most 5000 rows. The header ``X-Truncated: true``
     says that there are more."""
     query = questions.query(show=show, search=q, since=since, until=until)
     async with AsyncSessionLocal() as db:
-        found = (await db.execute(query.limit(MAX_CSV_ROWS + 1))).all()
+        found = await _run(db, query.limit(MAX_CSV_ROWS + 1))
     rows = found[:MAX_CSV_ROWS]
     await media_access.record_sessions(
         support.email, "questions_csv", Counter(r.session_id for r in rows)

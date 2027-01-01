@@ -64,7 +64,7 @@ def _one_line(text: str | None) -> str:
     return " ".join(printable.split()) or "-"
 
 
-def _utc(when: datetime) -> str:
+def _show_time(when: datetime) -> str:
     return when.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
 
 
@@ -91,7 +91,7 @@ def build(row: AppointmentRequest, session: Session) -> EmailMessage:
         f"Preferred time: {_one_line(row.preferred_time)}\n"
         f"Contact:        {_one_line(row.contact)}\n"
         f"Question:       {_one_line(row.question)}\n\n"
-        f"Time of the call: {_utc(session.started_at or session.created_at)}\n"
+        f"Time of the call: {_show_time(session.started_at or session.created_at)}\n"
         f"Call id:          {session.id}\n"
         f"All requests:     {link}\n\n"
         "The preferred time is in the caller's own words. The time zone is not known.\n",
@@ -107,6 +107,10 @@ def _tls_context() -> ssl.SSLContext:
     return ssl.create_default_context()  # checks the certificate and the host name
 
 
+class _RecipientRefused(smtplib.SMTPResponseException):
+    pass
+
+
 def _open() -> smtplib.SMTP:
     """All steps before the text. An error here means: the server has no email."""
     smtp = smtplib.SMTP(
@@ -120,12 +124,12 @@ def _open() -> smtplib.SMTP:
         smtp.ehlo_or_helo_if_needed()
         if settings.smtp_user:
             smtp.login(settings.smtp_user, settings.smtp_password)
-        for code, answer in (
-            smtp.mail(_address(settings.mail_from)),
-            smtp.rcpt(_address(settings.support_mailbox)),
-        ):
-            if code not in (250, 251):
-                raise smtplib.SMTPResponseException(code, answer)
+        code, answer = smtp.mail(_address(settings.mail_from))
+        if code != 250:
+            raise smtplib.SMTPResponseException(code, answer)
+        code, answer = smtp.rcpt(_address(settings.support_mailbox))
+        if code not in (250, 251):
+            raise _RecipientRefused(code, answer)
         return smtp
     except BaseException:
         smtp.close()
@@ -141,7 +145,7 @@ def _send_text(smtp: smtplib.SMTP, message: bytes) -> None:
     try:
         code, answer = smtp.data(message)
         if code != 250:
-            raise smtplib.SMTPResponseException(code, answer)
+            raise smtplib.SMTPDataError(code, answer)
     finally:
         smtp.close()
 
@@ -153,7 +157,13 @@ def _code(exc: Exception) -> str:
 
 
 def _is_permanent(exc: Exception) -> bool:
-    return isinstance(exc, smtplib.SMTPResponseException) and 500 <= exc.smtp_code < 600
+    """Only a refused recipient or text. One wrong setting (login, sender, our address at
+    the relay: 5.7.x) must not fail all requests: a person can correct it in 48 hours."""
+    if not isinstance(exc, _RecipientRefused | smtplib.SMTPDataError):
+        return False
+    answer = exc.smtp_error
+    text = answer if isinstance(answer, bytes) else str(answer).encode()
+    return 500 <= exc.smtp_code < 600 and not text.lstrip().startswith(b"5.7.")
 
 
 # --- the outbox ----------------------------------------------------------

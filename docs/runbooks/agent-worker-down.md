@@ -49,6 +49,8 @@ agent works: the supporter is silent".
 | Rollback | backend | agent |
 | Deploy of #2666 (alert for a waiting caller) | key, then backend | agent |
 | Rollback of #2666 | agent | backend |
+| Deploy of #2907 and #2909 (questions, responsibility, appointments) | backend | agent of #2906 |
+| Rollback of #2907 and #2909 | agent, if it has #2906 | backend |
 
 For #2666, see [15](../15-waiting-callers.md#release). That order is safe only because
 the agent before it already sends the heartbeat of #2716. The rules for Gemma below stay.
@@ -74,6 +76,27 @@ Look first, on the VM: `sudo grep ^LLM_MODEL= agent.env`. If it shows `local:gem
   Then run `scripts/gemma/golive.sh answer` on gx10. `agent:b7e7006` is a fixed tag.
   `agent:before-2755` is the fixed image from before the release `6f393a6` (2026-12-30). It has
   Gemma and the heartbeat, and works with the backend `9bdc59f`.
+- **To undo the backend release of #2907 and #2909 (2027-01-01):** the fixed image is
+  `backend:before-2907` (`50dc346`). **If the agent has #2906, take its older image first**:
+  with the old backend, a consent of a caller is not stored. There is **no downgrade of the
+  database**: the older image starts with the newer database, and the new index and the table
+  `appointment_requests` stay with their data. A stored request waits there until the newer
+  backend runs again, and no email goes out. Keep the files of the migrations `0012` and
+  `0013` in the code. The older backend does not delete appointments or consent records at
+  a purge: after a purge in this time, repeat the purge with the newer backend. On the VM,
+  in the folder of `docker-compose.prod.yml`:
+
+  ```bash
+  ( R=us-central1-docker.pkg.dev/hermes-458420/remote-support
+    C="sudo docker compose -f docker-compose.prod.yml"
+    n=$(echo "select count(*) from sessions s where state = 'active' and exists (select 1 from session_participants p where p.session_id = s.id and p.role <> 'agent' and p.left_at is null)" |
+      $C exec -T postgres psql -U rs -d remote_support -At)
+    [ "$n" = 0 ] || { echo "STOPPED. Active calls: ${n:-the check failed}" >&2; exit 1; }
+    sudo docker tag $R/backend:before-2907 $R/backend:latest || exit 1
+    $C up -d --no-deps --force-recreate backend || exit 1
+    echo "rollback before-2907 50dc346 $(date -u +%Y-%m-%dT%H:%M:%SZ)" | sudo tee deployed-backend.txt
+    sleep 30; $C ps backend )
+  ```
 - **To undo the first-aid text of #2788 (2026-12-31):** the same commands as for #2742
   below, with two changes: the list is only `agent:50dc346`, and `before-first-aid` takes
   the place of `before-2742` (two times). The backend did not change.

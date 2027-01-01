@@ -11,7 +11,7 @@ words.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from sqlalchemy import (
@@ -25,9 +25,9 @@ from sqlalchemy import (
     not_,
     or_,
     select,
-    true,
 )
 from sqlalchemy.dialects.postgresql import aggregate_order_by
+from sqlalchemy.orm import InstrumentedAttribute
 
 from ..models import AgentEvent, ParticipantRole, Session, SessionState, TranscriptUtterance
 from .responsibility import ACCEPTED, DECLINED, EVENT_TYPES
@@ -56,25 +56,39 @@ MIN_CUT_CHARS = len("I can't help")
 Show = Literal["review", "emergency", "accepted", "not_accepted", "no_record", "no_answer", "all"]
 
 
-def _plain(text: ColumnElement[str]) -> ColumnElement[str]:
+_Text = ColumnElement[str] | InstrumentedAttribute[str]
+
+# The clocks of the agent and of the server can be different by this.
+CLOCK_DIFFERENCE = timedelta(seconds=5)
+
+
+def _plain(text: _Text) -> ColumnElement[str]:
     one_space = func.regexp_replace(func.replace(text, "\u2019", "'"), r"\s+", " ", "g")
     return func.lower(func.btrim(one_space))
 
 
-def _is_fixed(kind: str, text: ColumnElement[str]) -> ColumnElement[bool]:
-    said = _plain(text)
+def _known(kind: str) -> list[str]:
+    return [" ".join(w.replace("\u2019", "'").split()).lower() for w in KNOWN_TEXTS[kind]]
+
+
+def _can_be_fixed(text: _Text) -> ColumnElement[bool]:
+    """A cheap check before the exact one. Each text that ``_is_fixed`` finds has the
+    first MIN_CUT_CHARS characters of a known text. ``_`` stands for the two apostrophes
+    and ``%`` for any space."""
+    starts = {known[:MIN_CUT_CHARS] for kind in KNOWN_TEXTS for known in _known(kind)}
+    return or_(
+        *(text.ilike("%" + "%".join(s.replace("'", "_").split()) + "%") for s in sorted(starts))
+    )
+
+
+def _is_fixed(kind: str, plain: ColumnElement[str]) -> ColumnElement[bool]:
     checks: list[ColumnElement[bool]] = []
-    for wording in KNOWN_TEXTS[kind]:
-        known = " ".join(wording.replace("\u2019", "'").split()).lower()
-        checks.append(func.strpos(said, known) > 0)
+    for known in _known(kind):
+        checks.append(func.strpos(plain, known) > 0)
         checks.append(
-            and_(func.length(said) >= MIN_CUT_CHARS, func.starts_with(literal(known), said))
+            and_(func.length(plain) >= MIN_CUT_CHARS, func.starts_with(literal(known), plain))
         )
     return or_(*checks)
-
-
-def _utc(when: datetime) -> datetime:
-    return when if when.tzinfo else when.replace(tzinfo=UTC)
 
 
 def query(
@@ -87,8 +101,31 @@ def query(
 ) -> Select[Any]:
     """Newest first. ``until`` is not included. ``before``: the time and the id of the
     last row of the previous page."""
-    # 1. The sentences, with a mark where the caller starts to speak.
     u = TranscriptUtterance
+    zero = func.coalesce(Session.started_at, Session.created_at)
+    at = zero + u.start_ms * literal(timedelta(milliseconds=1))
+
+    # 0. The calls that can have a row of the result. Each condition is a question to an
+    # index, or it makes the next steps much smaller.
+    calls = select(Session.id, zero.label("zero")).where(Session.state != SessionState.PURGED)
+    said_in_call = select(u.id).where(u.session_id == Session.id)
+    if since is not None:
+        calls = calls.where(said_in_call.where(at >= since).exists())
+    if until is not None:
+        calls = calls.where(said_in_call.where(at < until).exists())
+    if before is not None:
+        calls = calls.where(said_in_call.where(at <= before[0]).exists())
+    if show not in ("no_answer", "all"):
+        calls = calls.where(
+            Session.id.in_(
+                select(u.session_id).where(
+                    u.role == ParticipantRole.AGENT, _can_be_fixed(u.text)
+                )
+            )
+        )
+    call = calls.subquery()
+
+    # 1. The sentences, with a mark where the caller starts to speak.
     caller = u.role == ParticipantRole.CALLER
     previous = func.lag(u.role).over(partition_by=u.session_id, order_by=(u.start_ms, u.id))
     said = (
@@ -98,16 +135,17 @@ def query(
             u.role,
             u.text,
             u.start_ms,
-            (
-                func.coalesce(Session.started_at, Session.created_at)
-                + u.start_ms * literal(timedelta(milliseconds=1))
-            ).label("at"),
+            (call.c.zero + u.start_ms * literal(timedelta(milliseconds=1))).label("at"),
+            # One time for each sentence, and only if it can be a fixed text.
+            case(
+                (and_(u.role == ParticipantRole.AGENT, _can_be_fixed(u.text)), _plain(u.text))
+            ).label("plain"),
             case(
                 (and_(caller, previous.is_distinct_from(ParticipantRole.CALLER)), 1), else_=0
             ).label("starts"),
         )
-        .join(Session, Session.id == u.session_id)
-        .where(Session.state != SessionState.PURGED, func.btrim(u.text) != "")
+        .join(call, call.c.id == u.session_id)
+        .where(func.btrim(u.text) != "")
         .subquery()
     )
     numbered = select(
@@ -133,7 +171,7 @@ def query(
             words.filter(by_agent).label("answer"),
             *(
                 func.coalesce(
-                    func.bool_or(_is_fixed(kind, numbered.c.text)).filter(by_agent), False
+                    func.bool_or(_is_fixed(kind, numbered.c.plain)), False
                 ).label(kind)
                 for kind in KNOWN_TEXTS
             ),
@@ -189,35 +227,50 @@ def query(
             )[1].label("no_answer"),
         )
         .group_by(grouped.c.session_id, grouped.c.entry)
-        .subquery()
+        .cte("entry")
     )
 
-    # 4. The record after this risky question and before the next one of the call.
-    next_risky = select(
-        entry,
-        func.min(entry.c.asked_at)
-        .filter(entry.c.risky)
-        .over(
-            partition_by=entry.c.session_id,
-            order_by=(entry.c.asked_at, entry.c.id),
-            rows=(1, None),
-        )
-        .label("next_risky_at"),
+    # 4. The record of each risky question. The record names the question. If the words are
+    # not the same, take the last risky question before the record. The newest record of a
+    # question counts.
+    risky = select(entry.c.id, entry.c.session_id, entry.c.asked_at, entry.c.question).where(
+        entry.c.risky
     ).subquery()
-    e = next_risky.c
-    record = (
-        select(AgentEvent.event_type, AgentEvent.payload)
-        .where(
-            e.risky,
-            AgentEvent.session_id == e.session_id,
-            AgentEvent.event_type.in_(EVENT_TYPES),
-            AgentEvent.occurred_at >= e.asked_at,
-            or_(e.next_risky_at.is_(None), AgentEvent.occurred_at < e.next_risky_at),
+    pairs = (
+        select(
+            risky.c.id.label("entry_id"),
+            AgentEvent.id,
+            AgentEvent.event_type,
+            AgentEvent.payload,
+            AgentEvent.occurred_at,
+            func.row_number()
+            .over(
+                partition_by=AgentEvent.id,
+                order_by=(
+                    (_plain(risky.c.question) == _plain(AgentEvent.payload["question"].astext))
+                    .desc(),
+                    (risky.c.asked_at <= AgentEvent.occurred_at).desc(),
+                    risky.c.asked_at.desc(),
+                    risky.c.id.desc(),
+                ),
+            )
+            .label("choice"),
         )
-        .order_by(AgentEvent.occurred_at.desc(), AgentEvent.id.desc())
-        .limit(1)
-        .lateral()
+        .join(risky, risky.c.session_id == AgentEvent.session_id)
+        .where(
+            AgentEvent.event_type.in_(EVENT_TYPES),
+            risky.c.asked_at <= AgentEvent.occurred_at + CLOCK_DIFFERENCE,
+        )
+        .subquery()
     )
+    record = (
+        select(pairs.c.entry_id, pairs.c.event_type, pairs.c.payload)
+        .where(pairs.c.choice == 1)
+        .distinct(pairs.c.entry_id)
+        .order_by(pairs.c.entry_id, pairs.c.occurred_at.desc(), pairs.c.id.desc())
+        .subquery()
+    )
+    e = entry.c
     q = (
         select(
             e.id,
@@ -237,7 +290,7 @@ def query(
                 (e.risky, "no_record"),
             ).label("risk"),
         )
-        .select_from(next_risky.outerjoin(record, true()))
+        .select_from(entry.outerjoin(record, record.c.entry_id == e.id))
         .subquery()
     )
 
@@ -258,12 +311,12 @@ def query(
             )
         )
     if since is not None:
-        result = result.where(q.c.asked_at >= _utc(since))
+        result = result.where(q.c.asked_at >= since)
     if until is not None:
-        result = result.where(q.c.asked_at < _utc(until))
+        result = result.where(q.c.asked_at < until)
     if before is not None:
-        at, last_id = before
+        last_at, last_id = before
         result = result.where(
-            or_(q.c.asked_at < at, and_(q.c.asked_at == at, q.c.id < last_id))
+            or_(q.c.asked_at < last_at, and_(q.c.asked_at == last_at, q.c.id < last_id))
         )
     return result
