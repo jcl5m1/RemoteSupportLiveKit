@@ -19,6 +19,7 @@ from agent.claims import (
     find_claim,
 )
 from agent.person_request import NO_ANSWER, Alert, answer
+from agent.plan import CONTACT, DECLINED_TEXT
 
 FALSE = [
     "I have sent another alert.",
@@ -449,7 +450,7 @@ FORMS = [
 HOW = outage.ASK_PERSON
 FIRE = ("user", "There is a fire.")
 TRUTH = re.compile(
-    rf" ?(?:Correction: )?(?:{re.escape(NOT_SENT)}|{re.escape(NOT_CALLED)})(?: {re.escape(outage.CALL)})?"
+    rf" ?(?:Correction: )?(?:{re.escape(NOT_SENT)}|{re.escape(NOT_CALLED)})"
 )
 
 
@@ -474,6 +475,9 @@ def test_the_truth_after_a_false_claim(text: str) -> None:
     kind = find_claim(text)
     assert kind is not None
     truth = NOT_CALLED if kind is Kind.SERVICES else NOT_SENT
+    if gemma.gives_number(text):  # the filter for emergency numbers comes first (#2906)
+        assert reply(text) == DECLINED_TEXT
+        return
     for size in (1, 7, 500):
         said = reply(text, size=size)
         if _ONLY_A_CLAIM.fullmatch(text.replace("\u2019", "'")):
@@ -485,7 +489,7 @@ def test_the_truth_after_a_false_claim(text: str) -> None:
 @pytest.mark.parametrize("text", TRUE)
 def test_a_normal_sentence_stays(text: str) -> None:
     assert find_claim(text) is None
-    assert reply(text) == text
+    assert reply(text) == (DECLINED_TEXT if gemma.gives_number(text) else text)
 
 
 def test_no_word_of_gemma_gets_lost() -> None:
@@ -495,8 +499,9 @@ def test_no_word_of_gemma_gets_lost() -> None:
         for form, c, i in itertools.product(FORMS, CLAIMS, INSTR)
     ]
     for text in texts + DANGER:
+        text = re.sub(r"\b(911|112)\b", "the emergency number", text)  # a number is not spoken (#2906)
         said = reply(text, FIRE, size=500)
-        rest = TRUTH.sub("", said)
+        rest = TRUTH.sub("", said).removesuffix(HOW)
         if _ONLY_A_CLAIM.fullmatch(text):
             continue
         # One of the sentences can be a claim alone; it is replaced.
@@ -536,23 +541,20 @@ def test_two_claims() -> None:
 def test_a_claim_in_the_second_sentence(text: str) -> None:
     said = reply(f"This is a red cup. {text}")
     assert said.startswith("This is a red cup. ")
-    assert NOT_SENT in said or NOT_CALLED in said
+    assert NOT_SENT in said or NOT_CALLED in said or (gemma.gives_number(text) and DECLINED_TEXT in said)
 
 
 def test_the_caller_asks_in_this_turn() -> None:
     """PersonRequest says the result after the reply, so nothing is said about it here."""
     ask = (*ALERTED, ("user", "Send the alert again, and my printer is broken."))
     assert reply("I have sent another alert. Switch it off.", *ask) == "Switch it off."
-    assert reply("I have sent another alert.", *ask) == outage.GENERAL  # never empty
+    assert reply("I have sent another alert.", *ask) == CONTACT  # never empty
 
 
-def test_the_emergency_sentence_needs_a_present_danger() -> None:
+def test_the_ai_cannot_call_an_emergency_service() -> None:
     called = "Okay, I have called the police about the noise."
     assert reply(called) == f"{called} Correction: {NOT_CALLED}"
-    assert reply(called, FIRE) == f"{called} Correction: {NOT_CALLED} {outage.CALL}"
-    assert reply("Call your pharmacist. Help is on the way.", FIRE).endswith(outage.CALL)
-    later = (FIRE, ("assistant", outage.CALL), ("user", "I am outside now and safe. My phone is slow."))
-    assert outage.CALL not in reply(called, *later)
+    assert NOT_CALLED.endswith(CONTACT)
     # The caller told that the ambulance is called.
     told = ("user", "He does not breathe. I called an ambulance.")
     assert reply("The ambulance is on its way. Stay with him.", told).startswith("The ambulance is")
@@ -603,8 +605,8 @@ def test_somebody_in_the_picture() -> None:
 def test_the_caller_called_already(words: str, is_called: bool) -> None:
     for text in ("Help is on the way. Stay with him.", "They are coming. Stay calm.", "Someone is coming."):
         assert (reply(text, ("user", words)) == text) is is_called
-    said = reply("Stay calm, I have called 911.", ("user", words))
-    assert NOT_CALLED in said and (outage.CALL not in said) is is_called
+    said = reply("Stay calm, I have called an ambulance.", ("user", words))
+    assert NOT_CALLED in said
 
 
 def test_the_state_of_the_request() -> None:

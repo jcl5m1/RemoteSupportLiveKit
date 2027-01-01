@@ -29,9 +29,10 @@ the full worker on gx10 with a standby worker on the VM.
 `agent/agent/gemma.py`. No first token in 4 s (`LLM_FIRST_TOKEN_SECONDS`), or a
 connection error:
 
-1. The caller hears that the AI assistant is not available, and: "If you or another
-   person is in danger, call the local emergency number now." When the caller tells
-   about a danger, the advice for it comes first. All texts: `agent/agent/outage.py`.
+1. The caller hears that the AI assistant is not available, and: "If this is an
+   emergency, please contact your local emergency services." When the caller tells
+   about an immediate emergency, they hear only the fixed text (see "Emergencies and risky
+   questions"). All texts: `agent/agent/outage.py`.
    Later turns get a short message without a wait. Test: `scripts/gemma/gate.sh --outage`.
 2. The failure log gets `agent_error`, component `llm`, code `down:<error>`.
 3. The worker asks for one token each 5 s. When Gemma answers, the caller hears
@@ -151,12 +152,38 @@ What the caller hears in special cases:
 adds the truth after a false claim about an alert or about help on its way (docs/15, "What the caller
 hears"). A sentence goes to the voice and to the captions when it is complete.
 
-## The hidden plan before each answer
+## Emergencies and risky questions
 
-`agent/agent/plan.py`: a short request (about 0.5 s) finds the danger and the
-necessary action. The answer then gets the rule for it. When this request fails or
-takes longer than 1.2 s, the answer gets all rules in one text. The plan is not
-spoken and not stored.
+Decision of the project owner (2027-01-01, #2906). `agent/agent/plan.py`: a short hidden request
+(about 0.5 s) finds the kind of the question. It is not spoken and not stored. When it fails or takes
+longer than 1.2 s, patterns are used.
+
+| Kind | The caller hears |
+|---|---|
+| Emergency: a life is in danger now | `DECLINED_TEXT`: "I can't help with that. If this is an emergency, please contact your local emergency services." No second request to Gemma |
+| Risky: a careful adult can easily die or get a severe injury, or a doctor or a lawyer must decide. For example mains wiring, a gas pipe, a roof, a medicine | `RISK_QUESTION`: the offer of a person, or the consent sentence |
+| All else, also normal do-it-yourself work, cooking, animals and children | A normal answer. It can name one danger |
+
+After `RISK_QUESTION`, fixed rules read the reply. No model decides. The plan
+runs first, so that an emergency is found. It does not run on the consent sentence.
+
+| The caller says | What happens |
+|---|---|
+| "Yes, I accept sole responsibility for my actions.", also with other words before or after it. No other words can be in it | Gemma answers the last risky question. Valid for the rest of this call. It counts also later in the call, for example after `RISK_NO` |
+| The sentence with a negation, a condition ("if", "only"), a doubt ("maybe"), words about it ("say", "mean") or as a question, a part of it, "just tell me", or a sentence that started before our text ended (it can be our own voice) | `RISK_REPEAT` one time, then `RISK_NO` |
+| "A person", "Yes, that would be great", "Yes, go ahead": only words that answer the offer, or a clear wish | The normal alert to the supporters ([15](15-waiting-callers.md)) |
+| Only "yes" or "okay" | The same alert, after a wait of 2.5 s for more words. "Okay, one moment please." comes after 1 s. When the rest of the sentence comes, there is no alert |
+| "What do I have to say?" | `RISK_REPEAT` |
+| "Why is that risky?" | Gemma names the danger in one or two sentences. The offer stays open |
+| "No" | `RISK_NO` |
+| Something else | A new turn. `RISK_QUESTION` comes at most two times for one question, then `RISK_NO` |
+
+The agent sends a record of the consent, the no, or the wish for a person to
+`POST /v1/sessions/{id}/responsibility`. A record that cannot be sent gives an ERROR log line.
+**A changed text of the consent needs a new `RISK_TEXT_VERSION`.**
+
+The AI never says the phone number of an emergency service, because the region is not known. When
+Gemma does it, `ReplyFilter` speaks `DECLINED_TEXT` in its place and drops the rest of the reply.
 
 ## Go-live and rollback
 

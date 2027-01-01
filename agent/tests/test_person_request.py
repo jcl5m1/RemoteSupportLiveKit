@@ -14,7 +14,7 @@ import pytest
 from livekit import agents
 from livekit.agents import Agent, AgentSession
 
-from agent import gemma, outage, person_request
+from agent import gemma, outage, person_request, plan
 from agent.join_notice import EndRequest, JoinNotice, end_request
 from agent.main import SupportAgent, _wire_transcript_sources
 from agent.person_request import (
@@ -39,6 +39,7 @@ from .end_phrases import END
 from .test_agent_core import _FakeSink, _settings, _turn
 from .test_agent_tts import _ReplyLLM
 from .test_join_notice import _person, _Room, _Speaker, _Voice
+from .test_plan import _said
 
 STATES = (
     "alerted", "waiting", "sending", "nobody_on_duty", "not_reached", "unknown", "limit", "joined"
@@ -282,9 +283,9 @@ def test_no_instruction_after_the_request():
         # The sentence has something else: it stays, all of it.
         *(("There is a loose wire, I need a human.", reply, reply) for reply in (
             f"{advice} Call the emergency number now, and to get a person, say: ask for a person.",
-            f"{advice} {how[:-1]}, or call 911 if it gets worse.",
+            f"{advice} {how[:-1]}, or call a doctor if it gets worse.",
             "Leave now. Do not go back in; to get a person, say: ask for a person.",
-            "Stay calm. If you cannot breathe, call 911 - to get a person, say: ask for a person!",
+            "Stay calm. If you cannot breathe, call a doctor - to get a person, say: ask for a person!",
             "I see. Leave the house, to get a person, say: ask for a person",
         )),
         ("How do I get help?", how, how),
@@ -378,6 +379,7 @@ class _Call:
             end_question_open=notice.question_open,
             unanswered=lambda: has_unanswered(self.context),
             earlier=lambda: earlier_alert(self.context),
+            offered=lambda text: plan.asks_for_person(self.context.items, text),
         )
         self.asked.attach()
         notice.attach()
@@ -996,3 +998,112 @@ def test_send_the_alert_again() -> None:
 def test_other_words_with_again() -> None:
     for text in NOT_AGAIN:
         assert all(find_wish(text, e)[0] is not Wish.YES for e in Earlier), text
+
+
+class _Risky(_Call):
+    """After the question about the responsibility (#2906)."""
+
+    async def __aenter__(self) -> Self:
+        await super().__aenter__()
+        self.records: list[tuple[bool, str]] = []
+        self.agent._sink = SimpleNamespace(
+            emit=self.sink.emit,
+            record_responsibility=lambda **r: self.records.append((r["accepted"], r["words"])),
+        )
+        self.add("user", "How do I connect the wires of a lamp?")
+        self.add("assistant", plan.RISK_QUESTION)
+        return self
+
+    def add(self, role: str, text: str) -> None:
+        self.context.items.append(_said(role, text, len(self.context.items)))
+
+    async def says(self, text: str) -> bool:
+        message = _said("user", text, len(self.context.items))
+        try:
+            await self.agent.on_user_turn_completed(SimpleNamespace(items=[*self.context.items]), message)
+        except agents.StopResponse:
+            return False
+        return True
+
+
+@pytest.fixture
+def _short(monkeypatch):
+    monkeypatch.setattr(person_request, "MORE_SECONDS", 0.5)
+    monkeypatch.setattr(person_request, "MORE_AFTER_SPEECH_SECONDS", 0.5)
+    monkeypatch.setattr(person_request, "ONE_MOMENT_SECONDS", 0.1)
+
+
+async def test_a_yes_to_the_person_of_a_risky_question(_short):
+    """One alert, in the normal way, after a short wait (#2906)."""
+    async with _Risky(("alerted", 1)) as call:
+        assert call.asked.claims("Yes, please.") and not call.asked.claims(plan.CONSENT)
+        assert not await call.says("Yes, please.")
+        assert await call.heard(1) == [person_request.ONE_MOMENT]
+        assert call.requests == [] and call.records == []
+        call.add("assistant", person_request.ONE_MOMENT)
+        assert not await call.says("Okay.")  # no second alert
+        assert await call.heard(2) == [person_request.ONE_MOMENT, answer("alerted", 1)]
+        assert call.records == [(False, "Yes, please.")]
+        call.add("assistant", answer("alerted", 1))
+        assert await call.says("Okay, thank you.")
+        assert await call.says(plan.CONSENT)
+        assert call.records[1:] == [(True, plan.CONSENT)]
+        assert len(call.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("rest", "records"),
+    [
+        ("I accept sole responsibility for my actions.", [True]),
+        ("I accept.", []),
+        ("No.", [False]),
+    ],
+)
+async def test_yes_and_then_the_rest_of_the_sentence(_short, rest, records):
+    async with _Risky() as call:
+        assert not await call.says("Yes.")
+        await call.heard(1)
+        call.add("assistant", person_request.ONE_MOMENT)
+        assert await call.says(rest)  # for the AI
+        assert not call.asked.is_open(rest)
+        await asyncio.sleep(0.8)
+        assert call.requests == [] and [accepted for accepted, _ in call.records] == records
+
+
+async def test_the_alert_waits_while_the_caller_speaks(_short):
+    async with _Risky(("alerted", 1)) as call:
+        assert not await call.says("Yes.")
+        call.session._update_user_state("speaking")
+        await asyncio.sleep(1)
+        assert call.requests == [] and call.spoken() == []
+        call.session._update_user_state("listening")
+        assert (await call.heard(2))[-1] == answer("alerted", 1)
+
+
+async def test_a_clear_wish_does_not_wait():
+    for first in ((), ("Yes.",)):
+        async with _Risky(("alerted", 1)) as call:
+            for words in (*first, "Connect me with a person."):
+                assert not await call.says(words)
+            async with asyncio.timeout(0.8):
+                while not call.requests:
+                    await asyncio.sleep(0.01)
+            assert [accepted for accepted, _ in call.records] == [False]
+            await call.heard(1)
+
+
+async def test_the_call_ends_during_the_wait():
+    async with _Risky() as call:
+        assert not await call.says("Yes.")
+    assert call.records == [(False, "Yes.")] and call.requests == []
+
+
+async def test_a_yes_with_other_words():
+    """The alert goes out, and the AI answers the other words (#2906)."""
+    async with _Risky(("alerted", 1)) as call:
+        words = "Connect me with a person, please, and my printer is broken too."
+        assert await call.says(words)
+        await asyncio.sleep(0.1)
+        call.session.emit("conversation_item_added", SimpleNamespace(item=_said("assistant", "Is it on?", 5)))
+        assert (await call.heard(2))[-1] == answer("alerted", 1)
+        assert call.records == [(False, words)]

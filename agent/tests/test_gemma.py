@@ -15,6 +15,7 @@ from livekit.agents import Agent, AgentSession, inference, llm
 
 from agent import gemma, models, outage
 from agent.config import AgentSettings
+from agent.plan import DECLINED_TEXT
 from agent.vision_input import NO_CAMERA_NOTE, NO_FRAME, VISION_NOTE, CallerCamera
 
 
@@ -282,7 +283,7 @@ async def test_connection_lost_in_the_middle_of_an_answer(server) -> None:
     server.mode = "cut"
     async with Call(_uds(server)) as call:
         text = await call.turn()
-        assert text.startswith("Press the") and text.endswith(f"{outage.CUT_OFF} {outage.GENERAL}")
+        assert text.startswith("Press the") and text.endswith(f"{outage.CUT_OFF}")
         assert len(call.down) == 1 and not call.closed
 
 
@@ -291,7 +292,7 @@ async def test_a_refused_request_is_no_outage(server) -> None:
     server.mode = "too_long"
     async with Call(_uds(server)) as call:
         for _ in range(4):
-            assert await call.turn() == f"{outage.NOT_ACCEPTED} {outage.GENERAL}"
+            assert await call.turn() == outage.NOT_ACCEPTED
         assert call.down == [] and not call.up.is_set() and not call.closed
         assert call.refused == ["APIStatusError"]  # one entry in the failure log
         server.mode = "ok"
@@ -306,7 +307,7 @@ async def test_a_slow_answer_has_a_total_limit(server, monkeypatch) -> None:
     server.mode = "drip"
     async with Call(_uds(server, llm_plan=False)) as call:
         started = asyncio.get_running_loop().time()
-        assert (await call.turn()).endswith(f"{outage.CUT_OFF} {outage.GENERAL}")
+        assert (await call.turn()).endswith(f"{outage.CUT_OFF}")
         assert asyncio.get_running_loop().time() - started < 2
 
 
@@ -457,6 +458,44 @@ def test_a_sentence_goes_on_when_it_is_complete() -> None:
     assert [words.feed(w).strip() for w in ("I ", "see ", "it. ")] == ["", "", "I see it."]
 
 
-def test_the_phone_is_free_for_the_emergency_call() -> None:
-    reply = "Call the emergency number now. Sit down. Stay on the line with me."
-    assert _filter(reply) == "Call the emergency number now. Sit down."
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Call 911 now.", "Please dial 112.", "You can call 999 or 112.", "Call nine one one.", "Phone triple nine.",
+        "In your country, the emergency number is 112.", "The ambulance has the number 9-1-1.", "Call 9 1 1, now.",
+        "Dial one one two immediately.", "The police number is nine nine nine.", "I have called 911 for you.",
+        "Call 110 for the police.", "Dial triple zero.", "Call 988 to talk to somebody.", "Call **911**.",
+        "Call Poison Control at 800-222-1222.", "You can call emergency services (911).",
+    ],
+)
+def test_an_emergency_number_is_not_spoken(text) -> None:
+    assert gemma.gives_number(text)
+    for size in (1, 500):
+        words = gemma.ReplyFilter()
+        reply = f"{text} Press on it. Then call 911 again."
+        out = "".join(words.feed(reply[i : i + size]) for i in range(0, len(reply), size)) + words.flush()
+        assert out == DECLINED_TEXT
+    assert _filter(f"Sit down. {text}") == f"Sit down. {DECLINED_TEXT}"
+
+
+def test_an_emergency_number_as_a_short_answer() -> None:
+    assert gemma.gives_number("It is 112.", "What is the emergency number?")
+    assert not gemma.gives_number("It is 112.", "What is my room number?")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Error 112 means that there is no paper.", "Your meeting is in room 999.", "It costs $999.", "The file has 112 MB.",
+        "Call 1-800-911-4357.", "Please call 555 112 3344.", "Call the hotline at 0800 999 112.", "It is 9:11 now.",
+        "The Porsche 911 is a car.", "Call the support about error code 911.", "The code is 999.", "Turn to page 112.",
+        "You have 999 messages.", "Call room 112 at the reception.", "The police station is in building 112.",
+        "I do not know the number of the emergency services for your region.", "Set it to 112 degrees.",
+        "Call extension 112 for the office.", "It costs 999 and includes an emergency kit.", "Call them in 20 minutes.",
+        "The emergency exit is next to room 112.", "Set the emergency contact. Scroll to item 112.",
+        "Error code E 112 is for the emergency stop.", "Press 112 on the remote.", "Call 10 friends.",
+    ],
+)
+def test_an_ordinary_number_stays(text) -> None:
+    assert not gemma.gives_number(text)
+    assert _filter(text) == text

@@ -8,7 +8,7 @@
 #   PATH is a JSONL file, or a folder with cases.jsonl
 #   gate.sh --stub ...            test of this script: a stub in place of Gemma, no GPU
 #   gate.sh --outage              only a call in which Gemma never answers (a stub, no GPU):
-#                                 the caller tells about dangers (#2752)
+#                                 the caller tells about emergencies (#2752)
 #
 # 1. starts AI test mode (Gemma 26B on its local socket, no tunnel to production)
 # 2. known cases (dev, held, danger), present prompt, and the prompt before it

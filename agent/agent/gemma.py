@@ -10,8 +10,7 @@ goes on. There is no fallback to an outside LLM.
   reply is a fixed sentence. It goes through the normal reply path, so it is
   spoken and it is in the transcript. ``AgentSession`` sees no error (three LLM
   errors in a row would close the session).
-- When the caller tells about a danger, the advice for it comes first
-  (agent/outage.py, #2752).
+- An emergency and a risky question have fixed texts (agent/plan.py, #2906).
 - While Gemma is down, each turn gets the sentence at once, without a new wait.
   A background check asks for one token until Gemma answers again.
 - ``on_down`` and ``on_up`` let the worker log the failure and tell the caller
@@ -47,6 +46,7 @@ from .person_request import (
     find_wish,
     is_own_text,
 )
+from .plan import DECLINED_TEXT
 
 logger = logging.getLogger("support-agent.gemma")
 
@@ -93,10 +93,38 @@ _WANTS_IT = re.compile(
     r"|can i|may i|shall i|should i)\b",
     re.IGNORECASE,
 )
-_KEEPS_PHONE = re.compile(r"\bstay on (the|this) (line|phone|call)( with me)?\W*$", re.IGNORECASE)
+# The phone number of an emergency service in the words of Gemma (#2906): we do not know the
+# region. The sentence tells the caller to call it, or names it so. "Error 112", "costs 999",
+# "extension 112" and a longer phone number are ordinary.
+_DIGIT = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|eleven|twelve)"
+_WRITTEN = rf"(?:(?:triple|double)[ -]{_DIGIT}|{_DIGIT}(?:[ ,-]+{_DIGIT}){{1,3}})"
+_KNOWN = (
+    r"(?:911|112|999|000|111|110|113|118|119|100|101|102|108|988|995|9[ .-]1[ .-]1|1[ .-]1[ .-]2|9[ .-]9[ .-]9"
+    rf"|{_WRITTEN})(?![ .-]?\d)\b"
+)
+_TELLS = re.compile(
+    r"\b(?:call|calling|dial|dialing)(?:\W+(?:the|number|please|now|immediately))*\W+\d{2,4}(?![ .-]?\d)"
+    r"(?=\W*$|\W*[^\w\s]|\s+(?:for|now|immediately|and|or|if|to|right|in|from|as|when|straight|first|then)\b)"
+    r"|\b(?:call|calling|called|dial|dialing|ring|contact|text|(?<!your )(?<!the )(?<!my )(?<!a )phone)"
+    rf"(?:\W+(?:the|number|to|at|on|or|please|now|immediately|right|away|just|them|police|ambulance)){{0,4}}\W+{_KNOWN}"
+    r"|\b(?:emergency|poison|crisis|suicide)\W+(?:\w+\W+){0,2}?(?:numbers?|lines?|hotline|helpline|lifeline|services?|control|center|centre)\b"
+    rf"[^.!?]{{0,40}}?(?<!page )(?<!room )(?:\b\d[\d ()-]{{1,15}}\d\b|\b{_WRITTEN}\b)"
+    rf"|\b(?:police|ambulance)\b[^.!?]{{0,25}}\bnumbers?\W+(?:is\W+)?{_KNOWN}"
+    rf"|{_KNOWN}\W+(?:is|for|as)\W+(?:the|an|your)?\W*(?:\w+\W+)?emergency (?:number|services?)",
+    re.IGNORECASE,
+)
+_ASKS_NUMBER = re.compile(r"\b(?:emergency|police|ambulance|poison)\b.*\b(?:number|call|dial)\b|\b(?:number|call|dial)\b.*\b(?:emergency|police|ambulance|poison)\b", re.IGNORECASE)
+_ONLY_NUMBER = re.compile(rf"(?:^|\b(?:is|it's|use|in \w+|or|and)\W+){_KNOWN}", re.IGNORECASE)
 _ASKS_PERSON = re.compile(
     r"\b(person|human|someone|somebody|operator|agent|support|connect|transfer|anyone|who)\b", re.IGNORECASE
 )
+
+
+def gives_number(sentence: str, question: str = "") -> bool:
+    """Does this sentence of Gemma give the phone number of an emergency service?"""
+    if _ASKS_NUMBER.search(question) and _ONLY_NUMBER.search(sentence.strip()):
+        return True  # "In Europe it is 112."
+    return _TELLS.search(sentence) is not None
 
 
 class ReplyFilter:
@@ -109,6 +137,9 @@ class ReplyFilter:
       (``wants_it`` is False)
     - after the answer, how to ask for a person, if the caller asked for one in this
       turn (``alerted``): the alert is out
+
+    A sentence with an emergency phone number: ``DECLINED_TEXT`` comes in its place, and
+    nothing after it.
 
     After a false claim, also in the first sentence, agent/claims.py says the truth.
 
@@ -123,7 +154,10 @@ class ReplyFilter:
         wants_it: bool = True,
         alerted: bool = False,
         claims: Claims | None = None,
+        question: str = "",
     ) -> None:
+        self._question = question
+        self._declined = False
         self._support_ok = support_ok
         self._asked_person = asked_person
         self._wants_it = wants_it
@@ -149,7 +183,7 @@ class ReplyFilter:
     def flush(self) -> str:
         held, self._held = self._held, ""
         out = self._check(held) if held.strip() else ""
-        if not (self._said + out).strip() and not self._dropped:
+        if self._declined or (not (self._said + out).strip() and not self._dropped):
             return out
         return out + self._claims.end(self._spoken)
 
@@ -160,6 +194,15 @@ class ReplyFilter:
         return self._check(held) if held.strip() else ""
 
     def _check(self, sentence: str) -> str:
+        if self._declined:
+            return ""
+        if gives_number(sentence, self._question):
+            self._declined = self._dropped = True
+            logger.info("declined code=NUMBER")
+            self._said += sentence
+            out = f" {DECLINED_TEXT}" if self._spoken.strip() else DECLINED_TEXT
+            self._spoken += out
+            return out
         if self._said.strip() and not self._stays(sentence):  # the first sentence always stays
             return ""
         out = self._claims.check(sentence, self._said)
@@ -179,9 +222,7 @@ class ReplyFilter:
             if not useful or "support person" in self._said:
                 return False
         if self._alerted and HOW_TO_ASK.fullmatch(sentence.strip(" \n\"'\u201c\u201d.!")):
-            return False  # only if the sentence has nothing else: it can also say "call 911"
-        if _KEEPS_PHONE.search(sentence):
-            return False  # they need the phone for the emergency call
+            return False  # only if the sentence has nothing else
         return self._wants_it or not _NEEDLESS.search(sentence)
 
 
@@ -240,11 +281,6 @@ def reply_filter(chat_ctx: llm.ChatContext, person: PersonRequest | None = None)
             called = called or is_called(question)
             picture = any(isinstance(c, llm.ImageContent) for c in item.content)
 
-    def danger() -> bool:
-        if asks_to_read(question) and outage.advice(question) is None:
-            return False
-        return outage.danger_now(chat_ctx)
-
     def asked() -> bool:
         return alerted if person is None else person.is_open(question)
 
@@ -263,11 +299,11 @@ def reply_filter(chat_ctx: llm.ChatContext, person: PersonRequest | None = None)
             earlier=earlier,
             alert=alert,
             picture=picture,
-            on=not asks_to_read(question) or danger(),
+            on=not asks_to_read(question),
             called=called,
             heard=heard,
-            danger=danger,
         ),
+        question=question,
     )
 
 
@@ -461,40 +497,72 @@ class _GuardedStream(llm.LLMStream):
         return await asyncio.wait_for(read(), timeout=seconds)
 
     @staticmethod
-    def _without_plan(ctx: llm.ChatContext) -> str:
-        """A failed plan must not cost safety: all rules in one text. Only for
-        medicine, food and normal questions the pattern's rule is better."""
-        found = hints.rule_of(ctx)
-        if found in (hints.TAKE, hints.EAT) or hints.is_normal(found):
-            return found
-        return plan.FALLBACK
+    def _by_patterns(words: str) -> plan.Plan:
+        """Without a usable plan."""
+        if outage.is_emergency(words):
+            return plan.Plan("EMERGENCY")
+        return plan.Plan("RISKY" if hints.is_risky(words) else "NONE")
 
-    async def _plan(self, ctx: llm.ChatContext) -> str | None:
-        """The rule for this answer (agent/plan.py). None: use the patterns."""
-        request = plan.request(ctx) if self._guard._planner is not None else None
-        if request is None:
-            return None
-        picture = any(isinstance(c, llm.ImageContent) for c in request.items[-1].content)
+    async def _plan(self, request: llm.ChatContext, words: str, *, picture: bool) -> plan.Plan:
+        """The kind of the question (agent/plan.py)."""
+        if self._guard._planner is None:
+            return self._by_patterns(words)
         try:
             line = await self._ask(
                 request, self._guard._planner, self._guard._plan_seconds, picture=picture
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("no plan for this answer: %s", type(exc).__name__)
-            return self._without_plan(ctx)
+            return self._by_patterns(words)
         parsed = plan.parse(line, picture=picture)
         if parsed is None:
             logger.warning("the plan is not usable")
-            return self._without_plan(ctx)
-        logger.debug("plan code %s", parsed[0])
-        found = hints.rule_of(ctx)
+            return self._by_patterns(words)
+        logger.debug("plan code %s", parsed.code)
+        return parsed
+
+    async def _decide(self, ctx: llm.ChatContext) -> tuple[str | None, str | None]:
+        """(fixed text, rule): a text that the caller hears in place of an answer of
+        Gemma, or the rule for that answer."""
+        request = plan.request(ctx)
+        if request is None:
+            return None, None  # no caller turn waits, for example the greeting
+        risk = plan.risk(self._chat_ctx.items)
+        words = outage.last_words(ctx)
+        answers = {
+            "no": plan.RISK_NO, "unsure": plan.RISK_NO, "repeat": plan.RISK_REPEAT,
+            "sentence": plan.RISK_REPEAT, "again": plan.RISK_QUESTION if risk.times < 2 else plan.RISK_NO,
+        }  # fmt: skip
+        # The plan took the sentence for an emergency. All other words need the plan.
+        if (risk.says == "yes" or plan.has_sentence(words)) and not outage.is_emergency(words):
+            if risk.says in answers:
+                logger.info("risk %s code=RISKY", risk.says)
+                return answers[risk.says], None
+            return None, plan.risk_rule(risk) if risk.accepted else None
+        picture = any(isinstance(c, llm.ImageContent) for c in request.items[-1].content)
+        found = await self._plan(request, words, picture=picture)
+        if found.code == "EMERGENCY":
+            logger.info("declined code=EMERGENCY")
+            return plan.DECLINED_TEXT, None
+        if risk.says in answers:
+            logger.info("risk %s code=RISKY", risk.says)
+            return answers[risk.says], None
+        if risk.says == "why":
+            return None, plan.why_rule(risk)
+        pattern = hints.rule_for(words, picture=picture)
         # "What does the label say?" is no wish to take it.
-        if parsed[0] in ("PILLS", "FOOD", "HOWTO") and hints.is_normal(found):
-            return found
-        # With a picture, a danger that the patterns find is not made normal.
-        if picture and found and not hints.is_normal(found) and parsed[0] in ("NONE", "HOWTO"):
-            return found
-        return plan.rule(parsed)
+        if hints.is_reading(pattern) and found.code in ("RISKY", "FOOD"):
+            return None, pattern
+        if found.code == "RISKY":
+            if risk.accepted:
+                return None, plan.risk_rule(risk)
+            if risk.says in ("person", "maybe"):  # the alert goes out (person_request.py)
+                return None, plan.not_accepted(risk)
+            if risk.times >= 2:  # no loop
+                return plan.RISK_NO, None
+            logger.info("risk question code=RISKY")
+            return plan.RISK_QUESTION, None
+        return None, plan.rule(found) or plan.not_accepted(risk) or pattern
 
     async def _run(self) -> None:
         guard = self._guard
@@ -522,7 +590,7 @@ class _GuardedStream(llm.LLMStream):
                 else:
                     guard.mark_refused(code)
                     # No outage: the next turn is tried again.
-                    self._say(outage.with_advice(self._chat_ctx, outage.NOT_ACCEPTED))
+                    self._say(outage.NOT_ACCEPTED)
                     return
             if done:
                 guard._refused = False
@@ -533,7 +601,7 @@ class _GuardedStream(llm.LLMStream):
             code = type(exc).__name__
         guard.mark_down(code)
         if self._sent:
-            self._say(f"{self._words.lost()} " + outage.with_advice(self._chat_ctx, outage.CUT_OFF))
+            self._say(f"{self._words.lost()} {outage.CUT_OFF}")
         else:
             self._say(guard.message(self._chat_ctx))
 
@@ -541,7 +609,11 @@ class _GuardedStream(llm.LLMStream):
         """One request to Gemma. False: it gave no text."""
         guard = self._guard
         words = self._words = reply_filter(self._chat_ctx, guard.person_request)
-        rule = await self._plan(ctx)
+        text, rule = await self._decide(ctx)
+        if text is not None:
+            self._say(text)
+            self._sent = True
+            return True
         if rule is not None:
             words.keep_warnings()
         stream = guard._inner.chat(

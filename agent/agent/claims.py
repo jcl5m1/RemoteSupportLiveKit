@@ -5,7 +5,7 @@ really happened. The prompt forbids such sentences too, but after "I sent an ale
 the call, Gemma said "I have sent another alert." when no alert went out.
 
 ``Claims`` never cuts or changes the words of a sentence, because they can hold an
-instruction for an emergency. It adds the truth directly after the sentence. Only a sentence
+instruction. It adds the truth directly after the sentence. Only a sentence
 that is one claim from a short list (``_ONLY_A_CLAIM``), with nothing else, is replaced.
 
 The patterns are narrow. A letter that says "The doctor will call you" is no claim.
@@ -19,11 +19,12 @@ from enum import Enum
 
 from . import outage
 from .person_request import HOW_TO_ASK, Alert, Earlier
+from .plan import CONTACT
 
 NOT_SENT = "I have not sent an alert."
 NOT_KNOWN = "I do not know if somebody will join."
 SENT_EARLIER = f"I sent an alert earlier. {NOT_KNOWN}"
-NOT_CALLED = "I cannot call anybody."
+NOT_CALLED = f"I cannot call anybody. {CONTACT}"
 SEND_AGAIN = "To send an alert again, say: ask for a person."
 
 
@@ -206,7 +207,6 @@ class Claims:
         called: bool = False,
         picture: bool = False,
         heard: str = "",
-        danger: Callable[[], bool] = lambda: False,
     ) -> None:
         self._on = on
         self._asked = asked
@@ -215,7 +215,6 @@ class Claims:
         self._called = called
         self._picture = picture
         self._heard = heard
-        self._danger = danger
         self._replaced: set[Kind] = set()
         self._how = self._again = False
 
@@ -240,24 +239,21 @@ class Claims:
         return start + truth
 
     def _truth(self, kind: Kind) -> str:
-        danger = self._danger()
         if kind is Kind.SERVICES:
-            truth = NOT_CALLED
-        elif self._asked():
+            return NOT_CALLED
+        if self._asked():
             return ""  # PersonRequest says it
-        else:
-            self._how = not danger
-            alert = self._alert()
-            if alert is Alert.NO and self._earlier is not Earlier.NO:
-                alert = Alert.UNKNOWN
-            truth = {Alert.NO: NOT_SENT, Alert.UNKNOWN: NOT_KNOWN, Alert.SENT: SENT_EARLIER}[alert]
-            self._again = alert is not Alert.NO
-        return f"{truth} {outage.CALL}" if danger and not self._called else truth
+        self._how = True
+        alert = self._alert()
+        if alert is Alert.NO and self._earlier is not Earlier.NO:
+            alert = Alert.UNKNOWN
+        self._again = alert is not Alert.NO
+        return {Alert.NO: NOT_SENT, Alert.UNKNOWN: NOT_KNOWN, Alert.SENT: SENT_EARLIER}[alert]
 
     def end(self, said: str) -> str:
         """The last words of the reply. A reply is never empty."""
         if self._on and not said.strip():
-            return outage.CALL if self._danger() else outage.GENERAL
+            return CONTACT
         if self._how and not HOW_TO_ASK.search(said):
             return " " + (SEND_AGAIN if self._again else outage.ASK_PERSON)
         return ""
